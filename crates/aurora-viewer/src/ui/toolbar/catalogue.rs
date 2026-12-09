@@ -185,6 +185,7 @@ pub const COMMANDS: &[Command] = commands![
     "assetblacklist", "shield-off", "toolbar-command-asset-blacklist", true;
     "phototools", "camera-cog", "toolbar-command-phototools", true;
     "phototools_view", "video-filled", "toolbar-command-phototools-camera", false;
+    "distance_bands", "stack-3-filled", "toolbar-command-distance-bands", true;
     "pose_stand", "man-filled", "toolbar-command-pose-stand", true;
     "conversation_log", "file-text-filled", "toolbar-command-conversation-log", true;
     "movelock", "lock-filled", "movelock-title", true;

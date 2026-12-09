@@ -972,3 +972,5 @@ menu-keywords-ui-context-rebake = rebake, bake textures, blurry avatar, grey ava
 prefs-keywords-ui-options-maximum-avatar-complexity = jelly dolls, jellydoll, arc, avatar render cost, complexity limit, grey avatars, grey avatars
 prefs-keywords-ui-options-mute-when-minimized = mute when hidden, sound when minimised
 prefs-keywords-ui-options-clear-cache = delete cache, reset cache, textures not loading, grey textures, grey textures
+distance-bands-show-help = Colours the bands on screen: Mid amber, Far blue. Near stays clear. Never appears in snapshots.
+distance-bands-tint-help = Tint of the band. White leaves the colour alone.

@@ -1867,6 +1867,17 @@ pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st
         ) {
             super::widgets::toggle_floater(ui.ctx(), super::second_camera::WINDOW, &mut panels.second_camera);
         }
+        // distance bands, after KStorm's: a window of its own beside them
+        menu::identified(ui, "toolbar-command-distance-bands", |ui| {
+            flip_window(
+                ui,
+                p,
+                "stack-3-filled",
+                aurora_i18n::tr!("toolbar-command-distance-bands"),
+                super::distance_bands::WINDOW,
+                &mut panels.distance_bands,
+            )
+        });
     });
     if let Some(chosen) = super::vehicle_hud::submenu(ui, p, &st.vehicle_hud) {
         *action = BarAction::VehicleHud(chosen);
@@ -3275,6 +3286,7 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "minimap" => panels.minimap = !panels.minimap,
         "worldmap" => toggle("worldmap", &mut panels.world_map),
         "regiontracker" => toggle(super::region_tracker::WINDOW, &mut panels.region_tracker),
+        "distance_bands" => toggle(super::distance_bands::WINDOW, &mut panels.distance_bands),
         "places" => toggle("places", &mut panels.places),
         "search" => toggle(super::search::WINDOW, &mut panels.search),
         "areasearch" => toggle(super::area_search::WINDOW, &mut panels.area_search),
@@ -3440,6 +3452,7 @@ fn command_active(cmd: &str, panels: &Panels, flying: bool, seated: bool, mousel
         "group_titles" => panels.group_titles,
         "wearable_favorites" => panels.wearable_favorites,
         "regiontracker" => panels.region_tracker,
+        "distance_bands" => panels.distance_bands,
         "gridstatus" => panels.grid_status,
         "avatar_align" => panels.avatar_align,
         "webbrowser" => panels.web_browser,

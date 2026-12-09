@@ -3613,6 +3613,9 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     // the share of `col` from the local lights and the emissive, which the
     // depth under the water does not dim (water_scene_lit)
     var own = m.emissive;
+    // the local lights' share of `col`, which the distance bands leave as it
+    // is (common.wgsl `band_split`)
+    var lamps = vec3<f32>(0.0);
     let classic = is_classic_sky();
     var hazed = false;
     if ((rec.flags.x & FLAG_FULLBRIGHT) != 0u) {
@@ -3655,6 +3658,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         col += snow_glint * sh;
         // (ll_haze scales what it is given by a.atten, then adds its glow)
         own = (local + m.emissive * ll_final_scale()) * a.atten;
+        lamps = local * a.atten;
         col = ll_haze(col + caustic_light, a);
         hazed = true;
     } else {
@@ -3672,6 +3676,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         let seen = seen_as_traced(m, in.clip, in.world_pos);
         col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, seen.n, seen.v, seen.at, sh, in.clip.xy, legacy) + m.emissive;
         own += shade_pbr_local;
+        lamps = shade_pbr_local;
         if (m.legacy_spec.a > 0.0 || m.legacy_env > 0.0 || m.unlit > 0.0) {
             // legacy_light mixes the local lights' share toward the
             // emissive mask and the environment as the rest
@@ -3682,11 +3687,18 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
                                frame.sun_color.rgb * sun_glass / 3.0, 1.0);
             let local_spec = legacy_local_spec(m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
             col += local_spec + m.emissive;
-            own = m.emissive + shade_pbr_local * (1.0 - clamp(m.unlit, 0.0, 1.0)) * (1.0 - clamp(m.legacy_env, 0.0, 1.0)) + local_spec;
+            lamps = shade_pbr_local * (1.0 - clamp(m.unlit, 0.0, 1.0)) * (1.0 - clamp(m.legacy_env, 0.0, 1.0)) + local_spec;
+            own = m.emissive + lamps;
         }
         // the snow's glints on an avatar, in the sun only (avatar_snow_on)
         col += snow_glint * sh + caustic_light;
     }
+    // Distance bands: everything but the local lights, fullbright and
+    // emissive surfaces included (KStorm leaves its fullbright ones as they
+    // are; here the whole scene follows its band).
+    let gain = band_gain(in.world_pos);
+    col = band_split(col, lamps, gain);
+    own = band_split(own, lamps, gain);
     if ((rec.flags.x & FLAG_HIGHLIGHT) != 0u) {
         col = mix(col, vec3<f32>(0.55, 0.36, 0.96), 0.35);
         own *= 0.65;
@@ -3698,11 +3710,12 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     let in_water = water_fogs_source(in.world_pos);
     shaded_in_water = in_water;
     if (!hazed || in_water) {
-        col = apply_fog_known(col, in.world_pos, in_water);
+        col = band_haze(apply_fog_known(col, in.world_pos, in_water), in.world_pos, gain);
     } else {
         // a classic sky's haze is ll_haze's: the weather's fog over it
         col = weather_fog(col, in.world_pos);
     }
+    col = band_show(col, in.world_pos);
     var s: Shaded;
     col = debug_view(col, in.world_pos, shadow_normal(m), in.view_depth, in.clip.xy);
     // Studio isolation leaves the live avatar and attachments in this pass.
@@ -3938,7 +3951,8 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
     if ((records[in.record].flags.x & FLAG_PORTAL_EFFECT) != 0u) {
         let surface = portal_surface(records[in.record], in.uv, portal_aa);
         if (surface.alpha < 0.004) { discard; }
-        let color = rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos, true);
+        let gain = band_gain(in.world_pos);
+        let color = band_show(rain_veiled(band_haze(apply_fog(surface.color * frame.sky_cloud_pd2.w * gain, in.world_pos), in.world_pos, gain), in.world_pos, true), in.world_pos);
         return vec4<f32>(color * surface.alpha, surface.alpha);
     }
     // (not the portal surfaces above: they are not split by the water, and
@@ -4646,7 +4660,8 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
         if (portal) {
             let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
             let surface = portal_surface(rec, in.uv, portal_aa);
-            light = rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos, true) * surface.alpha;
+            let gain = band_gain(in.world_pos);
+            light = band_show(rain_veiled(band_haze(apply_fog(surface.color * frame.sky_cloud_pd2.w * gain, in.world_pos), in.world_pos, gain), in.world_pos, true), in.world_pos) * surface.alpha;
         } else {
             let c = shade_material(in, m).color;
             let lit = clamp(c.a * rez, 0.0, 1.0);
@@ -6305,13 +6320,17 @@ fn impostor_color(in: SpriteOut) -> vec4<f32> {
             col = ll_haze(col, ll_atmos(in.world_pos - frame.camera_pos.xyz));
         }
     }
+    // (distance bands: the picture's local lights cannot be told apart, so
+    // the whole card takes its band)
+    let gain = band_gain(in.world_pos);
+    col *= gain;
     // (the picture's own local lights cannot be told from its sunlight:
     // the whole card takes the depth's dimming)
     col*=select(vec3<f32>(1.0),water_scene_light(in.world_pos),in.fullbright==0u);
     let in_water=water_fogs_source(in.world_pos);
-    if(!is_classic_sky() || in_water){col=apply_fog_known(col,in.world_pos,in_water);}
+    if(!is_classic_sky() || in_water){col=band_haze(apply_fog_known(col,in.world_pos,in_water),in.world_pos,gain);}
     else{col=weather_fog(col,in.world_pos);}
-    return vec4<f32>(col, 1.0);
+    return vec4<f32>(band_show(col, in.world_pos), 1.0);
 }
 
 // The card's depth alone (contact shadows, TAA): where its picture is covered.

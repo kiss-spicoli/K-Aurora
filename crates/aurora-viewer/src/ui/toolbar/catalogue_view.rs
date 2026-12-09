@@ -122,6 +122,7 @@ pub(super) fn category(command: &str) -> Category {
         | "primfeed"
         | "phototools"
         | "phototools_view"
+        | "distance_bands"
         | "360capture"
         | "director"
         | "second_camera"

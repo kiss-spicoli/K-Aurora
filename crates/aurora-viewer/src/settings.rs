@@ -2179,6 +2179,9 @@ pub struct Settings {
     /// from 64 up draws the same lights here. 8 in Potato, as the Legacy
     /// Viewer's Low.
     pub local_light_count: u32,
+    /// Distance bands (`world::distance_bands`): the environment's light by
+    /// distance from the camera. Off by default.
+    pub distance_bands: crate::world::distance_bands::DistanceBands,
     /// Maximum simultaneous projector shadows, independent of local-light count.
     pub projector_shadow_limit: u8,
     /// Screen-space contact shadows of the sun or the moon, beyond the
@@ -3584,6 +3587,7 @@ impl Default for Settings {
             projector_shadows: true,
             others_attached_lights: true,
             local_light_count: crate::scene::lights::MAX_LIGHTS as u32,
+            distance_bands: Default::default(),
             projector_shadow_limit: 2,
             contact_shadows: false,
             soft_shadows: false,

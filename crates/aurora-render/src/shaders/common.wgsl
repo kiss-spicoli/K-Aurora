@@ -46,6 +46,12 @@
 //   newview/app_settings/settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//   (KStorm viewer) newview/ksbands.cpp,
+//   newview/app_settings/shaders/class1/deferred/ksBandsF.glsl,
+//   newview/app_settings/shaders/class1/deferred/ksBandPassF.glsl,
+//   newview/app_settings/shaders/class3/deferred/hazeF.glsl (its bands)
+//     written by Kissmy Spicoli (KStorm); no licence for those parts:
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -262,6 +268,12 @@ struct Frame {
     // env.wgsl `sand_snakes`): xy its offset (m), z how far they have run
     // along it (m), w the angle of the wind's steady way (rad)
     wind_frame: vec4<f32>,
+    // Distance bands (the main view only, zero elsewhere): the blends of the
+    // inner edge (x, y) and the outer one (z, w), metres from the camera
+    band_edges: vec4<f32>,
+    band_mid: vec4<f32>,        // rgb the Mid band's gain, w: 0 off, 1 on, 2 its colours shown
+    band_far: vec4<f32>,        // rgb the Far band's gain (the sky's too)
+    band_water: vec4<f32>,      // the water's own brightness in Near, Mid, Far
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -912,6 +924,63 @@ fn sample_tex_grad(idx: u32, uv: vec2<f32>, gx: vec2<f32>, gy: vec2<f32>) -> vec
 
 fn in_reflection_pass() -> bool {
     return frame_misc().w > 0.5;
+}
+
+// ------------------------------------------------------------ distance bands
+// KStorm's Distance Bands (indra/newview/ksbands.cpp, ksBandsF.glsl, by
+// Kissmy Spicoli): brightness and tint by distance from the camera, the local
+// lights left as they are. KStorm multiplies its deferred image before they
+// add to it; here each surface keeps their share (`lamps`) aside. Off, every
+// function returns what it was given.
+fn bands_on() -> bool {
+    return frame.band_mid.w > 0.5;
+}
+
+// How far a point is into Mid (x) and into Far (y). The distance from the
+// camera, not the depth, so an edge does not bend with the view angle.
+fn band_weights(world_pos: vec3<f32>) -> vec2<f32> {
+    let d = distance(world_pos, frame.camera_pos.xyz);
+    return vec2<f32>(smoothstep(frame.band_edges.x, frame.band_edges.y, d),
+                     smoothstep(frame.band_edges.z, frame.band_edges.w, d));
+}
+
+fn band_gain(world_pos: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return vec3<f32>(1.0); }
+    let w = band_weights(world_pos);
+    return mix(mix(vec3<f32>(1.0), frame.band_mid.rgb, w.x), frame.band_far.rgb, w.y);
+}
+
+// All of `col` takes the band but `lamps`, the local lights' share of it.
+fn band_split(col: vec3<f32>, lamps: vec3<f32>, gain: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return col; }
+    return (col - lamps) * gain + lamps;
+}
+
+// The water's own brightness at its surface, over the bands: the whole water,
+// what shows through it included (waterF.glsl's ks_band_water_gain).
+fn band_water_gain(world_pos: vec3<f32>) -> f32 {
+    if (!bands_on()) { return 1.0; }
+    let w = band_weights(world_pos);
+    return mix(mix(frame.band_water.x, frame.band_water.y, w.x), frame.band_water.z, w.y);
+}
+
+// Show bands: water marks itself in a colour of its own, the bands' colours
+// over it (linear of waterF.glsl's 0.1, 0.9, 0.5).
+fn band_water_show(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
+    if (frame.band_mid.w < 1.5) { return col; }
+    return band_show(mix(col, vec3<f32>(0.01, 0.79, 0.21), 0.5), world_pos);
+}
+
+// The Show bands colours (Mid amber, Far blue, Near clear).
+fn band_shown(col: vec3<f32>, w: vec2<f32>) -> vec3<f32> {
+    if (frame.band_mid.w < 1.5) { return col; }
+    let tint = mix(vec3<f32>(1.0, 0.32, 0.01), vec3<f32>(0.03, 0.21, 1.0), w.y);
+    return mix(col, tint, 0.4 * max(w.x, w.y));
+}
+
+fn band_show(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
+    if (frame.band_mid.w < 1.5) { return col; }
+    return band_shown(col, band_weights(world_pos));
 }
 
 /// Reflection passes with a mirrored view: planar ones (water, mirror) and
@@ -2207,6 +2276,16 @@ fn apply_fog_known(col: vec3<f32>, world_pos: vec3<f32>, in_water: bool) -> vec3
         return col*wf.transmission+wf.color;
     }
     return apply_air_fog(col,world_pos);
+}
+
+// The haze takes the band of what lies behind it (KStorm's hazeF.glsl), for a
+// surface `apply_fog` hazed after `band_split`: the haze's own light is what
+// it gives a black surface. Aurora Weather's fog keeps its light (it carries
+// the local lights' glow), and so does the water's fog.
+fn band_haze(fogged: vec3<f32>, world_pos: vec3<f32>, gain: vec3<f32>) -> vec3<f32> {
+    if (!bands_on() || water_fogs_source(world_pos)) { return fogged; }
+    let haze = apply_fog(vec3<f32>(0.0), world_pos) - weather_fog(vec3<f32>(0.0), world_pos);
+    return fogged + (gain - vec3<f32>(1.0)) * max(haze, vec3<f32>(0.0));
 }
 
 // `apply_fog` for an additive layer (additive particles). What it lands on

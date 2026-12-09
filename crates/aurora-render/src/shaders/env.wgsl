@@ -654,6 +654,10 @@ fn sky_pixel(in: SkyOut) -> vec4<f32> {
         let wf = water_fog_view(dir * 512.0, frame.water_normal.w);
         col = col * wf.transmission + wf.color;
     }
+    // Distance bands: the sky is always Far
+    if (bands_on()) {
+        col = band_shown(col * frame.band_far.rgb, vec2<f32>(1.0));
+    }
     return vec4<f32>(col, 1.0);
 }
 
@@ -1048,13 +1052,18 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         let local = ll_local_diffuse(albedo, n, in.world_pos, in.clip.xy);
         let lit = darkened(ll_classic_sun_ambient(albedo, n, sh, in.clip.xy, a) * ll_final_scale() + local, vec3<f32>(0.0));
         let hazed = ll_haze(lit + wet_light + albedo*water_caustic_light(in.world_pos,n)*shadow_lift(sh), a);
-        var color=water_scene_lit(hazed,local*a.atten,in.world_pos);
+        let gain=band_gain(in.world_pos);
+        var color=water_scene_lit(band_split(hazed,local*a.atten,gain),local*a.atten,in.world_pos);
         if(in_water){color=apply_fog_known(color,in.world_pos,true);}
         else{color=weather_fog(color,in.world_pos);}
+        color=band_show(color,in.world_pos);
         return light_tiles_checked(debug_view(color, in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
     }
     let col = shade_pbr(albedo, 0.0, mix(0.92,0.4,wet), mix(0.92,0.4,wet), 1.0, n, v, in.world_pos, sh, in.clip.xy, true) + wet_light + albedo*water_caustic_light(in.world_pos,n)*sh;
-    return light_tiles_checked(debug_view(apply_fog_known(water_scene_lit(col, shade_pbr_local, in.world_pos), in.world_pos, in_water), in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
+    let gain = band_gain(in.world_pos);
+    let lit = water_scene_lit(band_split(col, shade_pbr_local, gain), shade_pbr_local, in.world_pos);
+    let color = band_show(band_haze(apply_fog_known(lit, in.world_pos, in_water), in.world_pos, gain), in.world_pos);
+    return light_tiles_checked(debug_view(color, in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
 }
 
 fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
@@ -1102,17 +1111,24 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
             }
             // (the caustics lift the classic sky's shadow themselves, as above)
             color = ll_haze(color + material.color.rgb * water_caustic_light(in.world_pos, n) * shadow_lift(sh), a);
+            let gain = band_gain(in.world_pos);
+            let lamps = local * a.atten;
+            color = band_split(color, lamps, gain);
             if (in_water) {
-                color = apply_fog_known(water_scene_lit(color, (local + emissive * ll_final_scale()) * a.atten, in.world_pos), in.world_pos, true);
+                let own = band_split((local + emissive * ll_final_scale()) * a.atten, lamps, gain);
+                color = apply_fog_known(water_scene_lit(color, own, in.world_pos), in.world_pos, true);
             } else {
                 color = weather_fog(color, in.world_pos);
             }
         } else {
             color = shade_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, base_only) + emissive;
-            let own = shade_pbr_local + emissive;
+            let gain = band_gain(in.world_pos);
+            let own = band_split(shade_pbr_local + emissive, shade_pbr_local, gain);
             color += material.color.rgb * water_caustic_light(in.world_pos, n) * sh;
-            color = apply_fog_known(water_scene_lit(color, own, in.world_pos), in.world_pos, in_water);
+            color = band_split(color, shade_pbr_local, gain);
+            color = band_haze(apply_fog_known(water_scene_lit(color, own, in.world_pos), in.world_pos, in_water), in.world_pos, gain);
         }
+        color = band_show(color, in.world_pos);
         color = debug_view(color, in.world_pos, n, dist, in.clip.xy);
         g_albedo = material.color.rgb;
         out = Shaded(vec4<f32>(light_tiles_checked(color, in.world_pos, in.clip.xy), 1.0), n, rough, metal);
@@ -2252,6 +2268,9 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         ref_pos = frame.camera_pos.xyz + view_vec * refr_dist;
     }
     var fb = water_scene_under(distort2, d1, in.clip.z);
+    // Distance bands (waterF.glsl): the surface's own light takes the band at
+    // the surface. What shows through is the scene's copy, banded already.
+    let band = band_gain(in.world_pos);
     // Fog of the water volume between the surface and the refracted point.
     if (water_fx_on(256u)) {
         let source_fog=water_source_fog(ref_pos);
@@ -2265,7 +2284,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         var end_depth=max(in.level-ref_pos.z,0.0);
         if(d1<=0.0){end_depth=max(in.level-(in.world_pos.z+view_vec.z*60.0),0.0);}
         let volume=water_fog_segment(ref_pos-in.world_pos,frame.water_normal.w,0.0,end_depth);
-        fb=fb*volume.transmission+volume.color;
+        fb=fb*volume.transmission+volume.color*band;
     } else if (d1 <= 0.0) {
         // Legacy fog: what lies under the water holds its own already, each
         // layer by its own depth (water_fogs_source; waterF.glsl adds none
@@ -2273,7 +2292,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // surface (the void, the sky under the horizon) does the water take
         // its fog here, to its far end.
         let wf = water_fog_view(ref_pos - frame.camera_pos.xyz, frame.water_fog.w);
-        fb = fb * wf.transmission + wf.color;
+        fb = fb * wf.transmission + wf.color * band;
     }
 
     // reflection: planar texture, screen-space rays, or the sky
@@ -2339,11 +2358,16 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
                 radiance = s.rgb;
             }
         }
+        // the sky and the probes are neutral; a screen-space hit below is the
+        // scene's copy, banded already
+        radiance *= band;
         if (frame_misc().y > 0.5) {
             let hit = ssr_trace(in.world_pos + vec3<f32>(0.0, 0.0, 0.02), r, select(40,16 + i32(water_fx.counts.w) * 12,water_fx.counts.z!=0u));
             radiance = mix(radiance, hit.rgb, hit.a);
         }
     }
+    // the planar reflection is drawn without bands
+    if (frame_misc().z > 0.5) { radiance *= band; }
     // a downpour's rough surface takes the colour and contrast out of the
     // reflection
     radiance = rain_dull(radiance, rain.z * 0.3);
@@ -2440,7 +2464,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     if (foam > 0.0 || max(glint_lit.r, max(glint_lit.g, glint_lit.b)) > WATER_GLINT_FLOOR || (glitter_on && dot(n, h) > 0.92)) {
         shadow = shadow_lift(shadow_factor(in.world_pos, vec3<f32>(0.0, 0.0, 1.0), dist));
     }
-    let punctual = glint_lit * shadow;
+    let punctual = glint_lit * shadow * band;
 
     // Sun glitter, far out: where a pixel spans the finest ripples (nearer,
     // their own jagged facets draw the glints: water_fx_fine), the tiny
@@ -2560,7 +2584,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             let peak=max(lit.r,max(lit.g,lit.b));
             foam_light=lit/max(1.0,peak/1.15);
         }
-        foam_light=max(foam_light,vec3<f32>(0.0));
+        foam_light=max(foam_light,vec3<f32>(0.0))*band;
         // The bubbles a breaking crest drives under the surface scatter the
         // light back up through the water: a pale glow round and under the
         // foam, in the water's own hue lifted toward white (the turquoise
@@ -2609,7 +2633,12 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // it (hazeF.glsl's blend uses atten.r, ll_haze the whole atten:
         // the AV plan), with calcAtmosphericVars in hazeF's eye space
         // (ll_atmos_eye): in world space its glow put a second sun on the sea.
-        color = ll_haze(color, ll_atmos_eye(in.world_pos - frame.camera_pos.xyz));
+        let haze = ll_atmos_eye(in.world_pos - frame.camera_pos.xyz);
+        // the haze's own light takes the band, as over the land (hazeF.glsl)
+        let air = max(ll_haze(vec3<f32>(0.0), haze), vec3<f32>(0.0));
+        color = ll_haze(color, haze) + (band - vec3<f32>(1.0)) * air;
+        // the water's own brightness, then Show bands: not the underwater view
+        color = band_water_show(color * band_water_gain(in.world_pos), in.world_pos);
         // the weather's fog over the surface, once: what is seen through it
         // took the water's fog alone (apply_fog). Measured at the still
         // water's height (`in.level`), not the waves': the fog thins with the

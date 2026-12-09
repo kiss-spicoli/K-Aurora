@@ -329,6 +329,8 @@ impl App {
         // softboxes alone do (`placed_lights`)
         fp.projector_shadows_only = true;
         fp.shadows &= fp.spot_shadows.iter().any(Option::is_some);
+        // the studio's own stage: no distance bands over it
+        fp.bands = None;
         fp.water_height = view.floor.z + crate::scene::avatar_studio::WATER_OFFSET;
         let effect_age = self.studio_effect_age();
         if studio_lighting {
