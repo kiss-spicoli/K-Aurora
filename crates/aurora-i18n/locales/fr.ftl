@@ -18390,6 +18390,7 @@ distance-bands-manual = Régler les limites à la main
 distance-bands-manual-help = Désactivé : les limites suivent la distance d'affichage.
 distance-bands-inner = Début de la moyenne
 distance-bands-outer = Début de la lointaine
+distance-bands-near = Proche
 distance-bands-mid = Moyenne
 distance-bands-far = Lointaine et ciel
 distance-bands-brightness = Luminosité

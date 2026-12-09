@@ -2830,14 +2830,15 @@ pub struct PhotoJob {
 }
 
 /// Distance bands (common.wgsl `band_gain`): the main view's light by
-/// distance from the camera, all but the local lights. Near, closer than
-/// `inner`, is left as it is; Mid starts there and Far at `outer`.
+/// distance from the camera, all but the local lights. Near is closer than
+/// `inner`; Mid starts there and Far at `outer`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DistanceBands {
     /// Metres from the camera.
     pub inner: f32,
     pub outer: f32,
     /// Linear gains: brightness times tint.
+    pub near_gain: Vec3,
     pub mid_gain: Vec3,
     pub far_gain: Vec3,
     /// The water's own brightness in Near, Mid and Far, over the whole water.
@@ -2851,9 +2852,10 @@ impl DistanceBands {
     /// EDGE_BLEND_RATIO, indra/newview/ksbands.cpp).
     pub const EDGE_BLEND_RATIO: f32 = 1.25;
 
-    /// The frame's `band_edges`, `band_mid`, `band_far` and `band_water`.
+    /// The frame's `band_edges`, `band_mid`, `band_far`, `band_water` and
+    /// `band_near`.
     /// `show_allowed`: false for a photo.
-    pub(crate) fn uniform(&self, show_allowed: bool) -> [[f32; 4]; 4] {
+    pub(crate) fn uniform(&self, show_allowed: bool) -> [[f32; 4]; 5] {
         let r = Self::EDGE_BLEND_RATIO;
         let mode = if self.show && show_allowed { 2.0 } else { 1.0 };
         [
@@ -2861,6 +2863,7 @@ impl DistanceBands {
             self.mid_gain.extend(mode).to_array(),
             self.far_gain.extend(0.0).to_array(),
             self.water_gain.extend(0.0).to_array(),
+            self.near_gain.extend(0.0).to_array(),
         ]
     }
 }

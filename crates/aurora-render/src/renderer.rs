@@ -400,6 +400,7 @@ struct FrameU {
     band_mid: [f32; 4],
     band_far: [f32; 4],
     band_water: [f32; 4],
+    band_near: [f32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -17926,7 +17927,7 @@ impl Backend {
         if let Some(bands) = &f.bands {
             // the bands' colours are never part of a photo
             let show = snapshot.is_none() && f.photo_job.is_none() && f.film_job.is_none();
-            [main.band_edges, main.band_mid, main.band_far, main.band_water] = bands.uniform(show);
+            [main.band_edges, main.band_mid, main.band_far, main.band_water, main.band_near] = bands.uniform(show);
         }
         // the optional shader paths the passes below take (`paths_used`);
         // Aurora Weather's fog kept while it is on, under the water too

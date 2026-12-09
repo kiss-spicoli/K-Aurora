@@ -18376,6 +18376,7 @@ distance-bands-manual = Set edges by hand
 distance-bands-manual-help = Off: the edges follow the draw distance.
 distance-bands-inner = Mid starts at
 distance-bands-outer = Far starts at
+distance-bands-near = Near
 distance-bands-mid = Mid
 distance-bands-far = Far and sky
 distance-bands-brightness = Brightness

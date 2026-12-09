@@ -9,8 +9,8 @@
 // here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! The Distance Bands window: KStorm's pane of that name, without its Subject
-//! and water controls, which are not ported yet. Its own window and toolbar
+//! The Distance Bands window: KStorm's pane of that name, without its Subject,
+//! which is not ported yet, and with a Near band of Aurora's own. Its own window and toolbar
 //! command: the bands change the environment's light and
 //! every glowing surface in view, not the photo lights. It only edits
 //! `world::distance_bands`.
@@ -81,6 +81,12 @@ fn body(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance
             }
         }
         for (title, exposure, tint, id) in [
+            (
+                aurora_i18n::tr!("distance-bands-near"),
+                &mut bands.near_exposure,
+                &mut bands.near_tint,
+                "distance_band_near",
+            ),
             (
                 aurora_i18n::tr!("distance-bands-mid"),
                 &mut bands.mid_exposure,

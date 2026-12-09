@@ -274,6 +274,7 @@ struct Frame {
     band_mid: vec4<f32>,        // rgb the Mid band's gain, w: 0 off, 1 on, 2 its colours shown
     band_far: vec4<f32>,        // rgb the Far band's gain (the sky's too)
     band_water: vec4<f32>,      // the water's own brightness in Near, Mid, Far
+    band_near: vec4<f32>,       // rgb the Near band's gain (Aurora's own; KStorm leaves Near)
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -947,7 +948,7 @@ fn band_weights(world_pos: vec3<f32>) -> vec2<f32> {
 fn band_gain(world_pos: vec3<f32>) -> vec3<f32> {
     if (!bands_on()) { return vec3<f32>(1.0); }
     let w = band_weights(world_pos);
-    return mix(mix(vec3<f32>(1.0), frame.band_mid.rgb, w.x), frame.band_far.rgb, w.y);
+    return mix(mix(frame.band_near.rgb, frame.band_mid.rgb, w.x), frame.band_far.rgb, w.y);
 }
 
 // All of `col` takes the band but `lamps`, the local lights' share of it.

@@ -18089,6 +18089,7 @@ distance-bands-manual = 境界を手動で設定
 distance-bands-manual-help = オフ：境界は描画距離に合わせます。
 distance-bands-inner = 中距離の開始
 distance-bands-outer = 遠距離の開始
+distance-bands-near = 近距離
 distance-bands-mid = 中距離
 distance-bands-far = 遠距離と空
 distance-bands-brightness = 明るさ

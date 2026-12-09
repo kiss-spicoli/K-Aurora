@@ -45,7 +45,11 @@ pub struct DistanceBands {
     pub manual_edges: bool,
     pub inner: f32,
     pub outer: f32,
-    /// Stops: -1 is half as bright.
+    /// Stops: -1 is half as bright. Near is Aurora's own: KStorm leaves it
+    /// as it is.
+    pub near_exposure: f32,
+    /// sRGB, white leaves the colour alone.
+    pub near_tint: [f32; 3],
     pub mid_exposure: f32,
     /// sRGB, white leaves the colour alone.
     pub mid_tint: [f32; 3],
@@ -66,6 +70,8 @@ impl Default for DistanceBands {
             manual_edges: false,
             inner: 2.5,
             outer: 12.5,
+            near_exposure: 0.0,
+            near_tint: [1.0; 3],
             mid_exposure: 0.0,
             mid_tint: [1.0; 3],
             far_exposure: 0.0,
@@ -120,6 +126,7 @@ impl DistanceBands {
         Some(FrameBands {
             inner,
             outer,
+            near_gain: gain(self.near_exposure, self.near_tint),
             mid_gain: gain(self.mid_exposure, self.mid_tint),
             far_gain: gain(self.far_exposure, self.far_tint),
             water_gain: Vec3::new(
@@ -192,9 +199,21 @@ mod tests {
         bands.enabled = true;
         let frame = bands.frame(256.0).expect("on");
         assert_eq!(
-            (frame.mid_gain, frame.far_gain, frame.water_gain),
-            (Vec3::ONE, Vec3::ONE, Vec3::ONE)
+            (frame.near_gain, frame.mid_gain, frame.far_gain, frame.water_gain),
+            (Vec3::ONE, Vec3::ONE, Vec3::ONE, Vec3::ONE)
         );
+    }
+
+    #[test]
+    fn near_has_its_own_brightness_and_tint() {
+        let bands = DistanceBands {
+            enabled: true,
+            near_exposure: -1.0,
+            near_tint: [1.0, 0.5, 1.0],
+            ..DistanceBands::default()
+        };
+        let near = bands.frame(256.0).expect("on").near_gain;
+        assert!(close(near.x, 0.5) && close(near.y, 0.107) && close(near.z, 0.5), "{near}");
     }
 
     #[test]
@@ -230,7 +249,7 @@ mod tests {
         };
         let frame = bands.frame(256.0).expect("on");
         assert!(frame.inner > 0.0 && frame.outer.is_finite());
-        assert!(frame.mid_gain.is_finite() && frame.far_gain.is_finite());
+        assert!(frame.near_gain.is_finite() && frame.mid_gain.is_finite() && frame.far_gain.is_finite());
     }
 
     #[test]
