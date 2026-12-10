@@ -3269,6 +3269,10 @@ pub(crate) struct Backend {
     refl_buffers: [wgpu::Buffer; 10],
     hud_depth: Option<(u32, u32, wgpu::TextureView)>,
     probes: crate::probes::Probes,
+    /// Probe slots the video memory refused (`make_probes`): `probes` keeps
+    /// the set made before, and these are asked again once an extra may be
+    /// made.
+    probes_wanted: Option<u32>,
     /// Faces (bit per face) of the probe being captured that have their
     /// irradiance capture: all six, its irradiance comes from it.
     probe_irr_faces: u8,
@@ -7874,6 +7878,7 @@ impl Backend {
             capture_open: crate::dlss::CaptureOpen::default(),
             capture_ended: None,
             settings_applied: false,
+            probes_wanted: None,
             shader_paths,
             path_use: PathUse::new(shader_paths, Instant::now(), keep_all),
             gbuf_pipelines,
@@ -11027,6 +11032,35 @@ impl Backend {
     /// `rebuild_bind_groups` outside the render targets' remake, checked: it
     /// remakes the TAA history, which a full video memory can refuse; then
     /// the interface alone until the next try makes every target again.
+    /// The reflection probes for `slots` (`Probes::new`), in an error scope.
+    /// Refused by a full card, the set made before stays (valid, of its
+    /// own slot count) and `slots` is asked again once an extra may be
+    /// made (`render_view`). Made unscoped, a refusal after the start left
+    /// an invalid probe array bound to every frame: each frame's bind groups
+    /// were refused and the world stayed black for the session, the memory
+    /// freed or not (#3016 covers the start only). True when made.
+    fn make_probes(&mut self, slots: u32) -> bool {
+        let device = self.device.clone();
+        let (probes, refused) = crate::gpu_alloc::scoped(&device, || crate::probes::Probes::new(&device, slots));
+        let now = Instant::now();
+        if refused && !self.lost.get() {
+            if self.oom.extra(true, now) {
+                log::warn!(
+                    "reflection probes: {slots} slot(s) refused by the video memory, the {} made before kept until they can be made",
+                    self.probes.slots
+                );
+            }
+            self.probes_wanted = Some(slots);
+            return false;
+        }
+        if self.probes_wanted.take().is_some() {
+            self.oom.extra(false, now);
+            log::info!("reflection probes: {slots} slot(s) made after a refusal");
+        }
+        self.probes = probes;
+        true
+    }
+
     fn rebuild_bind_groups_checked(&mut self, what: &str) {
         let device = self.device.clone();
         let (_, refused) = crate::gpu_alloc::scoped(&device, || self.rebuild_bind_groups());
@@ -12144,10 +12178,13 @@ impl Backend {
             self.impostors.set_pipelines(impostors);
         }
         let slots = crate::probes::Probes::fitted_slots(&self.device, s.probe_slots);
-        let probes_dirty = slots != self.probes.slots;
-        if probes_dirty {
-            self.probes = crate::probes::Probes::new(&self.device, slots);
-        }
+        let probes_dirty = if slots == self.probes.slots {
+            // (back to the set made: nothing left to ask for)
+            self.probes_wanted = None;
+            false
+        } else {
+            self.make_probes(slots)
+        };
         // the atlas is two tiles wide
         // (off, only the weather's shelter map is drawn in it)
         let asked = if s.shadow_resolution == 0 {
@@ -14655,6 +14692,14 @@ impl Backend {
         // camera's first one does, #6856)
         if self.remake && self.oom.targets_due(Instant::now()) && !self.frame_slow() {
             self.remake_refused(&packet.scene, packet.settings);
+        }
+        // probes the memory refused, asked again (`make_probes`)
+        if let Some(slots) = self.probes_wanted
+            && !self.remake
+            && self.oom.extras_ready(Instant::now())
+            && self.make_probes(slots)
+        {
+            self.rebuild_bind_groups_checked("TAA history after a shadow or probe change");
         }
         self.prepare_aurora(&packet.params);
         let FramePacket {
