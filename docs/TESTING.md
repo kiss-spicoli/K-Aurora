@@ -6013,7 +6013,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_TEXANIM=1` | Texture animations (llSetTextureAnim) |
 | `AURORA_DEMO_GLOW_LAYERS=1` or `shell` | Transparent glowing layer over a glowing skin |
 | `AURORA_DEMO_PROJECTOR=1`, `point`, `cluster`, `cluster-orbit`, `cluster-scan` or `cluster-bench` | Projectors and overlapping shadow-map transitions |
-| `AURORA_DEMO_BANDS=1\|show\|window` | Distance bands on for the session: a warm, brighter Mid and a dim blue Far (see Details) |
+| `AURORA_DEMO_BANDS=1\|show\|window\|half` | Distance bands on for the session: a warm, brighter Mid and a dim blue Far, or Mid and Far at half their light (see Details) |
 | `AURORA_DEMO_SKY=<gamma>[,<haze>[,<ambient>[,<probe ambiance>[,<sun colour>]]]]\|midday` | EEP sky with this gamma, classic unless it has a probe ambiance; or the library Midday |
 | `AURORA_DEMO_WATER_EEP=<fresnel offset>,<fresnel scale>,<blur>,<normal scale>[,<fog r,g,b>[,<fog density>]]` | Water of the `AURORA_DEMO_SKY` day with these values, out-of-range ones included |
 | `AURORA_DEMO_SKY_FLAGS=<flags>\|none` | Settings flags of the `AURORA_DEMO_SKY` day (rights of the sky and water snapshots) |
@@ -6704,10 +6704,12 @@ both open states and the selection count. Capture at frame 620.
   over an animation left on at rate 0 (`demo_sprite.rs`, #6157): one cell
   of the sheet at a time, not the whole sheet (it shows for the few frames
   before the script's first move, as in Firestorm).
-- **`AURORA_DEMO_BANDS=1|show|window`**: distance bands with the automatic
+- **`AURORA_DEMO_BANDS=1|show|window|half`**: distance bands with the automatic
   edges, Mid +0.5 stops and warm, Far -2 stops and blue, the sky with it;
   `show` also colours Mid amber and Far blue, `window` opens the Distance
-  Bands window at frame 300. Nothing is saved. Local lights keep their brightness. The water
+  Bands window at frame 300; `half` gives Mid and Far -1 stop (half their
+  light) untinted instead. With `AURORA_SUN_RAYS`, compare the rays: they
+  are drawn from the sky around the sun, which takes Far's light. Nothing is saved. Local lights keep their brightness. The water
   surface follows (its own brightness by band stays at 0). Clouds,
   particles and weather do not follow the bands yet. The exposure is held, so
   compare with a launch without the variable.

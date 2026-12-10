@@ -138,10 +138,19 @@ impl DistanceBands {
         })
     }
 
-    /// `AURORA_DEMO_BANDS=1|show|window`: a warmer, brighter Mid and a dim
-    /// blue Far for that launch, in place of what is saved; `show` colours
-    /// them too, `window` also opens their window.
+    /// `AURORA_DEMO_BANDS=1|show|window|half`: a warmer, brighter Mid and a
+    /// dim blue Far for that launch, in place of what is saved; `show`
+    /// colours them too, `window` also opens their window; `half` gives
+    /// Mid and Far half their light instead, untinted.
     pub fn demo(mode: &str) -> Option<Self> {
+        if mode == "half" {
+            return Some(DistanceBands {
+                enabled: true,
+                mid_exposure: -1.0,
+                far_exposure: -1.0,
+                ..DistanceBands::default()
+            });
+        }
         (!mode.is_empty() && mode != "0").then(|| DistanceBands {
             enabled: true,
             show: mode == "show",
@@ -259,5 +268,14 @@ mod tests {
         let read: DistanceBands = serde_json::from_str(&text).expect("read");
         assert!(read.enabled && !read.show);
         assert!(DistanceBands::demo("0").is_none());
+    }
+
+    #[test]
+    fn the_half_demo_halves_mid_and_far_untinted() {
+        let frame = DistanceBands::demo("half").expect("demo").frame(256.0).expect("on");
+        for g in [frame.mid_gain, frame.far_gain] {
+            assert!((g - glam::Vec3::splat(0.5)).abs().max_element() < 1e-4, "{g}");
+        }
+        assert!((frame.near_gain - glam::Vec3::ONE).abs().max_element() < 1e-4);
     }
 }

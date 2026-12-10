@@ -119,6 +119,7 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
                      vec3<f32>(0.1));
 }
 fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> { return vec4<f32>(0.0); }
+fn band_sky_reflected(surface: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
 // a normal `angle` away from the sun's direction
 fn normal_at(angle: f32) -> vec3<f32> {
     let sun = normalize(frame.sun_dir.xyz);
