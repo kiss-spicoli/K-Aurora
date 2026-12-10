@@ -2346,7 +2346,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             radiance = textureSampleLevel(water_refl_tex, lin_clamp, ruv, 0.0).rgb;
         }
     } else {
-        radiance = sky_color(vec3<f32>(sky_dir.x, sky_dir.y, abs(sky_dir.z)));
+        radiance = sky_color(vec3<f32>(sky_dir.x, sky_dir.y, abs(sky_dir.z))) * band_sky_reflected(in.world_pos);
         if (probes_on()) {
             // without a planar reflection the water reflects its probes
             // as blurred as the EEP asks (doProbeSample: lod = (1 - gloss) x
@@ -2358,16 +2358,17 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
                 radiance = s.rgb;
             }
         }
-        // the sky and the probes are neutral; a screen-space hit below is the
-        // scene's copy, banded already
+        // the sky and the probes take the band of what they show over the
+        // surface's (common.wgsl `band_reflected`), which this gives them
+        // back; a screen-space hit below is the scene's copy, banded already
         radiance *= band;
         if (frame_misc().y > 0.5) {
             let hit = ssr_trace(in.world_pos + vec3<f32>(0.0, 0.0, 0.02), r, select(40,16 + i32(water_fx.counts.w) * 12,water_fx.counts.z!=0u));
             radiance = mix(radiance, hit.rgb, hit.a);
         }
     }
-    // the planar reflection is drawn without bands
-    if (frame_misc().z > 0.5) { radiance *= band; }
+    // (the planar reflection is drawn with the bands of where its faces
+    // stand: renderer.rs `refl_frame`)
     // a downpour's rough surface takes the colour and contrast out of the
     // reflection
     radiance = rain_dull(radiance, rain.z * 0.3);

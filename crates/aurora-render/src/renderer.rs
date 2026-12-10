@@ -393,14 +393,18 @@ struct FrameU {
     /// `WindFrame`): xy its offset `c` (m), z how far they have run along it
     /// (m), w the angle of the wind's steady way (rad).
     wind_frame: [f32; 4],
-    /// Distance bands (`DistanceBands::uniform`), the main view only: zero in
-    /// every other pass, so no reflection, probe nor impostor picture bakes
-    /// them in.
+    /// Distance bands (`DistanceBands::uniform`), the main view and its
+    /// planar reflections (water, mirror) only: zero in every other pass, so
+    /// no probe nor impostor picture bakes them in.
     band_edges: [f32; 4],
     band_mid: [f32; 4],
     band_far: [f32; 4],
     band_water: [f32; 4],
     band_near: [f32; 4],
+    /// xyz where the bands are measured from: the real camera, in a
+    /// mirrored pass too, so a reflected face takes the band of where it
+    /// stands (common.wgsl `band_weights`).
+    band_origin: [f32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -17928,6 +17932,7 @@ impl Backend {
             // the bands' colours are never part of a photo
             let show = snapshot.is_none() && f.photo_job.is_none() && f.film_job.is_none();
             [main.band_edges, main.band_mid, main.band_far, main.band_water, main.band_near] = bands.uniform(show);
+            main.band_origin = main.camera_pos;
         }
         // the optional shader paths the passes below take (`paths_used`);
         // Aurora Weather's fog kept while it is on, under the water too
@@ -18420,6 +18425,9 @@ impl Backend {
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
         let clouds_read = crate::probes::clouds_read(self.settings.probe_cloud_ambient, f.probes.enabled, probe_list.len());
         let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1], clouds_read);
+        // the distance bands, for the reflected hits the view does not show
+        // (rt_reflect.wgsl `hit_band`)
+        let traced_bands = [main.band_edges, main.band_near, main.band_mid, main.band_far];
         // the lying snow, where the traced rays land (rt_snow.wgsl): what
         // the view's pixels take it from
         let fu_snow = {
@@ -18521,6 +18529,7 @@ impl Backend {
         // Its shadows are the main view's cascades (shadow_factor picks them
         // from the real camera); without the probes its surfaces took the
         // sky's light, pale skin and black latex turned blue (#3479)
+        let band_origin = main.band_origin;
         let refl_frame = |this: &Self, n: Vec3, d: f32, keep_offset: f32, lit: bool| {
             let m = reflection_matrix(n, d);
             let mut rf = f.clone();
@@ -18528,6 +18537,14 @@ impl Backend {
             let mut u = this.frame_uniforms(&rf, f.view * m, None, &cascades, &splits);
             // 2: a reflection pass whose view is mirrored (mirrored_pass, common.wgsl)
             u.misc = [0.0, 0.0, 0.0, 2.0];
+            // Distance bands: each reflected face takes the band of where it
+            // stands, measured from the real camera; the surfaces that show
+            // the image take their own back (common.wgsl `band_unbanded`).
+            // Show bands colours the view, not what it mirrors.
+            if let Some(bands) = &f.bands {
+                [u.band_edges, u.band_mid, u.band_far, u.band_water, u.band_near] = bands.uniform(false);
+                u.band_origin = band_origin;
+            }
             u.clip_plane = n.extend(d + keep_offset).to_array();
             if lit {
                 u.light_sets.mode[2] |= crate::probes::capture_lighting::LIT;
@@ -21125,6 +21142,7 @@ impl Backend {
                 traced_ambient: crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept),
                 snow: fu_snow,
                 snow_memory: &self.water_effects.rain_wet_view,
+                bands: traced_bands,
             };
             for n in 0..rounds {
                 let round = if rt_still {
@@ -22532,6 +22550,7 @@ impl Backend {
                         traced_ambient: crate::rt_shadows::traced_ambient(self.settings.rt_tuning.sky_kept),
                         snow: fu_snow,
                         snow_memory: &self.water_effects.rain_wet_view,
+                        bands: traced_bands,
                     };
                     rt.encode_reflections(
                         &self.device,

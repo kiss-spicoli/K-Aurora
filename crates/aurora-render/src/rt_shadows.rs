@@ -4348,6 +4348,9 @@ struct ReflectU {
     changed: [[f32; 4]; crate::rt_light_changes::MAX_CHANGES],
     changes: [f32; 4],
     indirect: [f32; 4],
+    /// The distance bands' edges and Near, Mid and Far gains
+    /// (`TraceLight::bands`).
+    bands: [[f32; 4]; 4],
 }
 
 /// Last frame's projection as a traced pass reads its history through it
@@ -4435,6 +4438,10 @@ pub(crate) struct TraceLight<'a> {
     /// and the weather's memory they read it from (shaders/rt_snow.wgsl).
     pub snow: crate::rt_hit_light::SnowRows,
     pub snow_memory: &'a wgpu::TextureView,
+    /// The main view's distance bands, for the reflected hits it does not
+    /// show (rt_reflect.wgsl `hit_band`): the edges, then the Near, Mid
+    /// and Far gains, w of Mid 0 when they are off.
+    pub bands: [[f32; 4]; 4],
 }
 
 impl TraceLight<'_> {
@@ -9711,6 +9718,7 @@ impl RtShadows {
                 if ao.is_some() { 1.0 } else { 0.0 },
                 if shown_light.is_some() { 1.0 } else { 0.0 },
             ],
+            bands: light.bands,
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {

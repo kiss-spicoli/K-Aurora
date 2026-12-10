@@ -268,13 +268,17 @@ struct Frame {
     // env.wgsl `sand_snakes`): xy its offset (m), z how far they have run
     // along it (m), w the angle of the wind's steady way (rad)
     wind_frame: vec4<f32>,
-    // Distance bands (the main view only, zero elsewhere): the blends of the
-    // inner edge (x, y) and the outer one (z, w), metres from the camera
+    // Distance bands (the main view and its planar reflections, zero
+    // elsewhere): the blends of the inner edge (x, y) and the outer one
+    // (z, w), metres from `band_origin`
     band_edges: vec4<f32>,
     band_mid: vec4<f32>,        // rgb the Mid band's gain, w: 0 off, 1 on, 2 its colours shown
     band_far: vec4<f32>,        // rgb the Far band's gain (the sky's too)
     band_water: vec4<f32>,      // the water's own brightness in Near, Mid, Far
     band_near: vec4<f32>,       // rgb the Near band's gain (Aurora's own; KStorm leaves Near)
+    // xyz where the bands are measured from: the real camera, in a mirrored
+    // pass too, so a reflected face takes the band of where it stands
+    band_origin: vec4<f32>,
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -940,7 +944,7 @@ fn bands_on() -> bool {
 // How far a point is into Mid (x) and into Far (y). The distance from the
 // camera, not the depth, so an edge does not bend with the view angle.
 fn band_weights(world_pos: vec3<f32>) -> vec2<f32> {
-    let d = distance(world_pos, frame.camera_pos.xyz);
+    let d = distance(world_pos, frame.band_origin.xyz);
     return vec2<f32>(smoothstep(frame.band_edges.x, frame.band_edges.y, d),
                      smoothstep(frame.band_edges.z, frame.band_edges.w, d));
 }
@@ -955,6 +959,30 @@ fn band_gain(world_pos: vec3<f32>) -> vec3<f32> {
 fn band_split(col: vec3<f32>, lamps: vec3<f32>, gain: vec3<f32>) -> vec3<f32> {
     if (!bands_on()) { return col; }
     return (col - lamps) * gain + lamps;
+}
+
+// Reflections take the band of where what they show stands (Aurora's own:
+// KStorm scales a pixel by the mirror's distance). A surface's light takes
+// its own band later (`band_split`), so what it mirrors is scaled here by
+// the band at `seen_at` over the surface's: a near shiny floor shows a Mid
+// wall at Mid's light and the sky through its window at Far's.
+fn band_reflected(surface: vec3<f32>, seen_at: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return vec3<f32>(1.0); }
+    return band_gain(seen_at) / max(band_gain(surface), vec3<f32>(1e-3));
+}
+
+// The same for the sky mirrored at `surface`: the sky is always Far.
+fn band_sky_reflected(surface: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return vec3<f32>(1.0); }
+    return frame.band_far.rgb / max(band_gain(surface), vec3<f32>(1e-3));
+}
+
+// A planar reflection's image (water, mirror) is drawn with the bands of
+// where its faces stand: at `surface` it takes back the band the surface's
+// light will be given.
+fn band_unbanded(surface: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return vec3<f32>(1.0); }
+    return vec3<f32>(1.0) / max(band_gain(surface), vec3<f32>(1e-3));
 }
 
 // The water's own brightness at its surface, over the bands: the whole water,
@@ -1219,7 +1247,7 @@ fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, 
             let lit = irradiance_lit(texel) * p.params.x * min(p.params.x, 1.0) * w;
             if (manual) { lit1 += lit; } else { lit0 += lit; }
         } else {
-            refcol = textureSampleLevel(probe_tex, probe_sampler, v, i32(p.slot.x), lod).rgb * p.params.y;
+            refcol = textureSampleLevel(probe_tex, probe_sampler, v, i32(p.slot.x), lod).rgb * p.params.y * probe_band(i, pos, v, dir);
             if (i == 0u) {
                 refcol = mix(outside.rgb, refcol, outside.a);
             }
@@ -1283,7 +1311,7 @@ var<private> walk_lit: vec3<f32> = vec3<f32>(0.0);
 
 // A probe's contribution to a lookup, along `v` in its cube (tapRefMap,
 // tapIrradianceMap); `outside` as `default_probe_outside`'s.
-fn probe_tap(i: u32, v: vec3<f32>, lookup: ProbeLookup, amblit: vec3<f32>, outside: vec4<f32>) -> vec3<f32> {
+fn probe_tap(i: u32, pos: vec3<f32>, v: vec3<f32>, lookup: ProbeLookup, amblit: vec3<f32>, outside: vec4<f32>) -> vec3<f32> {
     let slot = i32(probe_set.probes[i].slot.x);
     let scale = probe_set.probes[i].params;
     if (lookup.irradiance) {
@@ -1292,7 +1320,7 @@ fn probe_tap(i: u32, v: vec3<f32>, lookup: ProbeLookup, amblit: vec3<f32>, outsi
         tap_lit = irradiance_lit(texel) * scale.x * min(scale.x, 1.0);
         return mix(amblit, irr, min(scale.x, 1.0));
     }
-    let rad = textureSampleLevel(probe_tex, probe_sampler, v, slot, lookup.lod).rgb * scale.y;
+    let rad = textureSampleLevel(probe_tex, probe_sampler, v, slot, lookup.lod).rgb * scale.y * probe_band(i, pos, v, lookup.dir);
     if (i == 0u) {
         return mix(outside.rgb, rad, outside.a);
     }
@@ -1326,6 +1354,23 @@ fn default_probe_outside(frag: vec2<f32>) -> vec4<f32> {
         return vec4<f32>(fiber_bounce, open);
     }
     return vec4<f32>(mix(fiber_bounce, textureSampleLevel(il_tex, lin_clamp, screen_uv(frag), 0.0).rgb, screen_gi_weight), open);
+}
+
+// Distance bands: what probe `i` mirrors at `pos` along `dir` takes the band
+// of where it stands (`band_reflected`). A box or a manual sphere probe
+// knows it (its parallax: `v` from its centre to where the lookup leaves
+// it); an automatic one is taken to show what stands at its sphere; the
+// default probe sees the sky, the water and the terrain from afar
+// (LLReflectionMapManager::updateProbeFace): Far. The light the faces around
+// bounce in its stead (`default_probe_outside`) is the surface's own.
+fn probe_band(i: u32, pos: vec3<f32>, v: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return vec3<f32>(1.0); }
+    if (i == 0u) { return band_sky_reflected(pos); }
+    let sphere = probe_set.probes[i].center_radius;
+    if (probe_set.probes[i].params.w != 0.0) {
+        return band_reflected(pos, sphere.xyz + v);
+    }
+    return band_reflected(pos, probe_sphere_exit(sphere.xyz, sphere.w, pos, dir));
 }
 
 // Where a lookup leaves a box probe, from `lp` inside it (boxIntersect; the
@@ -1481,11 +1526,11 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
                 w = base * atten;
             }
             tap_lit = vec3<f32>(0.0);
-            let ca = probe_tap(i, va, a, amblit, outside) * w;
+            let ca = probe_tap(i, pos, va, a, amblit, outside) * w;
             let la = tap_lit * w;
             var cb = vec3<f32>(0.0);
             if (want_b) {
-                cb = probe_tap(i, vb, b, amblit, outside) * w;
+                cb = probe_tap(i, pos, vb, b, amblit, outside) * w;
             }
             if (manual) {
                 a1 += ca;
@@ -3551,7 +3596,7 @@ fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> {
     // whole: rays leaving it fade back to the probes
     let out = max(max(-uv.x, uv.x - 1.0), max(-uv.y, uv.y - 1.0));
     w *= clamp(1.0 - out * 20.0, 0.0, 1.0);
-    return vec4<f32>(textureSampleLevel(mirror_tex, lin_clamp, uv, 0.0).rgb, w);
+    return vec4<f32>(textureSampleLevel(mirror_tex, lin_clamp, uv, 0.0).rgb * band_unbanded(world_pos), w);
 }
 
 // `mat_ao`: the material's own occlusion (ORM red), which pbrIbl applies to
@@ -3703,7 +3748,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         spec_ao = specular_occlusion(frag, r, env_rough, ao);
     }
     if (!lazy) {
-        env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, env_rough);
+        env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * band_sky_reflected(world_pos), hemi, env_rough);
         occl = (0.35 + 0.65 * shadow) * (1.0 - 0.75 * env_rough) * spec_ao;
     }
     // the sky's reflection, where no reflection probe gives the place's,
@@ -3735,7 +3780,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         amb = srgb_to_linear(vec3<f32>(frame.curvature.w * ll_ambient_lighting(n)));
     }
     if (lazy && !legacy && env_of_sky) {
-        env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, env_rough);
+        env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * band_sky_reflected(world_pos), hemi, env_rough);
         occl = (0.35 + 0.65 * shadow) * (1.0 - 0.75 * env_rough) * spec_ao;
     }
     let sky = mix(1.0, screen_sky(frag), traced_ambient());
@@ -4781,7 +4826,7 @@ fn ll_classic_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughne
     let r = reflect(-v, n);
     // (the sky's reflection, where no reflection probe gives the place's,
     // takes the traced probes' sight of the sky, as `shade_pbr`'s)
-    let sky_env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, env_rough) * screen_sky(frag);
+    let sky_env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * band_sky_reflected(world_pos), hemi, env_rough) * screen_sky(frag);
     var env = probe_radiance(probe_point(world_pos, n), frag, r, env_rough, sky_env);
     let m = mirror_tap(world_pos, r, 1.0 - clamp(env_roughness_in, 0.0, 1.0));
     env = mix(env, m.rgb, m.a);
