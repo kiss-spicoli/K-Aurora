@@ -19,7 +19,7 @@ use egui::{RichText, Vec2};
 
 use super::widgets::{self, Floater};
 use crate::theme::Palette;
-use crate::world::distance_bands::{DistanceBands, EXPOSURE_RANGE, INNER_RANGE, MIN_EDGE_SPACING, OUTER_RANGE};
+use crate::world::distance_bands::{DistanceBands, EXPOSURE_RANGE, INNER_RANGE, MIN_EDGE_SPACING, OUTER_RANGE, RAYS_RANGE};
 
 pub const WINDOW: &str = "distance_bands";
 
@@ -124,6 +124,11 @@ fn body(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance
         ] {
             slider(ui, p, label, exposure, EXPOSURE_RANGE).on_hover_text(aurora_i18n::tr!("distance-bands-water-help"));
         }
+        // the sun's and the moon's rays (Aurora's own): their own brightness,
+        // not Far's
+        widgets::divider(ui, p);
+        slider(ui, p, aurora_i18n::tr!("distance-bands-rays"), &mut bands.rays_exposure, RAYS_RANGE)
+            .on_hover_text(aurora_i18n::tr!("distance-bands-rays-help"));
     });
 }
 

@@ -33,6 +33,8 @@ pub const MIN_EDGE_SPACING: f32 = 1.6;
 pub const INNER_RANGE: std::ops::RangeInclusive<f32> = 0.1..=200.0;
 pub const OUTER_RANGE: std::ops::RangeInclusive<f32> = 0.2..=512.0;
 pub const EXPOSURE_RANGE: std::ops::RangeInclusive<f32> = -6.0..=2.0;
+/// The sun's and the moon's rays' own brightness, in stops (Aurora's own).
+pub const RAYS_RANGE: std::ops::RangeInclusive<f32> = -2.0..=2.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -60,6 +62,9 @@ pub struct DistanceBands {
     pub water_near_exposure: f32,
     pub water_mid_exposure: f32,
     pub water_far_exposure: f32,
+    /// The sun's and the moon's rays' own brightness in stops, while the
+    /// bands are on: they no longer fade with Far (Aurora's own).
+    pub rays_exposure: f32,
 }
 
 impl Default for DistanceBands {
@@ -79,6 +84,7 @@ impl Default for DistanceBands {
             water_near_exposure: 0.0,
             water_mid_exposure: 0.0,
             water_far_exposure: 0.0,
+            rays_exposure: 0.0,
         }
     }
 }
@@ -134,6 +140,7 @@ impl DistanceBands {
                 gain(self.water_mid_exposure, [1.0; 3]).x,
                 gain(self.water_far_exposure, [1.0; 3]).x,
             ),
+            rays_gain: within(self.rays_exposure, RAYS_RANGE).exp2(),
             show: self.show,
         })
     }
@@ -166,6 +173,20 @@ impl DistanceBands {
 /// `AURORA_DEMO_BANDS`, empty when unset.
 pub fn demo_mode() -> String {
     std::env::var("AURORA_DEMO_BANDS").map(|m| m.trim().to_owned()).unwrap_or_default()
+}
+
+/// The demo's bands (`DistanceBands::demo`) with `AURORA_DEMO_BANDS_RAYS=<stops>`
+/// as the rays' own brightness, when it is set.
+pub fn demo_bands() -> Option<DistanceBands> {
+    let rays = std::env::var("AURORA_DEMO_BANDS_RAYS")
+        .ok()
+        .and_then(|v| v.trim().parse::<f32>().ok());
+    DistanceBands::demo(&demo_mode()).map(|mut b| {
+        if let Some(stops) = rays {
+            b.rays_exposure = within(stops, RAYS_RANGE);
+        }
+        b
+    })
 }
 
 #[cfg(test)]
@@ -268,6 +289,28 @@ mod tests {
         let read: DistanceBands = serde_json::from_str(&text).expect("read");
         assert!(read.enabled && !read.show);
         assert!(DistanceBands::demo("0").is_none());
+    }
+
+    #[test]
+    fn the_rays_have_their_own_brightness_within_two_stops() {
+        let rays = |stops: f32| {
+            DistanceBands {
+                enabled: true,
+                rays_exposure: stops,
+                ..DistanceBands::default()
+            }
+            .frame(256.0)
+            .expect("on")
+            .rays_gain
+        };
+        assert!((rays(0.0) - 1.0).abs() < 1e-6);
+        assert!((rays(-1.0) - 0.5).abs() < 1e-6);
+        assert!((rays(9.0) - 4.0).abs() < 1e-6);
+        assert!((rays(-9.0) - 0.25).abs() < 1e-6);
+        assert!((rays(f32::NAN) - 1.0).abs() < 1e-6);
+        // an older file without it reads 0 stops
+        let read: DistanceBands = serde_json::from_str(r#"{"enabled":true}"#).expect("read");
+        assert_eq!(read.rays_exposure, 0.0);
     }
 
     #[test]

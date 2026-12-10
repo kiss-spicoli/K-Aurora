@@ -23926,6 +23926,14 @@ impl Backend {
         // streaks would end at its seams); kept ready while the light is
         // merely out of view.
         let shafts = crate::sun_shafts::strength(f.sun_rays);
+        // With the distance bands on, the rays have their own brightness:
+        // drawn from the sky's light without Far's gain (the sky is always
+        // Far), times their own. Far's -2 stops left the glow under the
+        // mask's threshold and the rays went (demo sunset, 2026-12-10).
+        let (rays_gain, rays_sky) = match &f.bands {
+            Some(b) => (b.rays_gain.max(0.0), Vec3::ONE / b.far_gain.max(Vec3::splat(1e-3))),
+            None => (1.0, Vec3::ONE),
+        };
         let debug_view = f.debug_glow || f.debug.shadows || f.debug.ambient_occlusion;
         if shafts > 0.0 && !debug_view && !f.cutout && f.photo_tile == Mat4::IDENTITY {
             let post = crate::dof::PostInputs {
@@ -23939,7 +23947,16 @@ impl Backend {
             if ready
                 && let Some(sun) = crate::sun_shafts::sun_on_image(unjittered_vp, forward, f.sun_dir, f.sun_visible)
                 && let Some(s) = &self.sun_shafts
-                && let Some(bg) = s.encode(&self.device, &self.queue, &mut encoder, post_bg, post_depth, sun, shafts * sun.fade)
+                && let Some(bg) = s.encode(
+                    &self.device,
+                    &self.queue,
+                    &mut encoder,
+                    post_bg,
+                    post_depth,
+                    sun,
+                    shafts * sun.fade * rays_gain,
+                    rays_sky,
+                )
             {
                 post_bg = bg;
             }

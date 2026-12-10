@@ -68,6 +68,10 @@ struct ShaftsU {
     shape: [f32; 4],
     /// x [`REACH`], y [`ON_OBJECTS`], zw unused.
     reach: [f32; 4],
+    /// rgb what the mask multiplies the sky by first: the distance bands'
+    /// Far gain taken back out (the rays keep their own brightness), w
+    /// unused.
+    sky: [f32; 4],
 }
 
 /// Where the light is on the image and how much of its shafts show: none
@@ -325,6 +329,7 @@ impl SunShafts {
         depth: &wgpu::TextureView,
         sun: SunOnImage,
         gain: f32,
+        sky: glam::Vec3,
     ) -> Option<&wgpu::BindGroup> {
         let t = self.targets.as_ref()?;
         let shape = [t.size.0 as f32 / t.size.1.max(1) as f32, MASK_RADIUS, MASK_CLAMP, sun.threshold];
@@ -332,6 +337,7 @@ impl SunShafts {
             sun: [sun.uv[0], sun.uv[1], gain * GAIN, reach],
             shape,
             reach: [REACH, ON_OBJECTS, 0.0, 0.0],
+            sky: sky.extend(0.0).to_array(),
         };
         // the mask, the blur passes, the composite: each its own buffer (the
         // writes all land before the encoder runs)

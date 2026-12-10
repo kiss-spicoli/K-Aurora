@@ -2843,6 +2843,10 @@ pub struct DistanceBands {
     pub far_gain: Vec3,
     /// The water's own brightness in Near, Mid and Far, over the whole water.
     pub water_gain: Vec3,
+    /// The sun's and the moon's rays' own brightness, linear (Aurora's own:
+    /// KStorm has no rays). With the bands on, the rays are drawn from the
+    /// sky's light without Far's gain, times this (sun_shafts.rs).
+    pub rays_gain: f32,
     /// Colour the bands on screen.
     pub show: bool,
 }
