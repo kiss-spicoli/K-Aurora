@@ -3273,6 +3273,9 @@ pub(crate) struct Backend {
     /// the set made before, and these are asked again once an extra may be
     /// made.
     probes_wanted: Option<u32>,
+    /// The video memory refused the shadow atlas the settings ask for: the
+    /// one made before is drawn in until it can be made (`make_shadows`).
+    shadows_refused: bool,
     /// Faces (bit per face) of the probe being captured that have their
     /// irradiance capture: all six, its irradiance comes from it.
     probe_irr_faces: u8,
@@ -6687,8 +6690,9 @@ impl Backend {
     }
 
     /// The settings a frame asks for. Until the start is over, applied in
-    /// an error scope: the shadow atlas and the probes they make again
-    /// belong to the start, and a refused one is remade with the rest.
+    /// an error scope: what they make again belongs to the start, and a
+    /// refused one is remade with the rest (the shadow atlas and the probes
+    /// keep the set made before instead, `make_shadows`, `make_probes`).
     fn apply_frame_settings(&mut self, settings: RenderSettings) {
         if self.seed.is_none() {
             self.apply_settings(settings);
@@ -7879,6 +7883,7 @@ impl Backend {
             capture_ended: None,
             settings_applied: false,
             probes_wanted: None,
+            shadows_refused: false,
             shader_paths,
             path_use: PathUse::new(shader_paths, Instant::now(), keep_all),
             gbuf_pipelines,
@@ -11061,6 +11066,80 @@ impl Backend {
         true
     }
 
+    /// The shadow atlas and the merge's scratch map for `s`, where they
+    /// differ from those made, in an error scope. Refused by a full card,
+    /// the set made before stays (valid, of its own size and maps) and is
+    /// asked again once an extra may be made (`render_view`). Made unscoped,
+    /// a refusal after the start left an invalid atlas in every frame group:
+    /// the world stayed black, and each remake of the render targets was
+    /// refused for it, until another change of the shadows made a new one.
+    /// True when made: the groups reading the atlas are then to be remade.
+    fn make_shadows(&mut self, s: &RenderSettings) -> bool {
+        // the atlas is two tiles wide
+        // (off, only the weather's shelter map is drawn in it)
+        let asked = if s.shadow_resolution == 0 {
+            s.shelter_resolution
+        } else {
+            s.shadow_resolution
+        };
+        let max_dimension = self.device.limits().max_texture_dimension_2d;
+        let res = asked.clamp(512, 8192).min(max_dimension / 2);
+        let count = crate::projector_shadows::effective_limit(res, s.projector_shadow_limit, max_dimension);
+        if !((asked > 0 && res != self.shadow_size) || count != self.shadow_count) {
+            // (back to the atlas made: nothing left to ask for)
+            self.shadows_refused = false;
+            return false;
+        }
+        // one more map for the rain's shelter where it fits: free up to
+        // three projectors (the fourth tile), a row at 4, 8 and 12
+        let shelter = crate::projector_shadows::shelter_slot(res, count, max_dimension);
+        let maps = crate::projector_shadows::atlas_maps(count, shelter);
+        let (width, height) = crate::projector_shadows::atlas_size(res, maps);
+        let device = self.device.clone();
+        let merge = &self.shadow_merge;
+        let ((view, for_merge), refused) = crate::gpu_alloc::scoped(&device, || {
+            let view = Self::make_shadow_atlas(&device, res, maps);
+            let for_merge = merge.for_atlas(&device, &view, res, SHADOW_FORMAT);
+            (view, for_merge)
+        });
+        let now = Instant::now();
+        if refused && !self.lost.get() {
+            if self.oom.extra(true, now) {
+                log::warn!(
+                    "shadow atlas: {width}x{height} refused by the video memory, the {}x{} made before kept until it can be made",
+                    self.shadow_dims.0,
+                    self.shadow_dims.1
+                );
+            }
+            self.shadows_refused = true;
+            return false;
+        }
+        if std::mem::take(&mut self.shadows_refused) {
+            self.oom.extra(false, now);
+            log::info!("shadow atlas: made after a refusal");
+        }
+        self.shadow_view = view;
+        self.shadow_dims = (width, height);
+        self.shadow_size = res;
+        self.shadow_count = count;
+        self.shelter_slot = shelter;
+        self.shelter_drawn = None;
+        self.shadow_merge.atlas_changed(for_merge);
+        log::info!(
+            "projector shadow budget: requested {}, effective {count}, shelter map {shelter}, map {} px, atlas {width}x{height} ({} MiB)",
+            s.projector_shadow_limit,
+            res / 2,
+            u64::from(width) * u64::from(height) * 4 / (1024 * 1024)
+        );
+        // (a settings change remade the full atlas while a remake waits: the
+        // shed is undone, so the next shed_world shrinks it again before the
+        // remake runs)
+        if self.remake {
+            self.world_shed = false;
+        }
+        true
+    }
+
     fn rebuild_bind_groups_checked(&mut self, what: &str) {
         let device = self.device.clone();
         let (_, refused) = crate::gpu_alloc::scoped(&device, || self.rebuild_bind_groups());
@@ -12185,48 +12264,12 @@ impl Backend {
         } else {
             self.make_probes(slots)
         };
-        // the atlas is two tiles wide
-        // (off, only the weather's shelter map is drawn in it)
-        let asked = if s.shadow_resolution == 0 {
-            s.shelter_resolution
-        } else {
-            s.shadow_resolution
-        };
-        let res = asked.clamp(512, 8192).min(self.device.limits().max_texture_dimension_2d / 2);
-        let max_dimension = self.device.limits().max_texture_dimension_2d;
-        let count = crate::projector_shadows::effective_limit(res, s.projector_shadow_limit, max_dimension);
-        let shadows_dirty = (asked > 0 && res != self.shadow_size) || count != self.shadow_count;
+        let shadows_made = self.make_shadows(&s);
         // (the soft shadows' mask reads the atlas)
-        targets_dirty |= shadows_dirty && self.targets.soft.is_some();
+        targets_dirty |= shadows_made && self.targets.soft.is_some();
         // (`AURORA_SOFT_SHADOWS=1|alt` asks for the mask whatever the setting;
         // the sun's shadows turned on or off make or free it)
         targets_dirty |= self.targets.soft.is_none() == soft_wanted(&s);
-        if shadows_dirty {
-            // one more map for the rain's shelter where it fits: free up to
-            // three projectors (the fourth tile), a row at 4, 8 and 12
-            let shelter = crate::projector_shadows::shelter_slot(res, count, max_dimension);
-            let maps = crate::projector_shadows::atlas_maps(count, shelter);
-            self.shadow_view = Self::make_shadow_atlas(&self.device, res, maps);
-            self.shadow_dims = crate::projector_shadows::atlas_size(res, maps);
-            self.shadow_size = res;
-            self.shadow_count = count;
-            self.shelter_slot = shelter;
-            self.shelter_drawn = None;
-            let (width, height) = crate::projector_shadows::atlas_size(res, maps);
-            log::info!(
-                "projector shadow budget: requested {}, effective {count}, shelter map {shelter}, map {} px, atlas {width}x{height} ({} MiB)",
-                s.projector_shadow_limit,
-                res / 2,
-                u64::from(width) * u64::from(height) * 4 / (1024 * 1024)
-            );
-            self.shadow_merge.atlas_changed(&self.device, &self.shadow_view, res, SHADOW_FORMAT);
-            // (a settings change remade the full atlas while a remake
-            // waits: the shed is undone, so the next shed_world shrinks
-            // it again before the remake runs)
-            if self.remake {
-                self.world_shed = false;
-            }
-        }
         // (the model alone makes only the DLSS feature again, below: the
         // sizes and the targets do not change with it)
         let model_changed = (s.dlss_model, s.dlss_rr_model) != (self.settings.dlss_model, self.settings.dlss_rr_model);
@@ -12262,7 +12305,7 @@ impl Backend {
         }
         if targets_dirty {
             self.rebuild_targets();
-        } else if shadows_dirty || probes_dirty {
+        } else if shadows_made || probes_dirty {
             self.rebuild_bind_groups_checked("TAA history after a shadow or probe change");
         }
         // another Ray Reconstruction model asks Streamline again after a refusal
@@ -14664,7 +14707,8 @@ impl Backend {
             // settings make the full atlas again before the remake)
             self.shadow_view = Self::make_shadow_atlas(&device, 512, 0);
             self.shadow_dims = crate::projector_shadows::atlas_size(512, 0);
-            self.shadow_merge.atlas_changed(&device, &self.shadow_view, 512, SHADOW_FORMAT);
+            let for_merge = self.shadow_merge.for_atlas(&device, &self.shadow_view, 512, SHADOW_FORMAT);
+            self.shadow_merge.atlas_changed(for_merge);
             let _ = self.make_targets_now(false, Some((1, 1)));
         });
         // (only a reduction that came through counts: a refused one leaves
@@ -14692,6 +14736,17 @@ impl Backend {
         // camera's first one does, #6856)
         if self.remake && self.oom.targets_due(Instant::now()) && !self.frame_slow() {
             self.remake_refused(&packet.scene, packet.settings);
+        }
+        // a shadow atlas the memory refused, asked again (`make_shadows`)
+        if self.shadows_refused && !self.remake && self.oom.extras_ready(Instant::now()) {
+            let settings = self.settings;
+            if self.make_shadows(&settings) {
+                if self.targets.soft.is_some() {
+                    self.rebuild_targets();
+                } else {
+                    self.rebuild_bind_groups_checked("TAA history after a shadow or probe change");
+                }
+            }
         }
         // probes the memory refused, asked again (`make_probes`)
         if let Some(slots) = self.probes_wanted
