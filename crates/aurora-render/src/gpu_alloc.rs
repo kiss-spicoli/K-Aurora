@@ -485,6 +485,26 @@ pub fn targets_refused() -> bool {
     until.is_some_and(|t| Instant::now() < t)
 }
 
+/// `AURORA_GPU_OOM_REMAKE=<seconds>`: for that long after the first one,
+/// every remake of the shadow atlas or of the reflection probes by a
+/// settings change counts as refused by a full video memory (testing): the
+/// set made before is kept and the new one asked again, as with a refusal of
+/// the card's.
+pub fn remake_refused() -> bool {
+    static UNTIL: OnceLock<Option<Instant>> = OnceLock::new();
+    let until = *UNTIL.get_or_init(|| {
+        std::env::var("AURORA_GPU_OOM_REMAKE")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .map(|seconds| Instant::now() + Duration::from_secs(seconds))
+    });
+    let refused = until.is_some_and(|t| Instant::now() < t);
+    if refused {
+        note_full();
+    }
+    refused
+}
+
 /// `AURORA_GPU_OOM_FIRST_USE=<seconds>`: for that long after the first
 /// target made on first use (the selection outline, the depth of field, a
 /// photo look, RLVa's spheres, the rigged blend depth…), every such target

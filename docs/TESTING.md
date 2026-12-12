@@ -6166,6 +6166,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_GPU_OOM_START=<seconds>` | Video memory full while the renderer is made, that long after the start |
 | `AURORA_GPU_OOM_UI=1` | Video memory too full even for the interface's buffers at the start |
 | `AURORA_GPU_OOM_FIRST_USE=<seconds>` | Video memory full for the targets made on first use (selection outline, depth of field, photo look, RLVa, TAA history), that long |
+| `AURORA_GPU_OOM_REMAKE=<seconds>` | Video memory full for the shadow atlas and reflection probes remade by a settings change, that long after the first one |
 | `AURORA_GPU_OOM_STILL=1` | Video memory full for the constants of a photo's later traced rounds |
 | `AURORA_GPU_OOM_BLAS=<seconds>[,<after>]` | Video memory full for the ray tracer's acceleration structures, that long, from the first one or `after` seconds |
 | `AURORA_DEMO_TURN=<degrees per second>[,<s turning>[,<s still>]]` | Fast camera turns, again and again |
@@ -6744,6 +6745,16 @@ both open states and the selection count. Capture at frame 620.
   once the time is over. A refused RLVa target never shows the world it
   hides: the frame that found it fails as a whole. Without the check, the
   world stayed frozen or black until the window size changed.
+- **`AURORA_GPU_OOM_REMAKE=<seconds>`** (demo or grid): for that long
+  after the first one, every shadow atlas or set of reflection probes made
+  again for a settings change counts as refused by a full video memory. The
+  set made before stays, the world keeps drawing, and the new one is asked
+  again after 2 s, then twice as long each time up to 30 s. To make one:
+  change the shadow resolution, the number of projector shadows or the
+  probe count, or raise or lower the photo quality. The log says `shadow
+  atlas: <size> refused by the video memory, …` or `reflection probes: <n>
+  slot(s) refused …`, and after the time is over `… made after a refusal`.
+  A setting changed by hand stays in the shared settings: put it back.
 - **`AURORA_GPU_OOM_STILL=1`** (demo or grid): the small buffer that
   carries a traced pass's constants into a photo's later rounds
   (`rt_shadows::put`) counts as refused, as on a card full while a photo

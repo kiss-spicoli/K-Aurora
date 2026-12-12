@@ -10036,6 +10036,8 @@ impl Backend {
     fn make_probes(&mut self, slots: u32) -> bool {
         let device = self.device.clone();
         let (probes, refused) = crate::gpu_alloc::scoped(&device, || crate::probes::Probes::new(&device, slots));
+        // (AURORA_GPU_OOM_REMAKE: as a refusal of the card's)
+        let refused = refused || crate::gpu_alloc::remake_refused();
         let now = Instant::now();
         if refused && !self.lost.get() {
             if self.oom.extra(true, now) {
@@ -10091,6 +10093,8 @@ impl Backend {
             let for_merge = merge.for_atlas(&device, &view, res, SHADOW_FORMAT);
             (view, for_merge)
         });
+        // (AURORA_GPU_OOM_REMAKE: as a refusal of the card's)
+        let refused = refused || crate::gpu_alloc::remake_refused();
         let now = Instant::now();
         if refused && !self.lost.get() {
             if self.oom.extra(true, now) {
