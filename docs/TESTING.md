@@ -6788,16 +6788,19 @@ both open states and the selection count. Capture at frame 620.
   left out and tried again after 2 s, then twice as long each time up to
   30 s: the selection outline (`AURORA_DEMO_BUILD`), the depth of field
   (`AURORA_DEMO_DOF`), a photo look, the volumetric clouds (the Legacy
-  layer stays; `AURORA_DEMO_CLOUDS`); the log says once `<what>: out of
-  video memory, drawn without it for now`. One the frame cannot go without
-  shows the interface alone, as `AURORA_GPU_OOM_TARGETS` does: RLVa's
-  vision spheres and reduced scene (`AURORA_DEMO_RLVA`), the TAA history
-  remade by an anti-aliasing, shadow, probe or water effects change, the
-  rigged blend depth; the log says `<what>: out of video memory, the
-  interface alone until it can be made`, then `render targets: made again`
-  once the time is over. A refused RLVa target never shows the world it
-  hides: the frame that found it fails as a whole. Without the check, the
-  world stayed frozen or black until the window size changed.
+  layer stays; `AURORA_DEMO_CLOUDS`), the exact order of transparent
+  surfaces and the layered rigged blend depth (the blended faces are drawn
+  without them; `AURORA_BLEND_ORDER=4` for the exact order); the log says
+  once `<what>: out of video memory, drawn without it for now`. One the
+  frame cannot go without shows the interface alone, as
+  `AURORA_GPU_OOM_TARGETS` does: RLVa's vision spheres and reduced scene
+  (`AURORA_DEMO_RLVA`), the TAA history remade by an anti-aliasing,
+  shadow, probe or water effects change; the log says `<what>: out of
+  video memory, the interface alone until it can be made`, then `render
+  targets: made again` once the time is over. A refused RLVa target never
+  shows the world it hides: the frame that found it fails as a whole.
+  Without the check, the world stayed frozen or black until the window
+  size changed.
 - **`AURORA_GPU_OOM_STILL=1`** (demo or grid): the small buffer that
   carries a traced pass's constants into a photo's later rounds
   (`rt_shadows::put`) counts as refused, as on a card full while a photo

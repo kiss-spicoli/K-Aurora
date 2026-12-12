@@ -18653,12 +18653,18 @@ impl Backend {
             RiggedBlendDepth::Layered | RiggedBlendDepth::Layers => lists.blend_depth > 0,
             _ => false,
         };
+        // Both targets are optional: refused by a full video memory, the
+        // blended faces are drawn without them (below, as with no lists) and
+        // they are asked again once an extra may be made. Taken as required,
+        // a card with no room for one hid the whole world, made every target
+        // again and asked once more, for as long as it stayed full.
         if layers_wanted && self.targets.blend_layers.is_none() {
             let size = self.targets.depth_ss_tex.size();
             let samples = self.targets.depth_msaa_tex.as_ref().map_or(1, |t| t.sample_count());
-            let (layers, refused) = crate::gpu_alloc::scoped(&self.device, || {
+            let lost = self.lost.get();
+            self.targets.blend_layers = extra(&mut self.oom, &self.device, lost, "rigged blend layers depth", |device| {
                 make_view(
-                    &self.device,
+                    device,
                     "rigged blend layers depth",
                     size.width,
                     size.height,
@@ -18667,21 +18673,17 @@ impl Backend {
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
                 )
             });
-            self.targets.blend_layers = Some(layers);
-            // refused, this frame is lost; the next ones make every target
-            // again
-            first_use(&mut self.oom, "rigged blend layers depth", true, refused && !self.lost.get());
         }
         // the fronts of `RiggedBlendDepth::Exact`, made on their first use
         // (the size of the scene depth)
         let exact_mode = matches!(lists.blend_depth_mode, RiggedBlendDepth::Exact);
         if exact_mode && rg.blend.1 > 0 && self.targets.blend_exact.is_none() {
             let size = self.targets.depth_ss_tex.size();
-            let (order, refused) = crate::gpu_alloc::scoped(&self.device, || {
-                crate::blend_exact::Lists::new(&self.device, (size.width, size.height), DEPTH_FORMAT)
-            });
-            self.targets.blend_exact = order;
-            first_use(&mut self.oom, "blend order fronts", true, refused && !self.lost.get());
+            let lost = self.lost.get();
+            self.targets.blend_exact = extra(&mut self.oom, &self.device, lost, "blend order fronts", |device| {
+                crate::blend_exact::Lists::new(device, (size.width, size.height), DEPTH_FORMAT)
+            })
+            .flatten();
         }
         // their pool follows what the views take of it: larger where many
         // pixels have many layers, smaller again once they are gone. (The
