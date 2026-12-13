@@ -56,7 +56,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance
     ui.label(RichText::new(aurora_i18n::tr!("distance-bands-about")).color(p.muted));
     ui.columns(2, |cols| {
         widgets::switch_labeled(&mut cols[0], p, &mut bands.enabled, aurora_i18n::tr!("distance-bands-on"))
-            .on_hover_text(aurora_i18n::tr!("distance-bands-on-help"));
+            .on_hover_text(aurora_i18n::tr!("distance-bands-on-tip"));
         cols[1].add_enabled_ui(bands.enabled, |ui| {
             widgets::switch_labeled(ui, p, &mut bands.show, aurora_i18n::tr!("distance-bands-show"))
                 .on_hover_text(aurora_i18n::tr!("distance-bands-show-help"));
