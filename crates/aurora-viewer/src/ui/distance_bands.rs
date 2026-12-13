@@ -19,7 +19,7 @@ use egui::{RichText, Vec2};
 
 use super::widgets::{self, Floater};
 use crate::theme::Palette;
-use crate::world::distance_bands::{DistanceBands, EXPOSURE_RANGE, INNER_RANGE, MIN_EDGE_SPACING, OUTER_RANGE, RAYS_RANGE};
+use crate::world::distance_bands::{DistanceBands, EXPOSURE_RANGE, INNER_RANGE, OUTER_RANGE, RAYS_RANGE};
 
 pub const WINDOW: &str = "distance_bands";
 
@@ -75,9 +75,14 @@ fn body(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance
             if !was_manual {
                 (bands.inner, bands.outer) = (inner, outer);
             }
-            slider(ui, p, aurora_i18n::tr!("distance-bands-inner"), &mut bands.inner, INNER_RANGE);
-            if slider(ui, p, aurora_i18n::tr!("distance-bands-outer"), &mut bands.outer, OUTER_RANGE).changed() {
-                bands.outer = bands.outer.max(bands.inner * MIN_EDGE_SPACING);
+            // applied on Enter or on leaving the box: the "5" of a "50" being
+            // typed would push the other edge
+            let edge = super::environment::slider_on_commit;
+            if edge(ui, p, aurora_i18n::tr!("distance-bands-inner"), &mut bands.inner, INNER_RANGE).changed() {
+                bands.push_edges(false);
+            }
+            if edge(ui, p, aurora_i18n::tr!("distance-bands-outer"), &mut bands.outer, OUTER_RANGE).changed() {
+                bands.push_edges(true);
             }
         }
         for (title, exposure, tint, id) in [

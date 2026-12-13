@@ -123,6 +123,19 @@ impl DistanceBands {
         )
     }
 
+    /// After one hand-set edge was changed, moves the other so that Far stays
+    /// [`MIN_EDGE_SPACING`] past Mid. When the pushed edge reaches the end of
+    /// its range, the changed one stops there too.
+    pub fn push_edges(&mut self, far_moved: bool) {
+        if far_moved {
+            self.inner = self.inner.min(self.outer / MIN_EDGE_SPACING).max(*INNER_RANGE.start());
+            self.outer = self.outer.max(self.inner * MIN_EDGE_SPACING);
+        } else {
+            self.outer = self.outer.max(self.inner * MIN_EDGE_SPACING).min(*OUTER_RANGE.end());
+            self.inner = self.inner.min(self.outer / MIN_EDGE_SPACING);
+        }
+    }
+
     /// What the frame draws: None while off.
     pub fn frame(&self, draw_distance: f32) -> Option<FrameBands> {
         if !self.enabled {
@@ -195,6 +208,31 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn a_moved_edge_pushes_the_other_and_stops_at_its_bound() {
+        let edges = |inner, outer, far_moved| {
+            let mut b = DistanceBands {
+                inner,
+                outer,
+                ..DistanceBands::default()
+            };
+            b.push_edges(far_moved);
+            (b.inner, b.outer)
+        };
+        // far enough apart: nothing moves
+        assert_eq!(edges(5.0, 50.0, true), (5.0, 50.0));
+        assert_eq!(edges(5.0, 50.0, false), (5.0, 50.0));
+        // Far lowered pushes Mid down, Mid raised pushes Far up
+        assert_eq!(edges(20.0, 16.0, true), (10.0, 16.0));
+        assert_eq!(edges(40.0, 50.0, false), (40.0, 64.0));
+        // at the ends of the ranges both stay within them and apart
+        for (inner, outer, far_moved) in [(50.0, *OUTER_RANGE.start(), true), (*INNER_RANGE.end(), 1.0, false)] {
+            let (i, o) = edges(inner, outer, far_moved);
+            assert!(INNER_RANGE.contains(&i) && OUTER_RANGE.contains(&o));
+            assert!(o >= i * MIN_EDGE_SPACING - 1e-4);
+        }
     }
 
     #[test]

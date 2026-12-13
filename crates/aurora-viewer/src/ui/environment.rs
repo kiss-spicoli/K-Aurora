@@ -856,6 +856,18 @@ pub(super) fn slider(ui: &mut egui::Ui, p: &Palette, label: &str, v: &mut f32, r
     slider_w(ui, p, label, v, range, 130.0)
 }
 
+/// [`slider`] whose typed value applies on Enter or on leaving the box, for a
+/// value that moves another one.
+pub(super) fn slider_on_commit(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    v: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+) -> egui::Response {
+    labelled_slider(ui, p, label, v, range, 130.0, false)
+}
+
 /// [`slider`] with a wider label column (the sky and water editors).
 pub(super) fn slider_w(
     ui: &mut egui::Ui,
@@ -864,6 +876,18 @@ pub(super) fn slider_w(
     v: &mut f32,
     range: std::ops::RangeInclusive<f32>,
     label_w: f32,
+) -> egui::Response {
+    labelled_slider(ui, p, label, v, range, label_w, true)
+}
+
+fn labelled_slider(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    v: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    label_w: f32,
+    live_typing: bool,
 ) -> egui::Response {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(label_w, 18.0), egui::Sense::hover());
@@ -882,6 +906,7 @@ pub(super) fn slider_w(
                 .step_by(0.01)
                 .max_decimals(2)
                 .clamping(egui::SliderClamping::Edits)
+                .update_while_editing(live_typing)
                 .trailing_fill(true),
             widgets::TextPolicy::Decimal,
         ))
