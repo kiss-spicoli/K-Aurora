@@ -751,17 +751,17 @@ impl Backoff {
 /// and when to try again. The render targets (`targets`) are made as a set
 /// at a resize or a setting; others are made on first use, mid-frame:
 ///
-/// - **required** ones the frame cannot go without (the rigged blend
-///   depth, RLVa's spheres and reduced scene, the TAA history of a setting
-///   change): refused, the frame shows the interface alone, as for the
+/// - **required** ones the frame cannot go without (RLVa's spheres and
+///   reduced scene, the TAA history of a setting change): refused, the frame shows the interface alone, as for the
 ///   render targets. Drawn without RLVa's targets, a frame would show what
 ///   RLVa hides. They wait on the render targets' wait, which a remade
 ///   set keeps until the frame goes through (`Backoff::made`): otherwise
 ///   every remade set would start it again at 2 s, and the world come and
 ///   go every 2 s;
 /// - **extras** the frame can go without (the selection outline, the depth
-///   of field, a photo look): refused, the frame is drawn without them
-///   until their wait (`extras`) is over.
+///   of field, a photo look, the buffers of the orders of the blended
+///   faces): refused, the frame is drawn without them until their wait
+///   (`extras`, or one of their own) is over.
 #[derive(Debug, Default)]
 pub struct Refusals {
     /// The render targets came back invalid (video memory full): frames
@@ -780,6 +780,10 @@ pub struct Refusals {
     /// of its own: a full-size texture, tried before the others in a
     /// frame, it would keep them waiting on its refusals while they fit.
     water_copy: Backoff,
+    /// The exact order's fronts and the layered order's depth, extras with
+    /// a wait of their own: large, so their refusals must not keep the
+    /// other extras waiting, nor theirs keep these from being tried.
+    blend_order: Backoff,
     /// When a render target or a required target was last refused
     /// ([`Self::required_quiet`]).
     required_refused: Option<Instant>,
@@ -870,6 +874,17 @@ impl Refusals {
     /// its own wait: the other extras are not kept waiting by it.
     pub fn water_copy(&mut self, refused: bool, now: Instant) -> bool {
         extra_outcome(&mut self.water_copy, refused, now)
+    }
+
+    /// The buffers of the orders of the blended faces may be made now
+    /// (`Self::blend_order`).
+    pub fn blend_order_ready(&self, now: Instant) -> bool {
+        self.blend_order.ready(now)
+    }
+
+    /// Their outcome, as [`Self::extra`]'s but on their own wait.
+    pub fn blend_order(&mut self, refused: bool, now: Instant) -> bool {
+        extra_outcome(&mut self.blend_order, refused, now)
     }
 }
 
@@ -1293,6 +1308,23 @@ pub(crate) mod tests {
         assert!(r.targets_failed(t6));
         assert!(r.targets_due(t6 + s(2)));
         assert!(!r.targets_failed(t6 + s(1)));
+    }
+
+    #[test]
+    fn a_refused_blend_order_leaves_the_world_and_the_other_extras() {
+        let t0 = Instant::now();
+        let mut r = Refusals::default();
+        // another extra refused first: the blend order is still tried, and
+        // its own refusal is said
+        assert!(r.extra(true, t0));
+        assert!(r.blend_order_ready(t0));
+        assert!(r.blend_order(true, t0));
+        assert!(!r.targets, "the world keeps being drawn");
+        assert!(!r.blend_order_ready(t0 + Duration::from_millis(1999)));
+        assert!(r.blend_order_ready(t0 + Duration::from_secs(2)));
+        // an extra that fits does not end the wait
+        assert!(!r.extra(false, t0));
+        assert!(!r.blend_order_ready(t0));
     }
 
     #[test]

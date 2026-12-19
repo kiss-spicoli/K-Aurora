@@ -393,6 +393,14 @@ impl Lists {
         Lists::with_pool(device, size, depth_format, pages)
     }
 
+    /// Whether the device can make fronts of this size at all (`new` gives
+    /// `None` otherwise, whatever the video memory holds).
+    pub fn possible(device: &wgpu::Device, size: (u32, u32)) -> bool {
+        let pixels = u64::from(size.0) * u64::from(size.1);
+        let max = device.limits().max_storage_buffer_binding_size;
+        device.features().contains(EARLY_TEST) && fronts_size(pixels, pool_start(pixels), max).is_some()
+    }
+
     /// The view these fronts are of.
     pub fn size(&self) -> (u32, u32) {
         self.size
