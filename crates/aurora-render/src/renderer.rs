@@ -5342,6 +5342,28 @@ fn extra<T>(
     (!first_use(oom, what, false, refused && !lost)).then_some(made)
 }
 
+/// As [`extra`], for what the orders of the blended faces are drawn with
+/// (`Refusals::blend_order`): on a wait of their own.
+fn blend_extra<T>(
+    oom: &mut crate::gpu_alloc::Refusals,
+    device: &wgpu::Device,
+    lost: bool,
+    what: &str,
+    make: impl FnOnce(&wgpu::Device) -> T,
+) -> Option<T> {
+    let now = Instant::now();
+    if !oom.blend_order_ready(now) {
+        return None;
+    }
+    let (made, refused) = crate::gpu_alloc::scoped(device, || make(device));
+    // (a lost device's refusals are the device-loss path's)
+    let refused = (refused && !lost) || crate::gpu_alloc::first_use_refused();
+    if oom.blend_order(refused, now) {
+        log::warn!("{what}: out of video memory, drawn without it for now");
+    }
+    (!refused).then_some(made)
+}
+
 /// Whether the volumetric clouds are asked for this frame: over the sky of
 /// the main view when it is drawn (not hidden by the debug filter), not
 /// under the water (the sky is seen through its fog), nor in a cut-out
@@ -19062,12 +19084,14 @@ impl Backend {
             RiggedBlendDepth::Layered | RiggedBlendDepth::Layers => lists.blend_depth > 0,
             _ => false,
         };
+        // (refused, the rigged faces are drawn as `Write` does)
         if layers_wanted && self.targets.blend_layers.is_none() {
             let size = self.targets.depth_ss_tex.size();
             let samples = self.targets.depth_msaa_tex.as_ref().map_or(1, |t| t.sample_count());
-            let (layers, refused) = crate::gpu_alloc::scoped(&self.device, || {
+            let lost = self.lost.get();
+            self.targets.blend_layers = blend_extra(&mut self.oom, &self.device, lost, "rigged blend layers depth", |device| {
                 make_view(
-                    &self.device,
+                    device,
                     "rigged blend layers depth",
                     size.width,
                     size.height,
@@ -19076,21 +19100,23 @@ impl Backend {
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
                 )
             });
-            self.targets.blend_layers = Some(layers);
-            // refused, this frame is lost; the next ones make every target
-            // again
-            first_use(&mut self.oom, "rigged blend layers depth", true, refused && !self.lost.get());
         }
         // the fronts of `RiggedBlendDepth::Exact`, made on their first use
-        // (the size of the scene depth)
+        // (the size of the scene depth); refused, the blended faces are drawn
+        // in the standard order
         let exact_mode = matches!(lists.blend_depth_mode, RiggedBlendDepth::Exact);
         if exact_mode && rg.blend.1 > 0 && self.targets.blend_exact.is_none() {
             let size = self.targets.depth_ss_tex.size();
-            let (order, refused) = crate::gpu_alloc::scoped(&self.device, || {
-                crate::blend_exact::Lists::new(&self.device, (size.width, size.height), DEPTH_FORMAT)
-            });
-            self.targets.blend_exact = order;
-            first_use(&mut self.oom, "blend order fronts", true, refused && !self.lost.get());
+            let size = (size.width, size.height);
+            // (a device that cannot make them is not asked: its `None` would
+            // count as a success and end the wait)
+            if crate::blend_exact::Lists::possible(&self.device, size) {
+                let lost = self.lost.get();
+                self.targets.blend_exact = blend_extra(&mut self.oom, &self.device, lost, "blend order fronts", |device| {
+                    crate::blend_exact::Lists::new(device, size, DEPTH_FORMAT)
+                })
+                .flatten();
+            }
         }
         // their pool follows what the views take of it: larger where many
         // pixels have many layers, smaller again once they are gone. (The
@@ -19650,7 +19676,13 @@ impl Backend {
             // (the frame group without the scene copy and the depth: the
             // depth is written here, and fs_blend reads neither; with the
             // occlusion's depth, which is not written here)
-            match lists.blend_depth_mode {
+            // without their copy of the depth (refused), as `Write`: else
+            // their colour would not be drawn at all
+            let mode = match lists.blend_depth_mode {
+                RiggedBlendDepth::Layered | RiggedBlendDepth::Layers if self.targets.blend_layers.is_none() => RiggedBlendDepth::Write,
+                mode => mode,
+            };
+            match mode {
                 // the lists could not be made: as the Legacy Viewer
                 RiggedBlendDepth::Write | RiggedBlendDepth::Exact => {
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
