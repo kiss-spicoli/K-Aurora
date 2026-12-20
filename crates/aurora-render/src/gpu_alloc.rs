@@ -582,6 +582,56 @@ pub fn targets_refused() -> bool {
     until.is_some_and(|t| Instant::now() < t)
 }
 
+/// Set while a test remake is applied (`remake_test`).
+static REMAKE_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The usage an atlas or probe texture is made with: none while a test
+/// remake refuses it, which leaves the invalid texture a full card leaves.
+pub fn remake_usage(usage: wgpu::TextureUsages) -> wgpu::TextureUsages {
+    start_usage(usage, REMAKE_REFUSED.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Ends the refusal `remake_test` began.
+pub fn remake_test_done() {
+    REMAKE_REFUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `AURORA_GPU_OOM_REMAKE_ATLAS=<seconds>` and
+/// `AURORA_GPU_OOM_REMAKE_PROBES=<seconds>` (testing only): that long after
+/// the first frame, the shadow atlas's size or the probe count is changed
+/// once, as by the settings, and the textures made for it are refused.
+/// Returns whether the refusal is on for the apply that follows.
+pub fn remake_test(shadow_resolution: &mut u32, probe_slots: &mut u32) -> bool {
+    static START: OnceLock<Instant> = OnceLock::new();
+    static DONE: [std::sync::atomic::AtomicBool; 2] =
+        [std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false)];
+    let age = START.get_or_init(Instant::now).elapsed();
+    let mut refuse = false;
+    for (i, name) in ["AURORA_GPU_OOM_REMAKE_ATLAS", "AURORA_GPU_OOM_REMAKE_PROBES"]
+        .into_iter()
+        .enumerate()
+    {
+        let due = std::env::var(name)
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .is_some_and(|s| age >= Duration::from_secs(s));
+        if !due {
+            continue;
+        }
+        if i == 0 {
+            *shadow_resolution = if *shadow_resolution == 1024 { 2048 } else { 1024 };
+        } else {
+            *probe_slots = if *probe_slots == 16 { 32 } else { 16 };
+        }
+        if !DONE[i].swap(true, std::sync::atomic::Ordering::Relaxed) {
+            log::warn!("{name}: the remake is refused");
+            refuse = true;
+        }
+    }
+    REMAKE_REFUSED.store(refuse, std::sync::atomic::Ordering::Relaxed);
+    refuse
+}
+
 /// `AURORA_GPU_OOM_FIRST_USE=<seconds>`: for that long after the first
 /// target made on first use (the selection outline, the depth of field, a
 /// photo look, RLVa's spheres, the rigged blend depth…), every such target
