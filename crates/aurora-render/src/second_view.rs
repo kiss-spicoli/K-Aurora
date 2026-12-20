@@ -18,7 +18,7 @@
 //! window shows the picture drawn after the frame before.
 
 use crate::packet::{FramePacket, SurfaceState};
-use crate::types::{DrawCmd, DrawLists};
+use crate::types::{DrawCmd, DrawLists, RiggedBlendDepth};
 use glam::{Mat4, Vec3};
 use std::sync::Arc;
 
@@ -196,7 +196,8 @@ pub(crate) fn replace(primitives: &mut [egui::ClippedPrimitive], texture: Option
     }
 }
 
-/// The blended faces back to front from `eye`, past the first
+/// The blended faces back to front from `eye` (nearest first in the exact
+/// order, as the window's lists are), past the first
 /// `lists.blend_depth` (the rigged runs, whose order is that of their
 /// attachment points, not a distance), with the per-entry flags that go
 /// with them. The window's lists are sorted from its own camera: a face
@@ -210,7 +211,13 @@ pub(crate) fn resort_blend(lists: &mut DrawLists, eye: Vec3) {
     }
     let distance = |c: &DrawCmd| eye.distance_squared(Vec3::new(c.bounds[0], c.bounds[1], c.bounds[2]));
     let mut order: Vec<usize> = (start..n).collect();
-    order.sort_by(|&a, &b| distance(&lists.blend[b]).total_cmp(&distance(&lists.blend[a])));
+    // the renderer draws the exact order's list from its end when it has to
+    // sort: it stays nearest first
+    let nearest_first = lists.blend_depth_mode == RiggedBlendDepth::Exact;
+    order.sort_by(|&a, &b| {
+        let (a, b) = if nearest_first { (b, a) } else { (a, b) };
+        distance(&lists.blend[b]).total_cmp(&distance(&lists.blend[a]))
+    });
     let permute = |v: &mut Vec<bool>| {
         if v.len() == n {
             let sorted: Vec<bool> = order.iter().map(|&i| v[i]).collect();
@@ -387,6 +394,18 @@ mod tests {
         // the flags follow their faces
         assert_eq!(lists.blend_glow, [false, false, false, false, true]);
         assert_eq!(lists.blend_double_sided, [false, true, true, false, false]);
+    }
+
+    #[test]
+    fn the_exact_order_stays_nearest_first_from_the_second_camera() {
+        let mut lists = DrawLists {
+            blend: vec![cmd(1, 0.0, 1.0), cmd(2, -5.0, 1.0), cmd(3, 5.0, 1.0)],
+            blend_depth: 1,
+            blend_depth_mode: RiggedBlendDepth::Exact,
+            ..Default::default()
+        };
+        resort_blend(&mut lists, Vec3::new(10.0, 0.0, 0.0));
+        assert_eq!(lists.blend.iter().map(|c| c.record).collect::<Vec<_>>(), [1, 3, 2]);
     }
 
     #[test]

@@ -1378,6 +1378,30 @@ fn fringe_after_uploads(lost_fixed_alpha: &AtomicBool, lost: &[u32]) -> Coverage
     }
 }
 
+/// The draws of the sorted blended faces `faces`, back to front: each call
+/// of `draw` takes a run of faces and whether its last one glows (its glow
+/// is added right after it, before what is in front). `turned`: the list
+/// holds them nearest first (`RiggedBlendDepth::Exact`, without its fronts),
+/// so they are drawn one by one from its end.
+fn sorted_draws(faces: std::ops::Range<u32>, turned: bool, glows: impl Fn(u32) -> bool, mut draw: impl FnMut(std::ops::Range<u32>, bool)) {
+    if turned {
+        for i in faces.rev() {
+            draw(i..i + 1, glows(i));
+        }
+        return;
+    }
+    let mut start = faces.start;
+    for i in faces.clone() {
+        if glows(i) {
+            draw(start..i + 1, true);
+            start = i + 1;
+        }
+    }
+    if start < faces.end {
+        draw(start..faces.end, false);
+    }
+}
+
 /// A face which fails the shader's coverage test never writes a
 /// sample. Trim the ends of each run, and split around a gap only if it
 /// saves a substantial draw. Alternating tints on small hair cards must
@@ -5340,6 +5364,28 @@ fn extra<T>(
     let (made, refused) = crate::gpu_alloc::scoped(device, || make(device));
     // (a lost device's refusals are the device-loss path's, `lost`)
     (!first_use(oom, what, false, refused && !lost)).then_some(made)
+}
+
+/// As [`extra`], for what the orders of the blended faces are drawn with
+/// (`Refusals::blend_order`): on a wait of their own.
+fn blend_extra<T>(
+    oom: &mut crate::gpu_alloc::Refusals,
+    device: &wgpu::Device,
+    lost: bool,
+    what: &str,
+    make: impl FnOnce(&wgpu::Device) -> T,
+) -> Option<T> {
+    let now = Instant::now();
+    if !oom.blend_order_ready(now) {
+        return None;
+    }
+    let (made, refused) = crate::gpu_alloc::scoped(device, || make(device));
+    // (a lost device's refusals are the device-loss path's)
+    let refused = (refused && !lost) || crate::gpu_alloc::first_use_refused();
+    if oom.blend_order(refused, now) {
+        log::warn!("{what}: out of video memory, drawn without it for now");
+    }
+    (!refused).then_some(made)
 }
 
 /// Whether the volumetric clouds are asked for this frame: over the sky of
@@ -19062,12 +19108,14 @@ impl Backend {
             RiggedBlendDepth::Layered | RiggedBlendDepth::Layers => lists.blend_depth > 0,
             _ => false,
         };
+        // (refused, the rigged faces are drawn as `Write` does)
         if layers_wanted && self.targets.blend_layers.is_none() {
             let size = self.targets.depth_ss_tex.size();
             let samples = self.targets.depth_msaa_tex.as_ref().map_or(1, |t| t.sample_count());
-            let (layers, refused) = crate::gpu_alloc::scoped(&self.device, || {
+            let lost = self.lost.get();
+            self.targets.blend_layers = blend_extra(&mut self.oom, &self.device, lost, "rigged blend layers depth", |device| {
                 make_view(
-                    &self.device,
+                    device,
                     "rigged blend layers depth",
                     size.width,
                     size.height,
@@ -19076,21 +19124,23 @@ impl Backend {
                     wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST,
                 )
             });
-            self.targets.blend_layers = Some(layers);
-            // refused, this frame is lost; the next ones make every target
-            // again
-            first_use(&mut self.oom, "rigged blend layers depth", true, refused && !self.lost.get());
         }
         // the fronts of `RiggedBlendDepth::Exact`, made on their first use
-        // (the size of the scene depth)
+        // (the size of the scene depth); refused, the blended faces are drawn
+        // in the standard order
         let exact_mode = matches!(lists.blend_depth_mode, RiggedBlendDepth::Exact);
         if exact_mode && rg.blend.1 > 0 && self.targets.blend_exact.is_none() {
             let size = self.targets.depth_ss_tex.size();
-            let (order, refused) = crate::gpu_alloc::scoped(&self.device, || {
-                crate::blend_exact::Lists::new(&self.device, (size.width, size.height), DEPTH_FORMAT)
-            });
-            self.targets.blend_exact = order;
-            first_use(&mut self.oom, "blend order fronts", true, refused && !self.lost.get());
+            let size = (size.width, size.height);
+            // (a device that cannot make them is not asked: its `None` would
+            // count as a success and end the wait)
+            if crate::blend_exact::Lists::possible(&self.device, size) {
+                let lost = self.lost.get();
+                self.targets.blend_exact = blend_extra(&mut self.oom, &self.device, lost, "blend order fronts", |device| {
+                    crate::blend_exact::Lists::new(device, size, DEPTH_FORMAT)
+                })
+                .flatten();
+            }
         }
         // their pool follows what the views take of it: larger where many
         // pixels have many layers, smaller again once they are gone. (The
@@ -19212,17 +19262,18 @@ impl Backend {
             .unwrap_or(&self.pipelines.blend);
         // blended faces `from..to`, back to front; a glowing one adds its glow
         // right after itself, so later layers in front dim it (LLDrawPoolAlpha)
+        // the exact order's lists come nearest first: without its fronts
+        // (refused, or not to be made) they are drawn from their end
+        let turned = exact_mode && exact.is_none();
         let blended = |pass: &mut wgpu::RenderPass, pipe: &SidedPipelines, from: u32, to: u32, test| {
-            let mut start = from;
-            for i in from..to {
-                if !(glow_on && glow_skip & 8 == 0 && lists.blend_glow.get(i as usize).copied().unwrap_or(false)) {
-                    continue;
+            let glows = |i: u32| glow_on && glow_skip & 8 == 0 && lists.blend_glow.get(i as usize).copied().unwrap_or(false);
+            sorted_draws(from..to, turned, glows, |run, glow| {
+                let count = run.end - run.start;
+                draw_covered(pass, pipe, (b0 + run.start as u64 * stride, count), run.start, test);
+                if glow {
+                    draw(pass, &self.pipelines.glow_water, (b0 + (run.end - 1) as u64 * stride, 1));
                 }
-                draw_covered(pass, pipe, (b0 + start as u64 * stride, i + 1 - start), start, test);
-                draw(pass, &self.pipelines.glow_water, (b0 + i as u64 * stride, 1));
-                start = i + 1;
-            }
-            draw_covered(pass, pipe, (b0 + start as u64 * stride, to - start), start, test);
+            });
         };
         // the other blended faces, the overlays and the particles
         let rest = |pass: &mut wgpu::RenderPass| {
@@ -19650,7 +19701,13 @@ impl Backend {
             // (the frame group without the scene copy and the depth: the
             // depth is written here, and fs_blend reads neither; with the
             // occlusion's depth, which is not written here)
-            match lists.blend_depth_mode {
+            // without their copy of the depth (refused), as `Write`: else
+            // their colour would not be drawn at all
+            let mode = match lists.blend_depth_mode {
+                RiggedBlendDepth::Layered | RiggedBlendDepth::Layers if self.targets.blend_layers.is_none() => RiggedBlendDepth::Write,
+                mode => mode,
+            };
+            match mode {
                 // the lists could not be made: as the Legacy Viewer
                 RiggedBlendDepth::Write | RiggedBlendDepth::Exact => {
                     let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b rigged blend", false, true);
@@ -22742,6 +22799,17 @@ mod tests {
     /// The mirror's blended faces: those it does not see left out, the rigged
     /// first in their own order, then the others back to front from the
     /// mirror's camera (#3479).
+    #[test]
+    fn a_nearest_first_list_is_drawn_from_its_end_without_the_fronts() {
+        let draws = |turned| {
+            let mut out = Vec::new();
+            sorted_draws(1..5, turned, |i| i == 2, |run, glow| out.push((run.start, run.end, glow)));
+            out
+        };
+        assert_eq!(draws(false), [(1, 3, true), (3, 5, false)]);
+        assert_eq!(draws(true), [(4, 5, false), (3, 4, false), (2, 3, true), (1, 2, false)]);
+    }
+
     #[test]
     fn mirror_blend_order_culls_and_sorts_from_the_mirror_camera() {
         let eye = Vec3::new(10.0, 0.0, 2.0);
