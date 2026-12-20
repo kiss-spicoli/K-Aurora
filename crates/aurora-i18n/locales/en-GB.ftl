@@ -934,3 +934,6 @@ import-adv-show-weights-help = Colours a rigged model by the bones that move it
 import-try-look-full-tip = The file's whole materials: normal, metal and roughness, glow. The mesh upload keeps only colours and textures: its materials are uploaded and applied on their own.
 
 import-try-look-upload-tip = What the mesh upload keeps: its faces' colours, and their textures with Include textures.
+
+ui-options-light-priority-by-aim = Prioritise lights on the camera focus
+ui-options-light-priority-by-aim-help = When more lights are near than the maximum allows, keep first the lights that light what the camera is focused on (alt-click sets the focus; otherwise your avatar): the brightest and closest to it, whatever the camera's distance. The other lights follow, those in view first. Off keeps Firestorm's order, nearest to the camera.
