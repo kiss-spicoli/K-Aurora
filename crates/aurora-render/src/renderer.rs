@@ -11099,11 +11099,17 @@ impl Backend {
         let (width, height) = crate::projector_shadows::atlas_size(res, maps);
         let device = self.device.clone();
         let merge = &self.shadow_merge;
-        let ((view, for_merge), refused) = crate::gpu_alloc::scoped(&device, || {
+        // (any error of the scope refuses the set, not only the ones worded as
+        // a full memory: a scope keeps the first error, and the texture's own
+        // ("usage", "size") is not the "label is invalid" of its view, so an
+        // atlas come back invalid for another reason was installed and bound
+        // into every frame group, the world black)
+        let ((view, for_merge), error) = crate::gpu_alloc::scoped_error(&device, || {
             let view = Self::make_shadow_atlas(&device, res, maps);
             let for_merge = merge.for_atlas(&device, &view, res, SHADOW_FORMAT);
             (view, for_merge)
         });
+        let refused = error.is_some();
         let now = Instant::now();
         if refused && !self.lost.get() {
             if self.oom.extra(true, now) {
