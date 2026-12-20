@@ -6693,9 +6693,11 @@ impl Backend {
     /// an error scope: what they make again belongs to the start, and a
     /// refused one is remade with the rest (the shadow atlas and the probes
     /// keep the set made before instead, `make_shadows`, `make_probes`).
-    fn apply_frame_settings(&mut self, settings: RenderSettings) {
+    fn apply_frame_settings(&mut self, mut settings: RenderSettings) {
         if self.seed.is_none() {
+            crate::gpu_alloc::remake_test(&mut settings.shadow_resolution, &mut settings.probe_slots);
             self.apply_settings(settings);
+            crate::gpu_alloc::remake_test_done();
             return;
         }
         let device = self.device.clone();
@@ -7979,7 +7981,7 @@ impl Backend {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: SHADOW_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: crate::gpu_alloc::remake_usage(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING),
             view_formats: &[],
         });
         tex.create_view(&wgpu::TextureViewDescriptor::default())
