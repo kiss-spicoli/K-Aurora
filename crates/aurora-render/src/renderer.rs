@@ -1358,6 +1358,30 @@ fn fringe_after_uploads(lost_fixed_alpha: &AtomicBool, lost: &[u32]) -> Coverage
     }
 }
 
+/// The draws of the sorted blended faces `faces`, back to front: each call
+/// of `draw` takes a run of faces and whether its last one glows (its glow
+/// is added right after it, before what is in front). `turned`: the list
+/// holds them nearest first (`RiggedBlendDepth::Exact`, without its fronts),
+/// so they are drawn one by one from its end.
+fn sorted_draws(faces: std::ops::Range<u32>, turned: bool, glows: impl Fn(u32) -> bool, mut draw: impl FnMut(std::ops::Range<u32>, bool)) {
+    if turned {
+        for i in faces.rev() {
+            draw(i..i + 1, glows(i));
+        }
+        return;
+    }
+    let mut start = faces.start;
+    for i in faces.clone() {
+        if glows(i) {
+            draw(start..i + 1, true);
+            start = i + 1;
+        }
+    }
+    if start < faces.end {
+        draw(start..faces.end, false);
+    }
+}
+
 /// A face which fails the shader's coverage test never writes a
 /// sample. Trim the ends of each run, and split around a gap only if it
 /// saves a substantial draw. Alternating tints on small hair cards must
@@ -19181,17 +19205,18 @@ impl Backend {
             .unwrap_or(&self.pipelines.blend);
         // blended faces `from..to`, back to front; a glowing one adds its glow
         // right after itself, so later layers in front dim it (LLDrawPoolAlpha)
+        // the exact order's lists come nearest first: without its fronts
+        // (refused, or not to be made) they are drawn from their end
+        let turned = exact_mode && exact.is_none();
         let blended = |pass: &mut wgpu::RenderPass, pipe: &SidedPipelines, from: u32, to: u32, test| {
-            let mut start = from;
-            for i in from..to {
-                if !(glow_on && glow_skip & 8 == 0 && lists.blend_glow.get(i as usize).copied().unwrap_or(false)) {
-                    continue;
+            let glows = |i: u32| glow_on && glow_skip & 8 == 0 && lists.blend_glow.get(i as usize).copied().unwrap_or(false);
+            sorted_draws(from..to, turned, glows, |run, glow| {
+                let count = run.end - run.start;
+                draw_covered(pass, pipe, (b0 + run.start as u64 * stride, count), run.start, test);
+                if glow {
+                    draw(pass, &self.pipelines.glow_water, (b0 + (run.end - 1) as u64 * stride, 1));
                 }
-                draw_covered(pass, pipe, (b0 + start as u64 * stride, i + 1 - start), start, test);
-                draw(pass, &self.pipelines.glow_water, (b0 + i as u64 * stride, 1));
-                start = i + 1;
-            }
-            draw_covered(pass, pipe, (b0 + start as u64 * stride, to - start), start, test);
+            });
         };
         // the other blended faces, the overlays and the particles
         let rest = |pass: &mut wgpu::RenderPass| {
@@ -22695,6 +22720,17 @@ mod tests {
     /// The mirror's blended faces: those it does not see left out, the rigged
     /// first in their own order, then the others back to front from the
     /// mirror's camera (#3479).
+    #[test]
+    fn a_nearest_first_list_is_drawn_from_its_end_without_the_fronts() {
+        let draws = |turned| {
+            let mut out = Vec::new();
+            sorted_draws(1..5, turned, |i| i == 2, |run, glow| out.push((run.start, run.end, glow)));
+            out
+        };
+        assert_eq!(draws(false), [(1, 3, true), (3, 5, false)]);
+        assert_eq!(draws(true), [(4, 5, false), (3, 4, false), (2, 3, true), (1, 2, false)]);
+    }
+
     #[test]
     fn mirror_blend_order_culls_and_sorts_from_the_mirror_camera() {
         let eye = Vec3::new(10.0, 0.0, 2.0);
