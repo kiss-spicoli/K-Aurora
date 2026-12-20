@@ -591,6 +591,25 @@ pub fn remake_usage(usage: wgpu::TextureUsages) -> wgpu::TextureUsages {
     start_usage(usage, REMAKE_REFUSED.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+static REMAKE_DONE: [std::sync::atomic::AtomicBool; 2] =
+    [std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false)];
+const REMAKE_SWITCHES: [&str; 2] = ["AURORA_GPU_OOM_REMAKE_ATLAS", "AURORA_GPU_OOM_REMAKE_PROBES"];
+
+/// Seconds since the first frame asked, and whether switch `i`'s time has come.
+fn remake_time(i: usize) -> bool {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let age = START.get_or_init(Instant::now).elapsed();
+    std::env::var(REMAKE_SWITCHES[i])
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .is_some_and(|s| age >= Duration::from_secs(s))
+}
+
+/// A test remake waits to be applied: the frame applies its settings though none changed.
+pub fn remake_due() -> bool {
+    (0..2).any(|i| remake_time(i) && !REMAKE_DONE[i].load(std::sync::atomic::Ordering::Relaxed))
+}
+
 /// Ends the refusal `remake_test` began.
 pub fn remake_test_done() {
     REMAKE_REFUSED.store(false, std::sync::atomic::Ordering::Relaxed);
@@ -602,20 +621,9 @@ pub fn remake_test_done() {
 /// once, as by the settings, and the textures made for it are refused.
 /// Returns whether the refusal is on for the apply that follows.
 pub fn remake_test(shadow_resolution: &mut u32, probe_slots: &mut u32) -> bool {
-    static START: OnceLock<Instant> = OnceLock::new();
-    static DONE: [std::sync::atomic::AtomicBool; 2] =
-        [std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false)];
-    let age = START.get_or_init(Instant::now).elapsed();
     let mut refuse = false;
-    for (i, name) in ["AURORA_GPU_OOM_REMAKE_ATLAS", "AURORA_GPU_OOM_REMAKE_PROBES"]
-        .into_iter()
-        .enumerate()
-    {
-        let due = std::env::var(name)
-            .ok()
-            .and_then(|v| v.trim().parse::<u64>().ok())
-            .is_some_and(|s| age >= Duration::from_secs(s));
-        if !due {
+    for i in 0..2 {
+        if !remake_time(i) {
             continue;
         }
         if i == 0 {
@@ -623,8 +631,8 @@ pub fn remake_test(shadow_resolution: &mut u32, probe_slots: &mut u32) -> bool {
         } else {
             *probe_slots = if *probe_slots == 16 { 32 } else { 16 };
         }
-        if !DONE[i].swap(true, std::sync::atomic::Ordering::Relaxed) {
-            log::warn!("{name}: the remake is refused");
+        if !REMAKE_DONE[i].swap(true, std::sync::atomic::Ordering::Relaxed) {
+            log::warn!("{}: the remake is refused", REMAKE_SWITCHES[i]);
             refuse = true;
         }
     }

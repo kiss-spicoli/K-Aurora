@@ -14901,7 +14901,9 @@ impl Backend {
         self.rr_latched = (was_held && held && self.rr_latched) || crate::dlss::snapshot_rr_refused();
         // (and when a shader path is needed again or has gone unused,
         // `paths_wanted`)
+        // (a test remake is due though no setting changed)
         if settings != self.settings
+            || crate::gpu_alloc::remake_due()
             || self.pipeline_build.is_some()
             || self.rr_compiled != self.rr_here(&settings)
             || self.paths_wanted(&settings) != self.shader_paths
