@@ -623,21 +623,39 @@ pub fn remake_test_done() {
 pub fn remake_test(shadow_resolution: &mut u32, probe_slots: &mut u32) -> bool {
     let mut refuse = false;
     for i in 0..2 {
-        if !remake_time(i) {
+        // (once only: the settings the refused apply stored differ from the
+        // frame's, so the next apply comes at once, and a change made again
+        // there flipped the atlas at every frame for the rest of the run)
+        if !remake_time(i) || REMAKE_DONE[i].swap(true, std::sync::atomic::Ordering::Relaxed) {
             continue;
         }
         if i == 0 {
-            *shadow_resolution = if *shadow_resolution == 1024 { 2048 } else { 1024 };
+            *shadow_resolution = remake_resolution(*shadow_resolution);
         } else {
             *probe_slots = if *probe_slots == 16 { 32 } else { 16 };
         }
-        if !REMAKE_DONE[i].swap(true, std::sync::atomic::Ordering::Relaxed) {
-            log::warn!("{}: the remake is refused", REMAKE_SWITCHES[i]);
-            refuse = true;
-        }
+        log::warn!("{}: the remake is refused", REMAKE_SWITCHES[i]);
+        refuse = true;
     }
     REMAKE_REFUSED.store(refuse, std::sync::atomic::Ordering::Relaxed);
     refuse
+}
+
+/// The other atlas size a test remake asks for.
+fn remake_resolution(current: u32) -> u32 {
+    if current == 1024 { 2048 } else { 1024 }
+}
+
+#[cfg(test)]
+mod remake_tests {
+    use super::remake_resolution;
+
+    #[test]
+    fn remake_asks_another_size() {
+        assert_eq!(remake_resolution(1024), 2048);
+        assert_eq!(remake_resolution(2048), 1024);
+        assert_ne!(remake_resolution(4096), 4096);
+    }
 }
 
 /// `AURORA_GPU_OOM_FIRST_USE=<seconds>`: for that long after the first
