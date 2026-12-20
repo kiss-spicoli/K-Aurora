@@ -1607,6 +1607,20 @@ fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32)->vec3<f
 // 1 / 255 / 1000 of the white the surface is capped at.
 const WATER_GLINT_FLOOR: f32 = 0.0000039;
 
+// How much of the sea is left at `dist` m from a camera `height` m over it,
+// with nothing but sky behind (1: all of it). The flat void water runs out to
+// 16 km, and from a skybox its far edges and corners showed as a grey box
+// under the sky. The Legacy Viewer draws nothing past 1,024 m, so from high up
+// the sea fades into the sky by that distance, gradually enough to leave no
+// outline. Near the surface (under 32 m) it reaches as far as before. A curved
+// planet's sea ends at its horizon and is left as it is.
+fn water_far_keep(dist: f32, height: f32) -> f32 {
+    if (frame.curvature.z > 0.0) {
+        return 1.0;
+    }
+    return 1.0 - smoothstep(32.0, 256.0, height) * smoothstep(256.0, 1024.0, dist);
+}
+
 fn water_pixel(in: WaterOut) -> vec4<f32> {
     if(water_excluded(in.world_pos)){discard;}
     if(water_fx_on(1u) || water_fx_on(16u)) {
@@ -2435,7 +2449,14 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // with the waves (the human, 2026-11-29)
         color = weather_fog(color, vec3<f32>(in.world_pos.xy, in.level));
     }
-    return vec4<f32>(color, 1.0);
+    // The water pipelines blend premultiplied over the sky already drawn.
+    // Where something opaque lies under the surface (d0, the seabed), the
+    // water stays: it would otherwise show dry.
+    var keep = 1.0;
+    if (d0 <= 0.0) {
+        keep = water_far_keep(dist, frame.camera_pos.z - in.level);
+    }
+    return vec4<f32>(color * keep, keep);
 }
 
 @fragment
