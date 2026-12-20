@@ -14866,6 +14866,11 @@ impl App {
                 ),
                 others_attached_lights: self.settings.others_attached_lights,
                 max_lights: self.settings.local_light_count as usize,
+                // the subject of the shot: the camera's focus, else what it looks at
+                aim: self
+                    .settings
+                    .light_priority_by_aim
+                    .then(|| self.camera.focus_point().unwrap_or(self.camera.target)),
             };
             self.scene.local_lights(&self.world, &mut gfx.renderer, &view)
         } else {
