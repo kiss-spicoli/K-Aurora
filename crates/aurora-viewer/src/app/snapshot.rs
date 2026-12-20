@@ -1542,7 +1542,11 @@ impl App {
     /// The photo as it will be drawn (at twice its size under the photo
     /// quality) takes more than one pass: a photo in parts has no interface.
     fn photo_in_parts(&self, renderer: &Renderer, photo: (u32, u32)) -> bool {
-        let ss = if self.settings.photo_held.is_some() { snapshot::quality::supersample(photo) } else { 1 };
+        let ss = if self.settings.photo_held.is_some() {
+            snapshot::quality::supersample(photo)
+        } else {
+            1
+        };
         self.photo_tiles(renderer, (photo.0 * ss, photo.1 * ss)).len() > 1
     }
 
