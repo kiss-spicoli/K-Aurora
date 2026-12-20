@@ -68,7 +68,7 @@ pub struct LightView {
     /// nearby lights": RenderLocalLightCount); 0, none.
     pub max_lights: usize,
     /// The subject being observed (`Camera::focus_point`, else the point the
-    /// camera looks at), when "Prioritize lights on the camera focus" is on:
+    /// camera looks at), when "Put lights on the camera focus first" is on:
     /// the list then keeps first the lights that light it most (`influence`),
     /// not those nearest the camera (see `select`). None keeps the Legacy
     /// Viewer's order.
@@ -140,8 +140,8 @@ fn gives_light(color: [f32; 4], radius: f32) -> bool {
 /// list here keeps the lights in view first (#1032), so a small limit keeps
 /// the nearest that are seen rather than one behind the camera.
 ///
-/// `by_aim` (Preferences › Graphics › "Prioritise the lights on the camera
-/// focus"): the lights that light the aim most come first (`influence`); the
+/// `by_aim` (Preferences › Graphics › "Put lights on the camera focus
+/// first"): the lights that light the aim most come first (`influence`); the
 /// others, which light it not at all, follow in the order above, with "in
 /// view" meaning that the light's origin is in the frustum.
 fn select(lights: &mut Vec<Candidate>, max: usize, by_aim: bool) {
@@ -704,7 +704,7 @@ mod tests {
         assert_eq!(lights.len(), MAX_LIGHTS);
     }
 
-    /// "Prioritise the lights on the camera focus": the lights that light the
+    /// "Put lights on the camera focus first": the lights that light the
     /// subject come first, however far the camera stands.
     #[test]
     fn by_the_aim_the_lights_on_the_subject_are_kept() {

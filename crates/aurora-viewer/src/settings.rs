@@ -2064,8 +2064,8 @@ pub struct Settings {
     /// Keep first the local lights that light the camera's focus point most
     /// (`Camera::focus_point`, else its look-at point: the avatar by default),
     /// not those nearest the camera, when more are near than
-    /// `local_light_count` allows (Preferences › Graphics, "Prioritize lights
-    /// on the camera focus"). Off: the Legacy Viewer's order
+    /// `local_light_count` allows (Preferences › Graphics, "Put lights
+    /// on the camera focus first"). Off: the Legacy Viewer's order
     /// (`scene::lights::select`).
     pub light_priority_by_aim: bool,
     /// Local lights drawn at most, the nearest in view first (Preferences ›
