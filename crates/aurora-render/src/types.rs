@@ -3178,6 +3178,10 @@ impl ShaderWork {
 /// Per-frame statistics reported by the renderer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderStats {
+    /// The reflection probe slots the backend holds (`Probes::slots`): fewer
+    /// than the settings ask for while the video memory refuses the larger
+    /// set. 0 until the backend has answered a frame.
+    pub probe_slots: u32,
     /// A swapchain image was presented, including the egui frame.
     pub presented: bool,
     /// Presentation mode the swapchain is configured with (present.rs);
