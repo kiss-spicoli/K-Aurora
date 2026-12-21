@@ -5905,7 +5905,8 @@ both open states and the selection count. Capture at frame 620.
   drawn, above the horizon) and `camera aim point x_m=<n> y_m=<n> z_m=<n>`
   turn the camera, `camera move x_m=<n> y_m=<n> z_m=<n>` and `camera move by
   dx_m=<n> dy_m=<n> dz_m=<n>` place it; every number carries its unit in its
-  name, a bare number is an error, nothing is clamped, and the answer repeats
+  name, a bare number is an error, nothing is clamped (a pitch beyond
+  89.9 degrees up or down is refused), and the answer repeats
   the resulting values (`ok camera aim moon yaw_deg=.. pitch_deg=..`). The
   camera's place is not a setting: it is not written to `settings.json` and
   no look puts it back (the Reference toggle does not). A scenario that holds

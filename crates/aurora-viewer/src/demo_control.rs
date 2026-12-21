@@ -358,11 +358,15 @@ fn named<const N: usize>(text: &str, names: [&str; N]) -> Result<[f32; N], Strin
     Ok(numbers)
 }
 
+/// The steepest pitch a `camera aim` takes, in degrees.
+const MAX_PITCH_DEG: f32 = 89.9;
+
 fn check_pitch(pitch_deg: f32) -> Result<(), String> {
-    if (-90.0..=90.0).contains(&pitch_deg) {
+    // (straight up or down has no up direction to look along: refused, not clamped)
+    if (-MAX_PITCH_DEG..=MAX_PITCH_DEG).contains(&pitch_deg) {
         Ok(())
     } else {
-        Err("pitch_deg out of range -90..90".to_owned())
+        Err(format!("pitch_deg out of range -{MAX_PITCH_DEG}..{MAX_PITCH_DEG}"))
     }
 }
 
@@ -726,7 +730,8 @@ mod tests {
         assert_eq!(refused("camera aim"), "missing argument yaw_deg");
         assert_eq!(refused("camera aim yaw_deg=30"), "missing argument pitch_deg");
         assert_eq!(refused("camera aim yaw_deg=abc pitch_deg=1"), "bad number abc");
-        assert_eq!(refused("camera aim yaw_deg=0 pitch_deg=91"), "pitch_deg out of range -90..90");
+        assert_eq!(refused("camera aim yaw_deg=0 pitch_deg=91"), "pitch_deg out of range -89.9..89.9");
+        assert_eq!(refused("camera aim yaw_deg=0 pitch_deg=90"), "pitch_deg out of range -89.9..89.9");
         assert_eq!(refused("camera aim star"), "unknown target star");
         assert_eq!(refused("camera aim yaw_deg=0 pitch_deg=0 roll_deg=1"), "unknown argument roll_deg");
         assert_eq!(refused("camera move x_m=1 y_m=2"), "missing argument z_m");
@@ -788,7 +793,7 @@ mod tests {
         assert!(f.x > 0.9 && f.z > 0.1);
         assert_eq!(
             view("camera aim by yaw_deg=0 pitch_deg=95").expect_err("past the zenith"),
-            "pitch_deg out of range -90..90"
+            "pitch_deg out of range -89.9..89.9"
         );
         let (_, _, answer) = view("camera aim sun").expect("sun");
         assert_eq!(answer, "camera aim sun yaw_deg=0 pitch_deg=45");
