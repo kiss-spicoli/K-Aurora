@@ -4,8 +4,11 @@
 //! file is never written while it is on.
 //!
 //! One command per line, answered in `<file>.out`:
-//! `set <dotted.path> <json>`, `sky <field> <json>`, `capture <file.png>`,
-//! `quit`. `sky` sets one control of the Personal Lighting window.
+//! `set <dotted.path> <json>`, `sky <field> <json>`, `water <field> <json>`,
+//! `look ...` (where the looks are built), `camera aim ...`, `camera move ...`,
+//! `get <key>`, `capture <file.png>`, `quit`. `sky` sets one control of the
+//! Personal Lighting window. `camera` and `get` name the unit of every number
+//! (`yaw_deg=`, `x_m=`); see docs/TESTING.md, AURORA_DEMO_CONTROL.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -29,6 +32,8 @@ pub enum Command {
     Look(LookVerb),
     Sky(String, serde_json::Value),
     Water(String, serde_json::Value),
+    Camera(CameraVerb),
+    Get(Query),
     Capture(PathBuf),
     Quit,
 }
@@ -44,6 +49,55 @@ pub enum LookVerb {
     Shared,
     /// What the last load replaced, or the load again (`undo_load`).
     Undo,
+}
+
+/// What a `camera` line asks of the view. Units are in the names: compass
+/// degrees for the yaw (0 = north, +y; 90 = east, +x; clockwise seen from
+/// above), degrees up for the pitch, metres in the main region's coordinates
+/// (x east, y north, z up; the render space while the agent is in it).
+#[derive(Debug, PartialEq)]
+pub enum CameraVerb {
+    Aim(Aim),
+    Move(Move),
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Aim {
+    /// `camera aim yaw_deg=<n> pitch_deg=<n>`
+    Angles { yaw_deg: f32, pitch_deg: f32 },
+    /// `camera aim by yaw_deg=<n> pitch_deg=<n>`: turned from where it looks.
+    By { yaw_deg: f32, pitch_deg: f32 },
+    /// `camera aim sun|moon`: at the body of the sky drawn.
+    Body(Body),
+    /// `camera aim point x_m=<n> y_m=<n> z_m=<n>`
+    Point(Vec3),
+}
+
+#[derive(Debug, PartialEq, Clone, Copy)]
+pub enum Body {
+    Sun,
+    Moon,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum Move {
+    /// `camera move x_m=<n> y_m=<n> z_m=<n>`
+    To(Vec3),
+    /// `camera move by dx_m=<n> dy_m=<n> dz_m=<n>`
+    By(Vec3),
+}
+
+/// What a `get` line reads.
+#[derive(Debug, PartialEq)]
+pub enum Query {
+    /// A settings path, as `set` takes it.
+    Setting(String),
+    /// A sky control, as `sky` takes it.
+    Sky(String),
+    /// A water control, as `water` takes it.
+    Water(String),
+    CameraPosition,
+    CameraOrientation,
 }
 
 pub struct Control {
@@ -120,6 +174,8 @@ fn parse(line: &str) -> Result<Command, String> {
             let value = serde_json::from_str(value.trim()).map_err(|e| e.to_string())?;
             Ok(Command::Water(field.to_owned(), value))
         }
+        "camera" => parse_camera(rest).map(Command::Camera),
+        "get" => parse_get(rest).map(Command::Get),
         "capture" if !rest.is_empty() => Ok(Command::Capture(rest.into())),
         "quit" => Ok(Command::Quit),
         _ => Err("unknown command".to_owned()),
@@ -230,6 +286,317 @@ pub fn set_sky(sky: &mut SkyFrame, field: &str, value: &serde_json::Value) -> Re
         _ => return Err("no such sky control".to_owned()),
     }
     Ok(())
+}
+
+/// The first word of `text` and the rest, trimmed.
+fn first_word(text: &str) -> (&str, &str) {
+    text.split_once(' ').map_or((text, ""), |(first, rest)| (first, rest.trim()))
+}
+
+fn parse_camera(rest: &str) -> Result<CameraVerb, String> {
+    match first_word(rest) {
+        ("aim", tail) => parse_aim(tail).map(CameraVerb::Aim),
+        ("move", tail) => parse_move(tail).map(CameraVerb::Move),
+        _ => Err("camera aim ... or camera move ...".to_owned()),
+    }
+}
+
+fn parse_aim(tail: &str) -> Result<Aim, String> {
+    let (first, rest) = first_word(tail);
+    match first {
+        "sun" | "moon" if rest.is_empty() => Ok(Aim::Body(if first == "sun" { Body::Sun } else { Body::Moon })),
+        "sun" | "moon" => Err(format!("unknown argument {rest}")),
+        "point" => {
+            let [x, y, z] = named(rest, ["x_m", "y_m", "z_m"])?;
+            Ok(Aim::Point(Vec3::new(x, y, z)))
+        }
+        "by" => {
+            let [yaw_deg, pitch_deg] = named(rest, ["yaw_deg", "pitch_deg"])?;
+            Ok(Aim::By { yaw_deg, pitch_deg })
+        }
+        // an angle, or a bare number to be refused for want of its unit
+        _ if first.is_empty() || first.contains('=') || first.parse::<f32>().is_ok() => {
+            let [yaw_deg, pitch_deg] = named(tail, ["yaw_deg", "pitch_deg"])?;
+            check_pitch(pitch_deg)?;
+            Ok(Aim::Angles { yaw_deg, pitch_deg })
+        }
+        _ => Err(format!("unknown target {first}")),
+    }
+}
+
+fn parse_move(tail: &str) -> Result<Move, String> {
+    match first_word(tail) {
+        ("by", rest) => {
+            let [dx, dy, dz] = named(rest, ["dx_m", "dy_m", "dz_m"])?;
+            Ok(Move::By(Vec3::new(dx, dy, dz)))
+        }
+        _ => {
+            let [x, y, z] = named(tail, ["x_m", "y_m", "z_m"])?;
+            Ok(Move::To(Vec3::new(x, y, z)))
+        }
+    }
+}
+
+fn parse_get(rest: &str) -> Result<Query, String> {
+    let mut words = rest.split_whitespace();
+    match (words.next(), words.next(), words.next()) {
+        (Some("sky"), Some(field), None) => Ok(Query::Sky(field.to_owned())),
+        (Some("water"), Some(field), None) => Ok(Query::Water(field.to_owned())),
+        (Some("camera.position"), None, None) => Ok(Query::CameraPosition),
+        (Some("camera.orientation"), None, None) => Ok(Query::CameraOrientation),
+        (Some(path), None, None) => Ok(Query::Setting(path.to_owned())),
+        _ => Err("get <key>, get sky <field> or get water <field>".to_owned()),
+    }
+}
+
+/// The numbers of `name=<n>` words, in the order of `names`. A bare number is
+/// refused, never guessed at; nothing is left out or clamped.
+fn named<const N: usize>(text: &str, names: [&str; N]) -> Result<[f32; N], String> {
+    let mut found: [Option<f32>; N] = [None; N];
+    for word in text.split_whitespace() {
+        let Some((name, number)) = word.split_once('=') else {
+            return Err(if word.parse::<f32>().is_ok() {
+                let missing = found.iter().position(Option::is_none).unwrap_or(0);
+                format!("unit missing: write {}=<n>", names[missing])
+            } else {
+                format!("unknown argument {word}")
+            });
+        };
+        let Some(slot) = names.iter().position(|n| *n == name) else {
+            return Err(format!("unknown argument {name}"));
+        };
+        found[slot] = Some(
+            number
+                .parse::<f32>()
+                .ok()
+                .filter(|n| n.is_finite())
+                .ok_or_else(|| format!("bad number {number}"))?,
+        );
+    }
+    let mut numbers = [0.0; N];
+    for (slot, name) in names.iter().enumerate() {
+        numbers[slot] = found[slot].ok_or_else(|| format!("missing argument {name}"))?;
+    }
+    Ok(numbers)
+}
+
+fn check_pitch(pitch_deg: f32) -> Result<(), String> {
+    if (-90.0..=90.0).contains(&pitch_deg) {
+        Ok(())
+    } else {
+        Err("pitch_deg out of range -90..90".to_owned())
+    }
+}
+
+/// The direction of a compass yaw and a pitch (degrees): yaw 0 looks along +y
+/// (north), 90 along +x (east), pitch is up. The viewer's own free camera
+/// (`camera/free.rs`) turns the other way: radians, 0 along +x, counter
+/// clockwise, which is why its yaw is not used here.
+pub fn direction(yaw_deg: f32, pitch_deg: f32) -> Vec3 {
+    let (yaw, pitch) = (yaw_deg.to_radians(), pitch_deg.to_radians());
+    Vec3::new(yaw.sin() * pitch.cos(), yaw.cos() * pitch.cos(), pitch.sin())
+}
+
+/// The compass yaw (0 to 360 degrees, 0 when looking straight up or down) and
+/// the pitch of a direction.
+pub fn yaw_pitch(direction: Vec3) -> (f32, f32) {
+    let d = direction.normalize_or(Vec3::Y);
+    let yaw = if d.x.abs() < 1e-6 && d.y.abs() < 1e-6 {
+        0.0
+    } else {
+        d.x.atan2(d.y).to_degrees().rem_euclid(360.0)
+    };
+    (if yaw >= 360.0 { 0.0 } else { yaw }, d.z.clamp(-1.0, 1.0).asin().to_degrees())
+}
+
+/// A number in an answer: three decimals at most, none when whole.
+fn num(x: f32) -> String {
+    let text = format!("{x:.3}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text.is_empty() || text == "-0" {
+        "0".to_owned()
+    } else {
+        text.to_owned()
+    }
+}
+
+/// The camera after a `camera` line: the eye, the direction it looks in and
+/// the answer after `ok `. `sun` and `moon` are the directions of the sky
+/// drawn. An angle out of range, a body below the horizon or a point at the
+/// camera is an error, and nothing is changed.
+pub fn camera_view(verb: &CameraVerb, eye: Vec3, forward: Vec3, sun: Vec3, moon: Vec3) -> Result<(Vec3, Vec3, String), String> {
+    match verb {
+        CameraVerb::Aim(aim) => {
+            let (words, forward) = match aim {
+                Aim::Angles { yaw_deg, pitch_deg } => {
+                    check_pitch(*pitch_deg)?;
+                    (String::new(), direction(*yaw_deg, *pitch_deg))
+                }
+                Aim::By { yaw_deg, pitch_deg } => {
+                    let (yaw, pitch) = yaw_pitch(forward);
+                    check_pitch(pitch + pitch_deg)?;
+                    ("by ".to_owned(), direction(yaw + yaw_deg, pitch + pitch_deg))
+                }
+                Aim::Body(body) => {
+                    let (name, at) = match body {
+                        Body::Sun => ("sun", sun),
+                        Body::Moon => ("moon", moon),
+                    };
+                    if at.z < 0.0 {
+                        return Err("target below the horizon".to_owned());
+                    }
+                    (format!("{name} "), at.normalize_or(Vec3::Y))
+                }
+                Aim::Point(point) => {
+                    let to = *point - eye;
+                    if to.length_squared() < 1e-6 {
+                        return Err("target is at the camera".to_owned());
+                    }
+                    ("point ".to_owned(), to.normalize())
+                }
+            };
+            let (yaw, pitch) = yaw_pitch(forward);
+            let answer = format!("camera aim {words}yaw_deg={} pitch_deg={}", num(yaw), num(pitch));
+            Ok((eye, forward, answer))
+        }
+        CameraVerb::Move(movement) => {
+            let (words, eye) = match movement {
+                Move::To(to) => (String::new(), *to),
+                Move::By(by) => ("by ".to_owned(), eye + *by),
+            };
+            let answer = format!("camera move {words}x_m={} y_m={} z_m={}", num(eye.x), num(eye.y), num(eye.z));
+            Ok((eye, forward, answer))
+        }
+    }
+}
+
+/// A single-precision number as JSON, as short as it reads (not the longer
+/// double the same value widens to).
+fn json_f32(x: f32) -> serde_json::Value {
+    serde_json::Number::from_f64(format!("{x}").parse::<f64>().unwrap_or(0.0)).map_or(serde_json::Value::Null, serde_json::Value::Number)
+}
+
+fn json_vec3(v: Vec3) -> serde_json::Value {
+    serde_json::Value::Array(vec![json_f32(v.x), json_f32(v.y), json_f32(v.z)])
+}
+
+fn json_vec2(v: Vec2) -> serde_json::Value {
+    serde_json::Value::Array(vec![json_f32(v.x), json_f32(v.y)])
+}
+
+/// The settings' own single-precision numbers, written short again.
+fn tidy(value: &mut serde_json::Value) {
+    match value {
+        serde_json::Value::Array(list) => list.iter_mut().for_each(tidy),
+        serde_json::Value::Object(map) => map.values_mut().for_each(tidy),
+        serde_json::Value::Number(n) => {
+            let wide = n.as_f64().filter(|_| n.is_f64());
+            let single = wide.map(|x| x as f32).filter(|s| Some(f64::from(*s)) == wide);
+            if let Some(single) = single {
+                *value = json_f32(single);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// The unit of the answer for a setting; `-` for none.
+fn setting_unit(path: &str) -> &'static str {
+    match path {
+        "camera.fov" => "rad",
+        "dof.reference_fov" => "deg",
+        "draw_distance" => "m",
+        _ => "-",
+    }
+}
+
+type Reading = Result<(serde_json::Value, &'static str), String>;
+
+/// The value at a settings path, as JSON that `set` takes back, and its unit.
+/// Every path `set` takes is read; the live setting, not what the camera or
+/// the renderer made of it (`camera.fov` does not follow a zoom).
+pub fn get_setting(settings: &Settings, path: &str) -> Reading {
+    let mut document = serde_json::to_value(settings).map_err(|e| e.to_string())?;
+    let value = document
+        .pointer_mut(&format!("/{}", path.replace('.', "/")))
+        .ok_or_else(|| format!("unknown key {path}"))?;
+    tidy(value);
+    Ok((value.clone(), setting_unit(path)))
+}
+
+fn reading(x: f32, unit: &'static str) -> Reading {
+    Ok((json_f32(x), unit))
+}
+
+/// One control of `sky` as `set_sky` takes it (the same names and units).
+pub fn get_sky(sky: &SkyFrame, field: &str) -> Reading {
+    let angle = |rotation, azimuth: bool| {
+        let (az, el) = azimuth_elevation(rotation);
+        reading(if azimuth { az } else { el }, "deg")
+    };
+    match field {
+        "ambient" => Ok((json_vec3(sky.ambient), "-")),
+        "sunlight" => Ok((json_vec3(sky.sunlight), "-")),
+        "blue_horizon" => Ok((json_vec3(sky.blue_horizon), "-")),
+        "blue_density" => Ok((json_vec3(sky.blue_density), "-")),
+        "cloud_color" => Ok((json_vec3(sky.cloud_color), "-")),
+        "haze_horizon" => reading(sky.haze_horizon, "-"),
+        "haze_density" => reading(sky.haze_density, "-"),
+        "cloud_shadow" => reading(sky.cloud_shadow, "-"),
+        "cloud_scale" => reading(sky.cloud_scale, "-"),
+        "gamma" => reading(sky.gamma, "-"),
+        "sun_scale" => reading(sky.sun_scale, "-"),
+        "star_brightness" => reading(sky.star_brightness, "-"),
+        "probe_ambiance" => reading(sky.probe_ambiance, "-"),
+        "sun_azimuth" => angle(sky.sun_rotation, true),
+        "sun_elevation" => angle(sky.sun_rotation, false),
+        "moon_azimuth" => angle(sky.moon_rotation, true),
+        "moon_elevation" => angle(sky.moon_rotation, false),
+        // the sliders' values, as `set_sky` reads them
+        "glare_sharpness" => reading(sky.glow.z / SLIDER_SCALE_GLOW_B, "-"),
+        "glow_size" => reading(2.0 - sky.glow.x / SLIDER_SCALE_GLOW_R, "-"),
+        "density_multiplier" => reading(sky.density_multiplier, "-"),
+        "distance_multiplier" => reading(sky.distance_multiplier, "-"),
+        "max_y" => reading(sky.max_y, "-"),
+        "moon_brightness" => reading(sky.moon_brightness, "-"),
+        "moon_scale" => reading(sky.moon_scale, "-"),
+        "cloud_pos_density1" => Ok((json_vec3(sky.cloud_pos_density1), "-")),
+        "cloud_pos_density2" => Ok((json_vec3(sky.cloud_pos_density2), "-")),
+        "cloud_scroll_rate" => Ok((json_vec2(sky.cloud_scroll_rate), "-")),
+        "cloud_variance" => reading(sky.cloud_variance, "-"),
+        "moisture_level" => reading(sky.moisture_level, "-"),
+        "droplet_radius" => reading(sky.droplet_radius, "-"),
+        "ice_level" => reading(sky.ice_level, "-"),
+        _ => Err(format!("unknown key {field}")),
+    }
+}
+
+/// One value of `water` as `set_water` takes it.
+pub fn get_water(water: &WaterFrame, field: &str) -> Reading {
+    match field {
+        "fog_color" => Ok((json_vec3(water.fog_color), "-")),
+        "fog_density" => reading(water.fog_density, "-"),
+        "underwater_fog_mod" => reading(water.underwater_fog_mod, "-"),
+        "fresnel_scale" => reading(water.fresnel_scale, "-"),
+        "fresnel_offset" => reading(water.fresnel_offset, "-"),
+        "blur_multiplier" => reading(water.blur_multiplier, "-"),
+        "normal_scale" => Ok((json_vec3(water.normal_scale), "-")),
+        "wave1" => Ok((json_vec2(water.wave1), "-")),
+        "wave2" => Ok((json_vec2(water.wave2), "-")),
+        _ => Err(format!("unknown key {field}")),
+    }
+}
+
+/// `camera.position` as `get` answers it (metres, region coordinates).
+pub fn camera_position(eye: Vec3) -> serde_json::Value {
+    serde_json::json!({ "x_m": json_f32(eye.x), "y_m": json_f32(eye.y), "z_m": json_f32(eye.z) })
+}
+
+/// `camera.orientation` as `get` answers it (degrees; the camera has no roll
+/// here).
+pub fn camera_orientation(forward: Vec3) -> serde_json::Value {
+    let (yaw, pitch) = yaw_pitch(forward);
+    serde_json::json!({ "yaw_deg": json_f32(yaw), "pitch_deg": json_f32(pitch), "roll_deg": 0 })
 }
 
 #[cfg(test)]
@@ -350,5 +717,237 @@ mod tests {
         assert_eq!(sky, before);
         assert_eq!(parse("sky gamma 2"), Ok(Command::Sky("gamma".into(), 2.into())));
         assert!(parse("sky gamma").is_err());
+    }
+
+    #[test]
+    fn a_camera_line_names_the_unit_of_each_number() {
+        let aim = |yaw_deg, pitch_deg| Ok(Command::Camera(CameraVerb::Aim(Aim::Angles { yaw_deg, pitch_deg })));
+        assert_eq!(parse("camera aim yaw_deg=90 pitch_deg=-10"), aim(90.0, -10.0));
+        assert_eq!(
+            parse("camera aim by yaw_deg=-15 pitch_deg=5"),
+            Ok(Command::Camera(CameraVerb::Aim(Aim::By {
+                yaw_deg: -15.0,
+                pitch_deg: 5.0
+            })))
+        );
+        assert_eq!(parse("camera aim sun"), Ok(Command::Camera(CameraVerb::Aim(Aim::Body(Body::Sun)))));
+        assert_eq!(
+            parse("camera aim moon"),
+            Ok(Command::Camera(CameraVerb::Aim(Aim::Body(Body::Moon))))
+        );
+        assert_eq!(
+            parse("camera aim point x_m=1 y_m=2.5 z_m=-3"),
+            Ok(Command::Camera(CameraVerb::Aim(Aim::Point(Vec3::new(1.0, 2.5, -3.0)))))
+        );
+        assert_eq!(
+            parse("camera move x_m=128 y_m=100 z_m=30"),
+            Ok(Command::Camera(CameraVerb::Move(Move::To(Vec3::new(128.0, 100.0, 30.0)))))
+        );
+        assert_eq!(
+            parse("camera move by dx_m=1 dy_m=0 dz_m=-2"),
+            Ok(Command::Camera(CameraVerb::Move(Move::By(Vec3::new(1.0, 0.0, -2.0)))))
+        );
+        // the words may come in any order
+        assert_eq!(parse("camera aim pitch_deg=-10 yaw_deg=90"), aim(90.0, -10.0));
+    }
+
+    #[test]
+    fn a_camera_line_with_a_fault_says_which() {
+        let refused = |line: &str| parse(line).expect_err(line);
+        assert_eq!(refused("camera aim 30 10"), "unit missing: write yaw_deg=<n>");
+        assert_eq!(refused("camera aim yaw_deg=30 10"), "unit missing: write pitch_deg=<n>");
+        assert_eq!(refused("camera aim"), "missing argument yaw_deg");
+        assert_eq!(refused("camera aim yaw_deg=30"), "missing argument pitch_deg");
+        assert_eq!(refused("camera aim yaw_deg=abc pitch_deg=1"), "bad number abc");
+        assert_eq!(refused("camera aim yaw_deg=0 pitch_deg=91"), "pitch_deg out of range -90..90");
+        assert_eq!(refused("camera aim star"), "unknown target star");
+        assert_eq!(refused("camera aim yaw_deg=0 pitch_deg=0 roll_deg=1"), "unknown argument roll_deg");
+        assert_eq!(refused("camera move x_m=1 y_m=2"), "missing argument z_m");
+        assert_eq!(refused("camera move 1 2 3"), "unit missing: write x_m=<n>");
+        assert!(parse("camera look").is_err());
+        assert!(parse("get").is_err());
+    }
+
+    #[test]
+    fn a_get_line_names_its_key() {
+        assert_eq!(parse("get camera.fov"), Ok(Command::Get(Query::Setting("camera.fov".into()))));
+        assert_eq!(parse("get sky sun_elevation"), Ok(Command::Get(Query::Sky("sun_elevation".into()))));
+        assert_eq!(parse("get water wave1"), Ok(Command::Get(Query::Water("wave1".into()))));
+        assert_eq!(parse("get camera.position"), Ok(Command::Get(Query::CameraPosition)));
+        assert_eq!(parse("get camera.orientation"), Ok(Command::Get(Query::CameraOrientation)));
+        assert!(parse("get sky a b").is_err());
+    }
+
+    #[test]
+    fn a_compass_yaw_and_a_pitch_make_a_direction() {
+        let close = |a: Vec3, b: Vec3| (a - b).length() < 1e-5;
+        assert!(close(direction(0.0, 0.0), Vec3::Y), "north is +y");
+        assert!(close(direction(90.0, 0.0), Vec3::X), "east is +x");
+        assert!(close(direction(180.0, 0.0), -Vec3::Y));
+        assert!(close(direction(270.0, 0.0), -Vec3::X));
+        assert!(close(direction(0.0, 90.0), Vec3::Z), "pitch is up");
+        for (yaw, pitch) in [(0.0, 0.0), (33.0, 10.0), (270.0, -45.0), (359.0, 80.0)] {
+            let (y, p) = yaw_pitch(direction(yaw, pitch));
+            assert!((y - yaw).abs() < 1e-3 && (p - pitch).abs() < 1e-3, "{yaw} {pitch} -> {y} {p}");
+        }
+        let (yaw, pitch) = yaw_pitch(Vec3::Z);
+        assert!(yaw == 0.0 && (pitch - 90.0).abs() < 1e-3, "straight up has no heading");
+    }
+
+    #[test]
+    fn the_sky_azimuth_and_the_compass_yaw_differ_by_a_quarter_turn() {
+        // the sky's azimuth 0 is east and grows clockwise (seen from above):
+        // compass yaw = azimuth + 90
+        for azimuth in [0.0f32, 90.0, 200.0, 300.0] {
+            let (yaw, pitch) = yaw_pitch(rotation_from(azimuth, 0.0) * Vec3::X);
+            let want = (azimuth + 90.0).rem_euclid(360.0);
+            assert!((yaw - want).abs() < 0.1 && pitch.abs() < 0.1, "{azimuth}: {yaw} {pitch}");
+        }
+    }
+
+    #[test]
+    fn the_camera_is_aimed_and_moved_with_its_answer() {
+        let (eye, forward) = (Vec3::new(10.0, 20.0, 5.0), Vec3::Y);
+        let (sun, moon) = (Vec3::new(0.0, 1.0, 1.0).normalize(), Vec3::new(1.0, 0.0, -0.5).normalize());
+        let view = |verb: &str| match parse(verb) {
+            Ok(Command::Camera(v)) => camera_view(&v, eye, forward, sun, moon),
+            other => panic!("{verb}: {other:?}"),
+        };
+        let (e, f, answer) = view("camera aim yaw_deg=90 pitch_deg=0").expect("aim");
+        assert_eq!((e, answer.as_str()), (eye, "camera aim yaw_deg=90 pitch_deg=0"));
+        assert!((f - Vec3::X).length() < 1e-5);
+        let (_, f, answer) = view("camera aim by yaw_deg=90 pitch_deg=10").expect("by");
+        assert_eq!(answer, "camera aim by yaw_deg=90 pitch_deg=10");
+        assert!(f.x > 0.9 && f.z > 0.1);
+        assert_eq!(
+            view("camera aim by yaw_deg=0 pitch_deg=95").expect_err("past the zenith"),
+            "pitch_deg out of range -90..90"
+        );
+        let (_, _, answer) = view("camera aim sun").expect("sun");
+        assert_eq!(answer, "camera aim sun yaw_deg=0 pitch_deg=45");
+        assert_eq!(view("camera aim moon").expect_err("moon"), "target below the horizon");
+        let (_, _, answer) = view("camera aim point x_m=10 y_m=120 z_m=5").expect("point");
+        assert_eq!(answer, "camera aim point yaw_deg=0 pitch_deg=0");
+        assert_eq!(
+            view("camera aim point x_m=10 y_m=20 z_m=5").expect_err("at the camera"),
+            "target is at the camera"
+        );
+        let (e, f, answer) = view("camera move by dx_m=1.5 dy_m=0 dz_m=-2").expect("move by");
+        assert_eq!(
+            (e, f, answer.as_str()),
+            (Vec3::new(11.5, 20.0, 3.0), forward, "camera move by x_m=11.5 y_m=20 z_m=3")
+        );
+        let (e, _, answer) = view("camera move x_m=128 y_m=100 z_m=30").expect("move");
+        assert_eq!(
+            (e, answer.as_str()),
+            (Vec3::new(128.0, 100.0, 30.0), "camera move x_m=128 y_m=100 z_m=30")
+        );
+    }
+
+    fn close_json(a: &serde_json::Value, b: &serde_json::Value) -> bool {
+        match (a, b) {
+            (serde_json::Value::Array(x), serde_json::Value::Array(y)) => {
+                x.len() == y.len() && x.iter().zip(y).all(|(p, q)| close_json(p, q))
+            }
+            _ => matches!((a.as_f64(), b.as_f64()), (Some(p), Some(q)) if (p - q).abs() < 1e-3),
+        }
+    }
+
+    #[test]
+    fn every_sky_control_that_is_set_is_read_back() {
+        let colour = serde_json::json!([0.1, 0.2, 0.3]);
+        let triple = serde_json::json!([0.5, 0.25, 1.0]);
+        let fields = [
+            ("ambient", colour.clone()),
+            ("sunlight", colour.clone()),
+            ("blue_horizon", colour.clone()),
+            ("blue_density", colour.clone()),
+            ("cloud_color", colour),
+            ("haze_horizon", 0.4.into()),
+            ("haze_density", 2.0.into()),
+            ("cloud_shadow", 0.7.into()),
+            ("cloud_scale", 0.3.into()),
+            ("gamma", 2.5.into()),
+            ("sun_scale", 3.0.into()),
+            ("star_brightness", 60.into()),
+            ("probe_ambiance", 1.5.into()),
+            ("sun_azimuth", 120.0.into()),
+            ("sun_elevation", 40.0.into()),
+            ("moon_azimuth", 200.0.into()),
+            ("moon_elevation", 15.0.into()),
+            ("glare_sharpness", 0.5.into()),
+            ("glow_size", 1.0.into()),
+            ("density_multiplier", 0.5.into()),
+            ("distance_multiplier", 2.0.into()),
+            ("max_y", 900.0.into()),
+            ("moon_brightness", 0.25.into()),
+            ("moon_scale", 1.5.into()),
+            ("cloud_pos_density1", triple.clone()),
+            ("cloud_pos_density2", triple),
+            ("cloud_scroll_rate", serde_json::json!([0.1, 0.2])),
+            ("cloud_variance", 0.1.into()),
+            ("moisture_level", 0.75.into()),
+            ("droplet_radius", 50.0.into()),
+            ("ice_level", 0.5.into()),
+        ];
+        for (field, value) in fields {
+            let mut sky = SkyFrame::default();
+            set_sky(&mut sky, field, &value).expect(field);
+            let (got, _) = get_sky(&sky, field).expect(field);
+            assert!(close_json(&got, &value), "{field}: set {value}, read {got}");
+        }
+        assert_eq!(
+            get_sky(&SkyFrame::default(), "no_such").expect_err("unknown"),
+            "unknown key no_such"
+        );
+        assert_eq!(get_sky(&SkyFrame::default(), "sun_elevation").expect("angle").1, "deg");
+    }
+
+    #[test]
+    fn every_water_control_that_is_set_is_read_back() {
+        let fields = [
+            ("fog_color", serde_json::json!([0.1, 0.2, 0.3])),
+            ("fog_density", 4.0.into()),
+            ("underwater_fog_mod", 0.5.into()),
+            ("fresnel_scale", 0.5.into()),
+            ("fresnel_offset", 0.3.into()),
+            ("blur_multiplier", 0.1.into()),
+            ("normal_scale", serde_json::json!([2.0, 3.0, 4.0])),
+            ("wave1", serde_json::json!([0.5, -1.0])),
+            ("wave2", serde_json::json!([0, 0])),
+        ];
+        for (field, value) in fields {
+            let mut water = WaterFrame::default();
+            set_water(&mut water, field, &value).expect(field);
+            let (got, _) = get_water(&water, field).expect(field);
+            assert!(close_json(&got, &value), "{field}: set {value}, read {got}");
+        }
+        assert!(get_water(&WaterFrame::default(), "normal_map").is_err());
+    }
+
+    #[test]
+    fn a_setting_is_read_as_json_that_set_takes_back() {
+        let settings = Settings::default();
+        let (fov, unit) = get_setting(&settings, "camera.fov").expect("known path");
+        assert_eq!(unit, "rad");
+        assert!(
+            fov.as_f64().is_some_and(|x| (x - f64::from(settings.camera.fov)).abs() < 1e-6),
+            "{fov}"
+        );
+        assert_eq!(get_setting(&settings, "dof.reference_fov").expect("known path").1, "deg");
+        assert_eq!(get_setting(&settings, "draw_distance").expect("known path").1, "m");
+        assert_eq!(get_setting(&settings, "dof.f_number").expect("known path").1, "-");
+        assert_eq!(
+            get_setting(&settings, "no_such_setting").expect_err("unknown"),
+            "unknown key no_such_setting"
+        );
+        // what is read is what `set` writes back, with nothing changed
+        let again = set(&settings, "draw_distance", get_setting(&settings, "draw_distance").expect("read").0).expect("set");
+        assert_eq!(again.draw_distance, settings.draw_distance);
+        let position = camera_position(Vec3::new(1.0, 2.5, 3.0));
+        assert_eq!(position.to_string(), r#"{"x_m":1.0,"y_m":2.5,"z_m":3.0}"#);
+        let orientation = camera_orientation(Vec3::X);
+        assert!((orientation["yaw_deg"].as_f64().expect("number") - 90.0).abs() < 1e-3);
+        assert_eq!(orientation["roll_deg"], 0);
     }
 }
