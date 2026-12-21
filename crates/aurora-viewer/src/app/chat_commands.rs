@@ -162,6 +162,7 @@ impl App {
 
     fn run_chat_command(&mut self, cmd: Command) -> bool {
         match cmd {
+            Command::StandIn(cmd) => self.standin_command(cmd),
             Command::Ao(enabled) => {
                 let account = self.settings.ao.accounts.entry(self.world.agent_id).or_default();
                 let changed = account.enabled != enabled;

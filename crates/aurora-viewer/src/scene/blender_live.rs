@@ -51,6 +51,38 @@ impl Scene {
         }
     }
 
+    /// Whether anything solid stands within `length` of `origin` along `dir`
+    /// (a unit vector): what a stand-in walking meets. The visible geometry
+    /// of the world's objects, as `preview_floor` has it, without the
+    /// condition that a face looks up; a transparent face blocks too, as the
+    /// physics of a prim does. Our own copies and what is worn do not.
+    pub fn preview_blocked(&self, world: &World, origin: Vec3, dir: Vec3, length: f32) -> bool {
+        use rayon::prelude::*;
+        let ray = (origin, dir);
+        let mut candidates = Vec::new();
+        self.pick.ray_candidates(ray, &mut candidates);
+        let now = Instant::now();
+        candidates.par_iter().any(|&idx| {
+            let Some(object) = world.objects.get(idx) else {
+                return false;
+            };
+            let Some(gpu) = self.gpu.get(idx) else {
+                return false;
+            };
+            if object.is_client_preview()
+                || object.pcode != aurora_prim::params::LL_PCODE_VOLUME
+                || object.update_flags & crate::build::edits::FLAGS_PHANTOM != 0
+                || gpu.hud
+                || gpu.rigged
+                || gpu.owner_avatar.is_some()
+            {
+                return false;
+            }
+            self.face_hit(world, idx, ray, now, true)
+                .is_some_and(|hit| hit.t.is_finite() && hit.t >= 0.0 && hit.t <= length)
+        })
+    }
+
     pub fn preview_appearance_counts(&self) -> (usize, usize) {
         (self.preview_appearances.len(), self.preview_images.len())
     }

@@ -292,7 +292,7 @@ impl App {
             .map_or((false, Uuid::nil()), |a| (a.enabled, a.selected));
         // (with Aurora's movement, the walk or the stop of the keys first)
         let raw = self.world.own_signals();
-        let anchor_hold = self.native_anchor.standing_since(self.world.agent.ground_sit);
+        let anchor_hold = self.native_anchor.standing_since(self.world.own_agent().ground_sit);
         // Preference/set changes release physics first. Retain the verified
         // set until stand-up is acknowledged, including with the AO disabled.
         let set = anchor_hold
@@ -330,14 +330,14 @@ impl App {
                 .movement_runtime
                 .water_walk
                 .signal(now)
-                .filter(|_| !self.world.agent.is_sitting() && !on_object),
+                .filter(|_| !self.world.own_agent().is_sitting() && !on_object),
             anchor_hold: anchor_hold
                 .map(|start| crate::world::PlayingAnimation::from_signal(crate::ao::State::Standing.motion(), 0, start, None)),
             swim_outro: self.movement_runtime.water_jump.outro(),
             mouselook: self.camera.mouselook(),
             on_object,
             seat_animations: self.world.seat_has_animations(),
-            underwater: self.world.agent.position.z < water,
+            underwater: self.world.own_agent().position.z < water,
             region: self.world.main_region,
         };
         let anims = &mut self.scene.anims;
@@ -375,7 +375,7 @@ impl App {
         // manual ground sits and chairs keep their ordinary seated treatment.
         self.scene.ground_feet_native_stand = anchor_hold.is_some()
             && self.native_anchor.owns_sit()
-            && self.world.agent.ground_sit
+            && self.world.own_agent().ground_sit
             && !on_object
             && self.ao_runtime.current == Some(crate::ao::State::Standing)
             && !pose.iter().any(|a| a.id == crate::ao::State::GroundSit.motion());

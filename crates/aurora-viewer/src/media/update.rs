@@ -862,6 +862,10 @@ impl MediaManager {
             else {
                 continue;
             };
+            // (held: the face stays on its page here, the region is not told)
+            if !self.gate.pass_web(aurora_net::hold::WebUse::MediaNavigate) {
+                continue;
+            }
             let (tx, http) = (self.nav_tx.clone(), http.clone());
             rt.spawn(async move {
                 let mut m = Map::new();

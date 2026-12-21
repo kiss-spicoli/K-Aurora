@@ -47,7 +47,9 @@ use uuid::Uuid;
 pub const SL_MAIN_GRID: &str = "https://login.agni.lindenlab.com/cgi-bin/login.cgi";
 pub const SL_BETA_GRID: &str = "https://login.aditi.lindenlab.com/cgi-bin/login.cgi";
 
-pub const CHANNEL: &str = "Aurora Viewer";
+/// This build's own name to the grid: a modified viewer must not pose as
+/// another (Linden's policy on third-party viewers).
+pub const CHANNEL: &str = "K-Aurora";
 
 /// How long one login request may take, from the connection to the last
 /// byte of the reply: LoginSRVTimeout (90 s by default,

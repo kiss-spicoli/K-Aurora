@@ -39,6 +39,17 @@ pub(super) fn complete(ui: &egui::Ui, output: &mut egui::text_edit::TextEditOutp
         return;
     }
     let Some(completed) = gestures.complete(prefix) else {
+        // Aurora: "/st" offers "/standin", the rest selected so that typing
+        // on ("/standup") replaces it
+        if let Some(command) = super::complete_command(prefix) {
+            text.push_str(&command[prefix.len()..]);
+            let range = CCursorRange::two(CCursor::new(typed), CCursor::new(text.chars().count()));
+            output.cursor_range = Some(range);
+            output.state.cursor.set_char_range(Some(range));
+            output.state.clone().store(ui.ctx(), output.response.id);
+            ui.ctx().request_repaint();
+            return;
+        }
         // no gesture: "/w" and "/sh" become "/whisper " and "/shout ", the
         // caret after the space, nothing selected (matchChatTypeTrigger)
         if let Some(trigger) = super::complete_chat_type_trigger(prefix) {
@@ -253,8 +264,16 @@ mod tests {
         // gestures turned off: the triggers still complete
         let mut f = Fixture::new();
         f.gestures.enabled = false;
+        // Aurora: "/s" may be a shout or a stand-in, "/st" offers the command
         f.text("/s");
+        assert_eq!(f.chat.input, "/s");
+        f.text("h");
         assert_eq!(f.chat.input, "/shout ");
+        let mut f = Fixture::new();
+        f.text("/st");
+        assert_eq!(f.chat.input, "/standin");
+        f.text("u");
+        assert_eq!(f.chat.input, "/stu", "typed over the offered rest");
         // past the trigger, or not its start: left as typed
         let mut f = Fixture::new();
         f.text("/shouting");

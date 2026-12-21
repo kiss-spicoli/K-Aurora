@@ -1,0 +1,1445 @@
+//! Adopting a local stand-in (`world/standins.rs`): the `/standin` chat
+//! command, the camera and the network hold that go with it, and the offline
+//! scenario `AURORA_DEMO_STANDINS`. Aurora's own.
+
+use glam::Vec3;
+use uuid::Uuid;
+
+use super::App;
+use crate::agent::MoveInput;
+use crate::cmdline::StandInCommand;
+use crate::theme::Palette;
+use crate::ui::{menu, widgets};
+use crate::world::standins::store::{self, Loaded, Saved};
+use crate::world::standins::{Change, Refusal, STAND};
+
+/// How far a stand-in steps up (m above its feet), and how far ahead it
+/// looks for the next tread.
+const STEP_UP: f32 = 0.5;
+const STRIDE: f32 = 0.3;
+/// The line a walking stand-in feels ahead of it, from its feet up and
+/// forward at this angle (degrees) for the height of its body: the front of
+/// a capsule about this radius (m) wide, which is what a real avatar is.
+const FEEL_ANGLE: f32 = 75.0;
+/// How far to each side the same line is felt from (m).
+const FEEL_SIDE: f32 = 0.3;
+/// Dropped by the hold without a word: the viewer sends these by itself.
+const QUIET: &[&str] = &[
+    "AgentControls",
+    "LookAt",
+    "PointAt",
+    "Beam",
+    "SetAlwaysRun",
+    "SetFov",
+    "SetInterestListMode",
+    "SetInterestListRegions",
+    "SetHoverHeight",
+    "GameControlData",
+    "UpdateAgentLanguage",
+    "Bridge",
+    "BridgeQuery",
+];
+
+/// Stand-ins of the `stress` scenario; the capacity is `MAX_STANDINS`.
+const DEMO_STRESS: usize = 8;
+
+/// What a row of a stand-in's right click menu does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuAction {
+    Adopt,
+    Rename,
+    Duplicate,
+    Dress,
+    Release,
+    Hide(bool),
+    Follow(bool),
+    Hover,
+    Delete,
+}
+
+#[derive(Default)]
+pub(super) struct StandInSession {
+    /// The file they are kept in; None when not to be written.
+    store: Option<std::path::PathBuf>,
+    /// What it holds, and the time since it was last compared.
+    saved: Option<String>,
+    since_save: f32,
+    /// A right click the scenario asks for (pixels).
+    click: Option<(f32, f32)>,
+    /// The right click menu: whose, and where the click was (pixels).
+    menu: Option<(u32, (f32, f32))>,
+    /// The name being typed for one, and whether the field was given the
+    /// keyboard.
+    rename: Option<(u32, String, bool)>,
+    /// Where each drawn stand-in was on screen (pixels), for the scenario.
+    screen: Vec<(Uuid, (f32, f32))>,
+    /// The stand-in last made or named, for a command that names none.
+    last: Option<u32>,
+    /// Whether the adopted one is held by something ahead (to say it once).
+    blocked: bool,
+    /// Where a double click sent the adopted one, and whether to run.
+    goto: Option<(Vec3, bool)>,
+    /// The stand-in whose hover height is being set.
+    hover: Option<u32>,
+    /// The camera as it was before adopting.
+    pub home: Option<crate::camera::Camera>,
+    /// The stand-in the camera is on.
+    viewing: Option<u32>,
+    /// Each stand-in's camera as last left, and where it stood then.
+    views: std::collections::HashMap<u32, (crate::camera::Camera, Vec3)>,
+    /// Keys held across a switch do nothing until they are all let go, so
+    /// that none goes on driving the other avatar.
+    wait_keys: bool,
+    demo: Demo,
+}
+
+#[derive(Default)]
+struct Demo {
+    start: Option<u64>,
+    ours: Vec3,
+    from: Vec3,
+    eye: Vec3,
+    objects: usize,
+    failures: u32,
+}
+
+fn refusal(r: Refusal) -> &'static str {
+    match r {
+        Refusal::NotReady => aurora_i18n::tr!("standin-not-ready"),
+        Refusal::Full => aurora_i18n::tr!("standin-full"),
+        Refusal::NoSuchStandIn => aurora_i18n::tr!("standin-unknown"),
+        Refusal::NotHere => aurora_i18n::tr!("standin-not-here"),
+        Refusal::BadName => aurora_i18n::tr!("standin-bad-name"),
+        Refusal::NameTaken => aurora_i18n::tr!("standin-name-taken"),
+    }
+}
+
+impl App {
+    fn standin_say(&mut self, text: impl Into<String>) {
+        self.world.system_message(text.into());
+    }
+
+    /// The demo has no asset server for Linden's stand, walk and hover: the
+    /// stand-ins are drawn with its own motions (else they are left in T).
+    fn standin_demo_clips(&mut self) {
+        if !self.demo || self.scene.anims.get(&crate::own_motion::ANIM_STAND).is_some() {
+            return;
+        }
+        for (id, mut anim) in crate::demo::link::animations() {
+            // the demo's flying motion leans back, feet first: a stand-in
+            // flies head first
+            if id == crate::own_motion::ANIM_FLY {
+                for joint in anim.joints.iter_mut().filter(|j| j.joint_name == "mPelvis") {
+                    for key in &mut joint.rot_keys {
+                        key.rotation = key.rotation.inverse();
+                    }
+                }
+            }
+            let bound = crate::scene::anim::BoundAnim::bind(anim, &self.scene.avatar_lib.rig);
+            self.scene.anims.insert(id, std::sync::Arc::new(bound));
+        }
+    }
+
+    pub(super) fn standin_command(&mut self, cmd: StandInCommand) {
+        self.standin_demo_clips();
+        match cmd {
+            // a chain stops at the first that is refused
+            StandInCommand::Chain(list) => {
+                for one in list {
+                    if !self.standin_one(one) {
+                        break;
+                    }
+                }
+            }
+            one => {
+                self.standin_one(one);
+            }
+        }
+        self.standin_save();
+    }
+
+    /// One line of the file control channel (`standin_verb.rs`): None when it
+    /// is not ours, else the answer line, `ok ...` or `error ...`. A verb
+    /// addresses stand-ins only.
+    #[allow(dead_code)] // called by the file channel once feat/demo-control is merged
+    pub(super) fn standin_verb(&mut self, line: &str) -> Option<String> {
+        let parsed = crate::standin_verb::parse(line)?;
+        let verb = match parsed {
+            Ok(verb) => verb,
+            Err(reason) => return Some(format!("error {reason}")),
+        };
+        self.standin_demo_clips();
+        let answer = self.standin_verb_run(verb);
+        // the stand-ins are kept as they are after a verb, as after a command
+        if !matches!(answer, Ok(ref a) if a.starts_with("avatar.standin.")) {
+            self.standin_save();
+        }
+        Some(match answer {
+            Ok(words) => format!("ok {words}"),
+            Err(reason) => format!("error {reason}"),
+        })
+    }
+
+    fn standin_verb_run(&mut self, verb: crate::standin_verb::Verb) -> Result<String, String> {
+        use crate::standin_verb::Verb;
+        let known = |app: &Self, n: u32| {
+            if app.world.standin_name(n).is_some() {
+                Ok(())
+            } else {
+                Err(format!("no stand-in n={n}"))
+            }
+        };
+        let said = |r: Refusal, n: u32| match r {
+            Refusal::NoSuchStandIn => format!("no stand-in n={n}"),
+            Refusal::NotReady => "not ready: our avatar is not drawn yet".to_owned(),
+            Refusal::Full => "no room for another stand-in".to_owned(),
+            Refusal::NotHere => format!("stand-in n={n} is in another region"),
+            Refusal::BadName => "bad name: one word, not a number".to_owned(),
+            Refusal::NameTaken => "name taken".to_owned(),
+        };
+        match verb {
+            Verb::New { name, follow } => {
+                let n = self.world.new_standin(follow).map_err(|r| said(r, 0))?;
+                self.standins.last = Some(n);
+                if let Some(Err(r)) = name.map(|name| self.world.rename_standin(n, &name)) {
+                    let _ = self.delete_standin(n);
+                    return Err(said(r, n));
+                }
+                let name = self.world.standin_name(n).unwrap_or_default();
+                Ok(format!("avatar standin new n={n} name={name}"))
+            }
+            Verb::Duplicate(n) => {
+                known(self, n)?;
+                let new = self.world.duplicate_standin(n).map_err(|r| said(r, n))?;
+                self.standins.last = Some(new);
+                Ok(format!("avatar standin duplicate n={new} from={n}"))
+            }
+            Verb::Adopt(n) => {
+                known(self, n)?;
+                self.standins.last = Some(n);
+                self.adopt_standin(n).map_err(|r| said(r, n))?;
+                Ok(format!("avatar standin adopt n={n}"))
+            }
+            Verb::Release => {
+                self.release_standin();
+                Ok("avatar standin release".to_owned())
+            }
+            Verb::Delete(n) => {
+                known(self, n)?;
+                self.delete_standin(n).map_err(|r| said(r, n))?;
+                Ok(format!("avatar standin delete n={n}"))
+            }
+            Verb::Rename(n, name) => {
+                known(self, n)?;
+                self.world.rename_standin(n, &name).map_err(|r| said(r, n))?;
+                Ok(format!("avatar standin rename n={n} name={name}"))
+            }
+            Verb::Hide(n, hidden) => {
+                known(self, n)?;
+                self.hide_standin(n, hidden).map_err(|r| said(r, n))?;
+                Ok(format!("avatar standin {} n={n}", if hidden { "hide" } else { "show" }))
+            }
+            Verb::Follow(n, follow) => {
+                known(self, n)?;
+                self.world.set_standin_follow(n, follow).map_err(|r| said(r, n))?;
+                Ok(format!("avatar standin follow n={n} {}", if follow { "on" } else { "off" }))
+            }
+            Verb::Hover(n, height) => {
+                known(self, n)?;
+                let (min, max) = (crate::world::hover_height::MIN, crate::world::hover_height::MAX);
+                if !(min..=max).contains(&height) {
+                    return Err(format!("height_m out of range {min}..{max}"));
+                }
+                let old = self.world.standin_hover_height(n).unwrap_or(0.0);
+                self.world.set_standin_hover(n, height).map_err(|r| said(r, n))?;
+                Ok(format!("avatar standin hover n={n} height_m={height} old height_m={old}"))
+            }
+            Verb::Move(n, [x, y, z]) => {
+                known(self, n)?;
+                if self.world.adopted_standin() != Some(n) {
+                    return Err(format!("stand-in n={n} is not adopted"));
+                }
+                self.world.move_adopted_standin(Vec3::new(x, y, z));
+                self.standins.goto = None;
+                Ok(format!("avatar standin move n={n} x_m={x} y_m={y} z_m={z}"))
+            }
+            Verb::Dress(n) => {
+                known(self, n)?;
+                self.world.dress_standin_as_me(n).map_err(|r| said(r, n))?;
+                Ok(format!("avatar standin dress n={n}"))
+            }
+            Verb::List => {
+                let numbers: Vec<String> = self.world.standin_list().iter().map(|s| s.0.to_string()).collect();
+                Ok(format!("avatar.standin.list [{}] -", numbers.join(",")))
+            }
+            Verb::Position(n) => {
+                known(self, n)?;
+                let p = self
+                    .world
+                    .standin_place(n)
+                    .ok_or_else(|| format!("stand-in n={n} is in another region"))?;
+                Ok(format!(
+                    "avatar.standin.position n={n} {{\"x_m\":{},\"y_m\":{},\"z_m\":{}}} m",
+                    p.x, p.y, p.z
+                ))
+            }
+        }
+    }
+
+    /// The stand-in a command names, or, with none named, the one last made
+    /// or named (else the adopted one). It becomes the one last named.
+    fn standin_target(&mut self, who: Option<&str>) -> Result<u32, Refusal> {
+        let number = match who {
+            Some(who) => self.standin_named(who)?,
+            None => self
+                .standins
+                .last
+                .filter(|n| self.world.standin_name(*n).is_some())
+                .or_else(|| self.world.adopted_standin())
+                .ok_or(Refusal::NoSuchStandIn)?,
+        };
+        self.standins.last = Some(number);
+        Ok(number)
+    }
+
+    /// Carry out one command; false when it was refused (or not understood).
+    fn standin_one(&mut self, cmd: StandInCommand) -> bool {
+        let result = match cmd {
+            StandInCommand::New { follow } => self.world.new_standin(follow).map(|n| {
+                self.standins.last = Some(n);
+                self.standin_say(aurora_i18n::tr!("standin-new", number = n));
+            }),
+            // "me" is the avatar we logged in as
+            StandInCommand::Adopt(Some(who)) if who.eq_ignore_ascii_case("me") => {
+                self.release_standin();
+                Ok(())
+            }
+            StandInCommand::Adopt(who) => self.standin_target(who.as_deref()).and_then(|n| self.adopt_standin(n)),
+            StandInCommand::Release => {
+                self.release_standin();
+                Ok(())
+            }
+            StandInCommand::Delete(Some(spec)) => self.standin_delete_spec(&spec),
+            StandInCommand::Delete(None) => self.standin_target(None).and_then(|n| self.delete_standin(n)),
+            StandInCommand::Hide(who) => self.standin_target(who.as_deref()).and_then(|n| self.hide_standin(n, true)),
+            StandInCommand::Reveal(who) => self.standin_target(who.as_deref()).and_then(|n| self.hide_standin(n, false)),
+            StandInCommand::Rename(who, name) => self.standin_target(who.as_deref()).and_then(|n| {
+                self.world.rename_standin(n, &name)?;
+                self.standin_say(aurora_i18n::tr!("standin-named", number = n, name = name.as_str()));
+                Ok(())
+            }),
+            StandInCommand::Follow(who, follow) => self
+                .standin_target(who.as_deref())
+                .and_then(|n| self.world.set_standin_follow(n, follow)),
+            StandInCommand::List { all } => {
+                self.standin_list_command(all);
+                Ok(())
+            }
+            StandInCommand::Usage => {
+                self.standin_say(aurora_i18n::tr!("standin-usage"));
+                return false;
+            }
+            StandInCommand::Chain(_) => Ok(()),
+        };
+        match result {
+            Ok(()) => true,
+            Err(r) => {
+                self.standin_say(refusal(r));
+                false
+            }
+        }
+    }
+
+    /// One line of `/standin list`: number, name, then every status.
+    fn standin_line(&self, number: u32, follows: bool, adopted: bool, drawn: bool) -> String {
+        let hidden = self.world.standin_hidden(number);
+        let name = self.world.standin_name(number).unwrap_or_default();
+        let (flying, away) = self.world.standin_state(number).unwrap_or_default();
+        let mut words = vec![if hidden {
+            aurora_i18n::tr!("standin-is-hidden").to_string()
+        } else {
+            aurora_i18n::tr!("standin-is-shown").to_string()
+        }];
+        if adopted {
+            words.push(aurora_i18n::tr!("standin-is-adopted").to_string());
+        }
+        words.push(if follows {
+            aurora_i18n::tr!("standin-follows").to_string()
+        } else {
+            aurora_i18n::tr!("standin-stays").to_string()
+        });
+        if flying {
+            words.push(aurora_i18n::tr!("standin-is-flying").to_string());
+        }
+        match away {
+            Some(metres) => {
+                let metres = format!("{metres:.0}");
+                words.push(aurora_i18n::tr!("standin-away", metres = metres.as_str()).to_string());
+            }
+            None => words.push(aurora_i18n::tr!("standin-elsewhere").to_string()),
+        }
+        // (not drawn here though it should be: still arriving)
+        if !drawn && !hidden && away.is_some() {
+            words.push(aurora_i18n::tr!("standin-not-drawn").to_string());
+        }
+        format!("#{number} {name} · {}", words.join(" · "))
+    }
+
+    /// The grid as the user writes it: agni, aditi or the custom login's host.
+    fn standin_grid(&self) -> (String, String) {
+        use crate::settings::GridChoice;
+        let key = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
+        let label = match self.settings.grid {
+            GridChoice::Custom => {
+                let uri = self.settings.custom_login_uri.trim();
+                let host = uri.split("://").last().unwrap_or(uri);
+                host.split('/').next().unwrap_or(host).to_owned()
+            }
+            _ => key.clone(),
+        };
+        (key, label)
+    }
+
+    fn standin_list_command(&mut self, all: bool) {
+        let (key, grid) = self.standin_grid();
+        let mut lines = Vec::new();
+        for (number, follows, adopted, drawn) in self.world.standin_list() {
+            if !all && !self.world.standin_here(number) {
+                continue;
+            }
+            let line = self.standin_line(number, follows, adopted, drawn);
+            lines.push(if all {
+                let sim = self.world.standin_sim(number).unwrap_or_else(|| "?".into());
+                format!("{grid}/{sim}/ {line}")
+            } else {
+                line
+            });
+        }
+        if all && self.standin_persists() {
+            let folder = crate::settings::account_dir(&self.world.agent_id);
+            for (file_key, _, saved) in store::others(&folder, &key) {
+                let grid = if saved.grid.is_empty() { file_key } else { saved.grid };
+                for s in saved.standins {
+                    let sim = s.sim.unwrap_or_else(|| "?".into());
+                    let name = s
+                        .name
+                        .unwrap_or_else(|| aurora_i18n::tr!("standin-made", number = s.number).to_string());
+                    let shown = if s.hidden {
+                        aurora_i18n::tr!("standin-is-hidden")
+                    } else {
+                        aurora_i18n::tr!("standin-is-shown")
+                    };
+                    let follows = if s.follows {
+                        aurora_i18n::tr!("standin-follows")
+                    } else {
+                        aurora_i18n::tr!("standin-stays")
+                    };
+                    lines.push(format!("{grid}/{sim}/ #{} {name} · {shown} · {follows}", s.number));
+                }
+            }
+        }
+        if lines.is_empty() {
+            lines.push(if all {
+                aurora_i18n::tr!("standin-none").to_string()
+            } else {
+                aurora_i18n::tr!("standin-none-here").to_string()
+            });
+        }
+        for line in lines {
+            self.standin_say(line);
+        }
+    }
+
+    /// `delete WHO`, or `delete grid/sim/WHO` for one anywhere.
+    fn standin_delete_spec(&mut self, spec: &str) -> Result<(), Refusal> {
+        let mut parts = spec.rsplitn(3, '/').map(str::trim);
+        let who = parts.next().unwrap_or_default();
+        let (sim, grid) = (parts.next(), parts.next());
+        let (Some(sim), Some(grid)) = (sim, grid) else {
+            let number = self.standin_named(spec)?;
+            return self.delete_standin(number);
+        };
+        let (key, label) = self.standin_grid();
+        let same = |a: &str, b: &str| a.to_lowercase() == b.to_lowercase();
+        if same(grid, &label) || same(grid, &key) {
+            let number = self.standin_named(who)?;
+            let there = self.world.standin_sim(number).unwrap_or_else(|| "?".into());
+            if !same(sim, &there) {
+                return Err(Refusal::NoSuchStandIn);
+            }
+            return self.delete_standin(number);
+        }
+        if !self.standin_persists() {
+            return Err(Refusal::NoSuchStandIn);
+        }
+        let folder = crate::settings::account_dir(&self.world.agent_id);
+        for (file_key, path, mut saved) in store::others(&folder, &key) {
+            if !same(grid, &saved.grid) && !same(grid, &file_key) {
+                continue;
+            }
+            let found = saved.standins.iter().position(|s| {
+                let named = who.parse() == Ok(s.number) || s.name.as_deref().is_some_and(|n| same(n, who));
+                named && same(sim, s.sim.as_deref().unwrap_or("?"))
+            });
+            let Some(index) = found else { continue };
+            let removed = saved.standins.remove(index);
+            let written = serde_json::to_string_pretty(&saved)
+                .map_err(std::io::Error::other)
+                .and_then(|text| store::save(&path, &text));
+            match written {
+                Ok(()) => {
+                    let name = removed
+                        .name
+                        .unwrap_or_else(|| aurora_i18n::tr!("standin-made", number = removed.number).to_string());
+                    self.standin_say(aurora_i18n::tr!("standin-deleted", name = name.as_str()));
+                }
+                Err(e) => log::warn!("stand-ins not saved: {e}"),
+            }
+            return Ok(());
+        }
+        Err(Refusal::NoSuchStandIn)
+    }
+
+    fn standin_named(&self, who: &str) -> Result<u32, Refusal> {
+        self.world.find_standin(who).ok_or(Refusal::NoSuchStandIn)
+    }
+
+    fn delete_standin(&mut self, number: u32) -> Result<(), Refusal> {
+        if self.world.adopted_standin() == Some(number) {
+            self.release_standin();
+        }
+        let name = self.world.standin_name(number).unwrap_or_default();
+        self.world.remove_standin(number)?;
+        self.standins.views.remove(&number);
+        self.standin_say(aurora_i18n::tr!("standin-deleted", name = name.as_str()));
+        Ok(())
+    }
+
+    fn hide_standin(&mut self, number: u32, hidden: bool) -> Result<(), Refusal> {
+        if hidden && self.world.adopted_standin() == Some(number) {
+            self.release_standin();
+        }
+        self.world.set_standin_hidden(number, hidden)?;
+        let name = self.world.standin_name(number).unwrap_or_default();
+        self.standin_say(if hidden {
+            aurora_i18n::tr!("standin-hidden", name = name.as_str())
+        } else {
+            aurora_i18n::tr!("standin-revealed", name = name.as_str())
+        });
+        Ok(())
+    }
+
+    /// What is under a stand-in at `position` (its root `half` above its
+    /// feet), object or land, up to `step` above its feet.
+    pub(super) fn standin_floor(&self, position: Vec3, half: f32, step: f32) -> Option<f32> {
+        self.scene
+            .preview_floor(&self.world, position, position.z - half + step)
+            .or_else(|| self.world.ground_height(position))
+    }
+
+    /// What the adopted stand-in walks on: under it, and a stride ahead, so
+    /// that a stair's next tread takes it up as a body's front foot would.
+    pub(super) fn adopted_floor(&self) -> Option<f32> {
+        let number = self.world.adopted_standin()?;
+        let half = self.world.standin_half(number);
+        let at = self.world.agent.position;
+        let here = self.standin_floor(at, half, STEP_UP);
+        let heading = self.world.agent.velocity.truncate();
+        if heading.length_squared() < 0.25 {
+            return here;
+        }
+        let ahead = at + heading.normalize().extend(0.0) * STRIDE;
+        match (here, self.standin_floor(ahead, half, STEP_UP)) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        }
+    }
+
+    /// A name over each drawn stand-in (not under Hide Name Tags).
+    pub(super) fn standin_tags(&mut self, ctx: &egui::Context, p: &Palette, projector: &crate::ui::hud::Projector) {
+        let now = std::time::Instant::now();
+        let tags: Vec<(Vec3, String, bool)> = self
+            .world
+            .standin_tags()
+            .into_iter()
+            .filter_map(|(name, id, flying, adopted)| {
+                let index = self.world.objects.index_of_uuid(&id)?;
+                let position = crate::scene::Scene::object_transform(&self.world, index, now, 0)?.0;
+                // flying, the body lies nearly level
+                let lift = if flying { 0.7 } else { 1.1 };
+                Some((position + Vec3::Z * lift, name, adopted))
+            })
+            .collect();
+        crate::ui::hud::standin_tags(ctx, p, projector, &tags);
+        let ppp = ctx.pixels_per_point();
+        self.standins.screen = self
+            .world
+            .standin_tags()
+            .into_iter()
+            .filter_map(|(_, id, ..)| {
+                let index = self.world.objects.index_of_uuid(&id)?;
+                let position = crate::scene::Scene::object_transform(&self.world, index, now, 0)?.0;
+                let (point, _) = projector.project(position)?;
+                Some((id, (point.x * ppp, point.y * ppp)))
+            })
+            .collect();
+    }
+
+    pub(super) fn standin_demo_click(&mut self) {
+        if let Some(at) = self.standins.click.take() {
+            self.cursor_pos = at;
+            self.open_context_menu();
+        }
+    }
+
+    /// A right click on `id` (or on what it wears): the stand-in's menu.
+    pub(super) fn standin_right_click(&mut self, id: Option<Uuid>) -> bool {
+        self.standins.menu = None;
+        let Some(number) = id.and_then(|id| self.world.standin_number(&id)) else {
+            return false;
+        };
+        self.context_menu = None;
+        self.standins.menu = Some((number, self.cursor_pos));
+        true
+    }
+
+    fn standin_menu_do(&mut self, number: u32, action: MenuAction) {
+        self.standins.last = Some(number);
+        let result = match action {
+            MenuAction::Adopt => self.adopt_standin(number),
+            MenuAction::Rename => {
+                let name = self.world.standin_name(number).unwrap_or_default();
+                // (the default "Stand-in 3" has a space: not a name to edit)
+                let text = if name.contains(' ') { String::new() } else { name };
+                self.standins.rename = Some((number, text, false));
+                Ok(())
+            }
+            MenuAction::Duplicate => self.world.duplicate_standin(number).map(|new| {
+                let name = self.world.standin_name(new).unwrap_or_default();
+                self.standins.last = Some(new);
+                self.standin_say(aurora_i18n::tr!("standin-duplicated", number = new, name = name.as_str()));
+            }),
+            MenuAction::Dress => self.world.dress_standin_as_me(number).map(|()| {
+                let name = self.world.standin_name(number).unwrap_or_default();
+                self.standin_say(aurora_i18n::tr!("standin-dressed", name = name.as_str()));
+            }),
+            MenuAction::Release => {
+                self.release_standin();
+                Ok(())
+            }
+            MenuAction::Hide(hidden) => self.hide_standin(number, hidden),
+            MenuAction::Follow(follow) => self.world.set_standin_follow(number, follow),
+            MenuAction::Hover => {
+                self.standins.hover = Some(number);
+                Ok(())
+            }
+            MenuAction::Delete => self.delete_standin(number),
+        };
+        if let Err(r) = result {
+            self.standin_say(refusal(r));
+        }
+        self.standin_save();
+    }
+
+    fn standin_rename(&mut self, number: u32, name: &str) -> bool {
+        match self.world.rename_standin(number, name) {
+            Ok(()) => {
+                self.standin_save();
+                self.standin_say(aurora_i18n::tr!("standin-named", number = number, name = name));
+                true
+            }
+            Err(r) => {
+                self.standin_say(refusal(r));
+                false
+            }
+        }
+    }
+
+    /// The right click menu and the card of its Rename.
+    pub(super) fn standin_windows(&mut self, ctx: &egui::Context, p: &Palette) {
+        self.standin_menu_window(ctx, p);
+        self.standin_rename_window(ctx, p);
+        self.standin_hover_window(ctx, p);
+    }
+
+    fn standin_menu_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some((number, at)) = self.standins.menu else {
+            return;
+        };
+        let Some(name) = self.world.standin_name(number) else {
+            self.standins.menu = None;
+            return;
+        };
+        let adopted = self.world.adopted_standin() == Some(number);
+        let adoptable = !adopted && self.world.can_adopt(number).is_ok();
+        let hidden = self.world.standin_hidden(number);
+        let follows = self.world.standin_follows(number);
+        let pos = egui::pos2(at.0, at.1) / ctx.pixels_per_point();
+        let mut open = true;
+        let mut chosen = None;
+        menu::popup_at(ctx, egui::Id::unique("standin_menu"), pos, &mut open, p, |ui| {
+            menu::item_if(ui, p, "user-filled", &name, false);
+            menu::separator(ui, p);
+            if menu::item_if(ui, p, "user-filled", aurora_i18n::tr!("standin-menu-adopt"), adoptable) {
+                chosen = Some(MenuAction::Adopt);
+            }
+            if menu::item(ui, p, "pencil-filled", aurora_i18n::tr!("standin-menu-rename")) {
+                chosen = Some(MenuAction::Rename);
+            }
+            if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("standin-menu-duplicate")) {
+                chosen = Some(MenuAction::Duplicate);
+            }
+            if menu::item(ui, p, "shirt-filled", aurora_i18n::tr!("standin-menu-dress")) {
+                chosen = Some(MenuAction::Dress);
+            }
+            if menu::item_if(ui, p, "logout", aurora_i18n::tr!("standin-menu-release"), adopted) {
+                chosen = Some(MenuAction::Release);
+            }
+            if menu::check(ui, p, "eye-off", aurora_i18n::tr!("standin-menu-hide"), hidden, true) {
+                chosen = Some(MenuAction::Hide(!hidden));
+            }
+            if menu::check(ui, p, "walk", aurora_i18n::tr!("standin-menu-follow"), follows, true) {
+                chosen = Some(MenuAction::Follow(!follows));
+            }
+            if menu::item(ui, p, "arrows-down-up", aurora_i18n::tr!("standin-menu-hover")) {
+                chosen = Some(MenuAction::Hover);
+            }
+            if menu::item(ui, p, "trash-filled", aurora_i18n::tr!("standin-menu-delete")) {
+                chosen = Some(MenuAction::Delete);
+            }
+        });
+        if !open || chosen.is_some() {
+            self.standins.menu = None;
+        }
+        if let Some(action) = chosen {
+            self.standin_menu_do(number, action);
+        }
+    }
+
+    /// The hover height of one stand-in alone: a slider under its name.
+    fn standin_hover_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(number) = self.standins.hover else {
+            return;
+        };
+        let (Some(name), Some(mut value)) = (self.world.standin_name(number), self.world.standin_hover_height(number)) else {
+            self.standins.hover = None;
+            return;
+        };
+        let mut close = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let before = value;
+        egui::Area::new(egui::Id::unique("standin_hover"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                widgets::overlay(ui, p, egui::Margin::same(14), |ui| {
+                    ui.set_width(300.0);
+                    ui.label(format!("{} · {name}", aurora_i18n::tr!("standin-menu-hover")));
+                    ui.add(
+                        egui::Slider::new(&mut value, crate::world::hover_height::MIN..=crate::world::hover_height::MAX)
+                            .suffix(" m")
+                            .step_by(0.01),
+                    );
+                    close |= widgets::flat_button(ui, p, aurora_i18n::tr!("common-close")).clicked();
+                });
+            });
+        if value != before {
+            let _ = self.world.set_standin_hover(number, value);
+        }
+        if close {
+            self.standins.hover = None;
+        }
+    }
+
+    fn standin_rename_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some((number, mut text, focused)) = self.standins.rename.take() else {
+            return;
+        };
+        if self.world.standin_name(number).is_none() {
+            return;
+        }
+        let (mut save, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+        egui::Area::new(egui::Id::unique("standin_rename"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                widgets::overlay(ui, p, egui::Margin::same(14), |ui| {
+                    ui.set_width(260.0);
+                    ui.label(aurora_i18n::tr!("standin-menu-rename"));
+                    let field = widgets::text_field(ui, true, &mut text, |b, _| {
+                        egui::TextEdit::singleline(b).desired_width(f32::INFINITY).char_limit(32)
+                    });
+                    if !focused {
+                        field.request_focus();
+                    }
+                    save = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    ui.horizontal(|ui| {
+                        save |= widgets::flat_button(ui, p, aurora_i18n::tr!("common-save")).clicked();
+                        cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();
+                    });
+                });
+            });
+        // a refused name stays in the field, to be corrected
+        if !cancel && !(save && self.standin_rename(number, text.trim())) {
+            self.standins.rename = Some((number, text, !save));
+        }
+    }
+
+    /// Keep the camera of the stand-in we are leaving.
+    fn standin_keep_view(&mut self) {
+        if let Some(number) = self.standins.viewing.take()
+            && let Some(position) = self.world.standin_place(number)
+        {
+            self.world.set_standin_view(number, self.camera.view_record());
+            self.standins.views.insert(number, (self.camera.clone(), position));
+        }
+    }
+
+    /// The camera of the stand-in as last left; behind it when it is new, or
+    /// when a view fixed on a point was left and it has moved since.
+    fn standin_take_view(&mut self, number: u32) {
+        let position = self.world.standin_place(number).unwrap_or_default();
+        match self.standins.views.get(&number) {
+            Some((view, at)) if view.focus_on_avatar() || at.distance(position) < 2.0 => {
+                self.camera = view.clone();
+                self.camera.snap();
+            }
+            _ => match self.world.standin_view(number) {
+                Some(view) => self.camera.apply_view_record(view),
+                None => self.camera.default_view(),
+            },
+        }
+        self.standins.viewing = Some(number);
+    }
+
+    pub(super) fn adopt_standin(&mut self, number: u32) -> Result<(), Refusal> {
+        if self.world.adopted_standin() == Some(number) {
+            return Ok(());
+        }
+        // checked first: a refusal must leave the hold and the camera alone
+        self.world.can_adopt(number)?;
+        self.standins.goto = None;
+        // the network first: nothing of the switch reaches the region
+        self.net.hold();
+        if self.standins.home.is_none() {
+            self.standins.home = Some(self.camera.clone());
+        }
+        // where the camera looked before the switch
+        let looked = self.camera.forward();
+        self.standin_keep_view();
+        self.world.adopt_standin(number)?;
+        self.standins.wait_keys = true;
+        // a turn or a walk begun on one body does not go on with another
+        self.selection_turn = None;
+        self.autopilot = None;
+        // turned to face where we looked only with "Turn toward the object I
+        // select"
+        if self.settings.turn_to_selected && looked.truncate().length_squared() > 1e-6 {
+            self.world.agent.yaw = looked.y.atan2(looked.x);
+        }
+        self.standin_take_view(number);
+        let name = self.world.standin_name(number).unwrap_or_default();
+        self.standin_say(aurora_i18n::tr!("standin-adopted", name = name.as_str()));
+        Ok(())
+    }
+
+    /// A double click on the world while a stand-in is driven: it goes
+    /// there (the double-click action chosen: Teleport puts it there at once,
+    /// Walk and Run walk it there), and nothing is asked of the region. True
+    /// when it took the click.
+    pub(super) fn standin_double_click(&mut self, point: Vec3, action: crate::autopilot::DoubleClick) -> bool {
+        use crate::autopilot::DoubleClick;
+        let Some(number) = self.world.adopted_standin() else {
+            return false;
+        };
+        match action {
+            DoubleClick::Nothing => {}
+            DoubleClick::Teleport => {
+                self.standins.goto = None;
+                self.world.move_adopted_standin(point);
+            }
+            DoubleClick::Walk => self.standins.goto = Some((point, false)),
+            DoubleClick::Run => self.standins.goto = Some((point, true)),
+        }
+        let _ = number;
+        true
+    }
+
+    /// The keys that drive the adopted stand-in: ours, or, on its way to
+    /// where a double click sent it, forward toward there until it arrives
+    /// or a movement key is pressed.
+    pub(super) fn standin_drive_input(&mut self) -> MoveInput {
+        let input = self.standin_goto_input();
+        self.standin_collide(input)
+    }
+
+    /// What is in the way of a stand-in that walks: it does not go through
+    /// an object. Where a real avatar would step up, it has been raised
+    /// already (`adopted_floor`); what is left ahead stops it. Flying, it
+    /// goes where it likes, and a double click puts it where it is wanted.
+    fn standin_collide(&mut self, mut input: MoveInput) -> MoveInput {
+        let agent = &self.world.agent;
+        let Some(number) = self.world.adopted_standin() else {
+            return input;
+        };
+        let heading = walk_heading(&input, agent.yaw);
+        if agent.flying || heading == Vec3::ZERO {
+            self.standins.blocked = false;
+            return input;
+        }
+        let half = self.world.standin_half(number);
+        // from the feet, or from the tread it has just been raised onto
+        let feet = (agent.position.z - half).max(self.adopted_floor().unwrap_or(f32::MIN));
+        let blocked = feel_rays(agent.position, feet + 0.05, heading, half * 2.0)
+            .into_iter()
+            .any(|(origin, dir, length)| self.scene.preview_blocked(&self.world, origin, dir, length));
+        if blocked != self.standins.blocked {
+            self.standins.blocked = blocked;
+            log::info!(
+                "stand-in {number}: {} (feet {feet:.2}, heading {:.2}, {:.2})",
+                if blocked { "held by an object ahead" } else { "free to walk on" },
+                heading.x,
+                heading.y
+            );
+        }
+        if blocked {
+            input.forward = false;
+            input.back = false;
+            input.strafe_left = false;
+            input.strafe_right = false;
+            self.standins.goto = None;
+        }
+        input
+    }
+
+    fn standin_goto_input(&mut self) -> MoveInput {
+        let mut input = self.input;
+        let Some((target, run)) = self.standins.goto else {
+            return input;
+        };
+        let keys = input.forward || input.back || input.strafe_left || input.strafe_right || input.up || input.down;
+        let delta = (target - self.world.agent.position).truncate();
+        if keys || delta.length() < 0.4 || !delta.is_finite() {
+            self.standins.goto = None;
+            return input;
+        }
+        self.world.agent.yaw = delta.y.atan2(delta.x);
+        input.forward = true;
+        input.run = run;
+        input
+    }
+
+    pub(super) fn release_standin(&mut self) {
+        self.standins.goto = None;
+        if let Some(number) = self.world.release_standin() {
+            let name = self.world.standin_name(number).unwrap_or_default();
+            self.standin_say(aurora_i18n::tr!("standin-released", name = name.as_str()));
+        }
+        self.standin_restore();
+    }
+
+    /// A logout, a quit or a lost link: back to the logged-in avatar first,
+    /// so that the leaving itself (the bridge released, waiting rights, the
+    /// place to reconnect to) is its own and nothing of it is held back.
+    pub(super) fn end_standin_session(&mut self) {
+        let adopted = self.world.release_standin().is_some();
+        self.standin_restore();
+        if adopted {
+            self.standin_save();
+        }
+    }
+
+    /// The camera and the network given back, once none is adopted.
+    fn standin_restore(&mut self) {
+        if self.world.adopted_standin().is_some() {
+            return;
+        }
+        self.standin_keep_view();
+        if let Some(home) = self.standins.home.take() {
+            self.selection_turn = None;
+            self.autopilot = None;
+            self.camera = home;
+            self.camera.snap();
+            self.standins.wait_keys = true;
+        }
+        if self.net.held() {
+            self.net.release_hold();
+        }
+    }
+
+    /// After the keys were read, before anything moves.
+    pub(super) fn standin_keys(&mut self) {
+        if self.standins.wait_keys {
+            if self.input == MoveInput::default() {
+                self.standins.wait_keys = false;
+            } else {
+                self.input = MoveInput::default();
+            }
+        }
+        self.standin_demo_input();
+    }
+
+    /// Once a frame, after the movement.
+    /// Scripted runs keep nothing, but for the two that test keeping.
+    fn standin_persists(&self) -> bool {
+        !self.demo || matches!(Self::demo_mode().as_deref(), None | Some("save" | "restore"))
+    }
+
+    /// Once in the world, bring in what was kept for this account and grid.
+    fn standin_load(&mut self) {
+        if self.world.standins_loaded() || !self.world.standins_ready() {
+            return;
+        }
+        // (nothing of an earlier login's)
+        self.standins.store = None;
+        self.standins.saved = None;
+        self.standins.views.clear();
+        self.standins.viewing = None;
+        let mut kept = Saved::default();
+        if self.standin_persists() {
+            let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
+            let path = store::path(&crate::settings::account_dir(&self.world.agent_id), &grid);
+            match store::load(&path) {
+                Loaded::Ok(saved) => {
+                    kept = saved;
+                    self.standins.store = Some(path);
+                }
+                Loaded::SetAside => {
+                    self.standin_say(aurora_i18n::tr!("standin-file-bad"));
+                    self.standins.store = Some(path);
+                }
+                Loaded::LeaveAlone => self.standin_say(aurora_i18n::tr!("standin-file-left")),
+            }
+        }
+        self.world.restore_standins(kept);
+    }
+
+    /// Write the file if what it should hold has changed.
+    fn standin_save(&mut self) {
+        let Some(path) = self.standins.store.clone().filter(|_| self.world.standins_loaded()) else {
+            return;
+        };
+        if let Some(number) = self.world.adopted_standin() {
+            self.world.set_standin_view(number, self.camera.view_record());
+        }
+        let mut kept = self.world.saved_standins();
+        kept.grid = self.standin_grid().1;
+        let Ok(text) = serde_json::to_string_pretty(&kept) else {
+            return;
+        };
+        if self.standins.saved.as_ref() != Some(&text) {
+            match store::save(&path, &text) {
+                Ok(()) => self.standins.saved = Some(text),
+                Err(e) => log::warn!("stand-ins not saved: {e}"),
+            }
+        }
+    }
+
+    fn standin_report_arrival(&mut self) {
+        let Some(arrival) = self.world.take_standin_arrival() else {
+            return;
+        };
+        let names = |numbers: &[u32]| {
+            numbers
+                .iter()
+                .map(|&n| {
+                    let name = self.world.standin_name(n).unwrap_or_default();
+                    if self.world.standin_hidden(n) {
+                        format!("{name} ({})", aurora_i18n::tr!("standin-is-hidden"))
+                    } else {
+                        name
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let (came, found) = (names(&arrival.came), names(&arrival.found));
+        if !came.is_empty() {
+            self.standin_say(aurora_i18n::tr!("standin-came", names = came.as_str()));
+        }
+        if !found.is_empty() {
+            self.standin_say(aurora_i18n::tr!("standin-found", names = found.as_str()));
+        }
+    }
+
+    pub(super) fn standin_frame(&mut self, dt: f32) {
+        self.standin_load();
+        self.media.gate = self.net.web_gate();
+        let held = self.net.held();
+        self.egui_ctx
+            .data_mut(|d| d.insert_temp(egui::Id::unique(crate::ui::web_view::ACTS_AS_YOU), held));
+        match self.world.update_standins(dt) {
+            Some(Change::Released(number)) => {
+                let name = self.world.standin_name(number).unwrap_or_default();
+                self.standin_say(aurora_i18n::tr!("standin-released", name = name.as_str()));
+            }
+            Some(Change::Resume(number)) => {
+                if let Err(r) = self.adopt_standin(number) {
+                    self.standin_say(refusal(r));
+                }
+            }
+            None => {}
+        }
+        // (a logout or a new world drops the adoption by itself)
+        self.standin_restore();
+        for (number, position) in self.world.unsettled_standins() {
+            let half = self.world.standin_half(number);
+            let floor = self.standin_floor(position, half, STEP_UP);
+            self.world.settle_standin(number, floor);
+        }
+        for name in self.net.take_dropped() {
+            if !QUIET.contains(&name.as_str()) {
+                self.standin_say(aurora_i18n::tr!("standin-not-sent", action = name));
+            }
+        }
+        for (number, position) in self.world.rechecks_due() {
+            let half = self.world.standin_half(number);
+            let floor = self.standin_floor(position, half, STEP_UP);
+            self.world.recheck_standin(number, floor);
+        }
+        self.standin_report_arrival();
+        self.standin_demo();
+        self.standins.since_save += dt;
+        if self.standins.since_save >= 1.0 {
+            self.standins.since_save = 0.0;
+            self.standin_save();
+        }
+    }
+
+    fn demo_mode() -> Option<String> {
+        std::env::var("AURORA_DEMO_STANDINS").ok()
+    }
+
+    fn standin_demo_input(&mut self) {
+        if !self.demo || Self::demo_mode().is_none() {
+            return;
+        }
+        if let Some(start) = self.standins.demo.start
+            && ((start + 60..start + 180).contains(&self.frame_count) || (start + 420..start + 560).contains(&self.frame_count))
+            && self.world.adopted_standin().is_some()
+        {
+            self.input = MoveInput {
+                forward: true,
+                ..Default::default()
+            };
+        }
+    }
+
+    fn demo_check(&mut self, ok: bool, what: &str) {
+        if ok {
+            log::info!("demo standins: ok: {what}");
+        } else {
+            self.standins.demo.failures += 1;
+            log::error!("demo standins: FAIL: {what}");
+        }
+    }
+
+    fn standin_position(&self, number: u32) -> Option<Vec3> {
+        let id = self.world.standin_id(number)?;
+        let index = self.world.objects.index_of_uuid(&id)?;
+        Some(self.world.objects.get(index)?.position)
+    }
+
+    /// `AURORA_DEMO_STANDINS=save`, then `=restore` in a second run: three are
+    /// made, named, hidden and kept; the next run finds them.
+    fn standin_demo_store(&mut self, save: bool) {
+        if self.standins.demo.start.is_some() || self.frame_count < 600 || !self.world.standins_loaded() {
+            return;
+        }
+        self.standin_demo_clips();
+        if save {
+            for (number, ..) in self.world.standin_list() {
+                let _ = self.world.remove_standin(number);
+            }
+            let made: Vec<u32> = (0..3).filter_map(|_| self.world.new_standin(false).ok()).collect();
+            if made.len() < 3 {
+                return;
+            }
+            let ok = self.world.rename_standin(made[1], "Rose").is_ok()
+                && self.world.set_standin_hidden(made[2], true).is_ok()
+                && self.world.set_standin_follow(made[0], true).is_ok();
+            self.demo_check(ok, "three made, one named, one hidden");
+            self.standin_save();
+            let written = self.standins.saved.is_some();
+            self.demo_check(written, "kept on disk");
+        } else {
+            let list = self.world.standin_list();
+            self.demo_check(list.len() == 3, &format!("three found again ({})", list.len()));
+            let rose = self.world.find_standin("Rose");
+            self.demo_check(rose.is_some_and(|n| self.standin_position(n).is_some()), "Rose is here");
+            let hidden = list.iter().filter(|s| self.world.standin_hidden(s.0)).count();
+            self.demo_check(hidden == 1, "one still hidden");
+        }
+        self.standins.demo.start = Some(self.frame_count);
+        let verdict = if self.standins.demo.failures == 0 { "PASS" } else { "FAIL" };
+        log::info!("demo standins: {verdict} ({} failures)", self.standins.demo.failures);
+    }
+
+    /// `AURORA_DEMO_STANDINS=walk`: five are made, one is adopted, walked,
+    /// seen to leave us where we are and to send nothing, then released.
+    /// `=stress`: eight, adopted and released in turn for 1200 frames, then
+    /// removed. Each check is logged; the last line says PASS or FAIL.
+    fn standin_demo(&mut self) {
+        if !self.demo {
+            return;
+        }
+        let Some(mode) = Self::demo_mode() else {
+            return;
+        };
+        if mode == "save" || mode == "restore" {
+            self.standin_demo_store(mode == "save");
+            return;
+        }
+        let frame = self.frame_count;
+        let stress = mode == "stress";
+        let Some(start) = self.standins.demo.start else {
+            if frame < 600 {
+                return;
+            }
+            self.standin_demo_clips();
+            let ours = self.world.own_agent().position;
+            let objects = self.world.objects.iter().count();
+            // (tried again next frame while we are not dressed and arrived)
+            if self.world.new_standin(false).is_ok() {
+                let count = if stress { DEMO_STRESS } else { 5 };
+                let made = 1 + (1..count).filter(|_| self.world.new_standin(false).is_ok()).count();
+                self.standins.demo = Demo {
+                    start: Some(frame),
+                    ours,
+                    objects,
+                    ..Demo::default()
+                };
+                self.demo_check(made == count, &format!("{made} of {count} stand-ins made"));
+            }
+            return;
+        };
+        let step = frame - start;
+        if stress {
+            self.standin_demo_stress(step);
+            return;
+        }
+        match step {
+            30 => {
+                let ok = self.adopt_standin(1).is_ok();
+                self.demo_check(ok && self.net.held(), "adopted, network held");
+                self.standins.demo.from = self.standin_position(1).unwrap_or_default();
+            }
+            190 => {
+                let moved = self.standin_position(1).map_or(0.0, |p| p.distance(self.standins.demo.from));
+                self.demo_check(moved > 2.0, &format!("the stand-in walked {moved:.1} m"));
+                let stayed = self.world.own_agent().position.distance(self.standins.demo.ours);
+                self.demo_check(stayed < 0.1, &format!("our avatar moved {stayed:.2} m"));
+                let keys = self.net.current_controls().control_flags & !aurora_net::control::FLY;
+                self.demo_check(keys == 0, "no movement key sent");
+                let before = self.net.current_controls().camera_center;
+                self.demo_check(
+                    before.distance(self.camera.position) > 0.5,
+                    "the camera sent is not the camera used",
+                );
+                self.net.send(aurora_net::NetCommand::CancelRegionRestart);
+                self.demo_check(
+                    self.net.take_dropped().iter().any(|n| n == "CancelRegionRestart"),
+                    "an action is refused",
+                );
+                let at = self.world.agent.position;
+                let off = self.standin_floor(at, STAND, 0.5).map_or(f32::MAX, |f| (at.z - STAND - f).abs());
+                self.demo_check(off < 0.1, &format!("it stands on what is under it ({off:.2} m off)"));
+                // a view of its own, to find again
+                self.camera.orbit_yaw = 1.0;
+            }
+            230 => self.standins.demo.eye = self.camera.position,
+            240 => {
+                self.release_standin();
+                self.demo_check(!self.net.held() && self.world.adopted_standin().is_none(), "released");
+            }
+            270 => {
+                let named = self.world.rename_standin(2, "Rose").is_ok();
+                self.demo_check(named && self.world.find_standin("rose") == Some(2), "renamed, found by name");
+                let turn = std::mem::replace(&mut self.settings.turn_to_selected, false);
+                let before = self
+                    .world
+                    .standin_id(2)
+                    .and_then(|id| self.world.objects.index_of_uuid(&id))
+                    .and_then(|i| self.world.objects.get(i))
+                    .map(|o| o.rotation * Vec3::X);
+                let ok = self.adopt_standin(2).is_ok();
+                let kept = before.is_some_and(|b| ok && b.distance(self.world.agent.forward()) < 0.01);
+                self.demo_check(kept, "not turned when the option is off");
+                self.settings.turn_to_selected = turn;
+                self.release_standin();
+                let hidden = self.hide_standin(3, true).is_ok() && self.standin_position(3).is_none();
+                self.demo_check(hidden, "hidden");
+                let shown = self.adopt_standin(3).is_ok() && self.standin_position(3).is_some();
+                self.demo_check(shown, "a hidden one adopted and shown");
+                self.release_standin();
+                self.demo_check(self.standin_position(3).is_none(), "hidden again once left");
+                let revealed = self.hide_standin(3, false).is_ok() && self.standin_position(3).is_some();
+                self.demo_check(revealed, "revealed");
+                let deleted = self.delete_standin(4).is_ok() && self.world.find_standin("4").is_none();
+                self.demo_check(deleted, "deleted");
+                let _ = self.hide_standin(5, true);
+                self.standin_command(StandInCommand::List { all: false });
+            }
+            285 => {
+                let at = self
+                    .world
+                    .standin_id(2)
+                    .and_then(|id| self.standins.screen.iter().find(|s| s.0 == id))
+                    .map(|s| s.1);
+                self.demo_check(at.is_some(), "Rose is on screen");
+                // made once the frame is done: a click needs the graphics,
+                // which the frame holds here
+                self.standins.click = at;
+            }
+            295 => {
+                let menu = self.standins.menu.map(|m| m.0);
+                self.demo_check(menu == Some(2), &format!("a right click opens its menu ({menu:?})"));
+            }
+            297 => {
+                self.standins.menu = None;
+                self.standin_menu_do(2, MenuAction::Duplicate);
+                let copy = self.world.find_standin("Rose-2");
+                self.demo_check(copy.is_some(), "duplicated");
+                if let Some(copy) = copy {
+                    let named = self.standin_rename(copy, "Lily") && self.world.find_standin("lily") == Some(copy);
+                    self.demo_check(named, "renamed");
+                    self.standin_menu_do(copy, MenuAction::Follow(true));
+                    self.demo_check(self.world.standin_follows(copy), "follows");
+                    self.standin_menu_do(copy, MenuAction::Delete);
+                    self.demo_check(self.world.find_standin("Lily").is_none(), "deleted from the menu");
+                }
+                // left open for a screenshot
+                self.standin_menu_do(2, MenuAction::Rename);
+            }
+            300 => {
+                let asked = self.standins.rename.take().is_some_and(|r| r.0 == 2 && r.1 == "Rose");
+                self.demo_check(asked, "Rename asks for the name");
+                let turn = std::mem::replace(&mut self.settings.turn_to_selected, false);
+                let ok = self.adopt_standin(1).is_ok();
+                self.settings.turn_to_selected = turn;
+                self.demo_check(ok, "adopted again");
+            }
+            360 => {
+                let off = self.camera.position.distance(self.standins.demo.eye);
+                self.demo_check(off < 0.5, &format!("its camera view is found again ({off:.2} m off)"));
+                // seen from the side, flying forward
+                self.camera.orbit_yaw = std::f32::consts::FRAC_PI_2;
+                self.world.agent.flying = true;
+                self.world.agent.shift(Vec3::Z * 3.0);
+            }
+            580 => {
+                self.release_standin();
+                let failures = self.standins.demo.failures;
+                let verdict = if failures == 0 { "PASS" } else { "FAIL" };
+                log::info!("demo standins: {verdict} ({failures} failures)");
+            }
+            _ => {}
+        }
+    }
+
+    fn standin_demo_stress(&mut self, step: u64) {
+        let count = DEMO_STRESS as u64;
+        if (30..1230).contains(&step) && step.is_multiple_of(8) {
+            let number = 1 + (step / 8 % count) as u32;
+            if step.is_multiple_of(40) {
+                self.release_standin();
+            } else {
+                let ok = self.adopt_standin(number).is_ok();
+                if !ok {
+                    self.demo_check(false, &format!("adopting {number}"));
+                }
+            }
+        } else if step == 1240 {
+            self.release_standin();
+            let stayed = self.world.own_agent().position.distance(self.standins.demo.ours);
+            self.demo_check(stayed < 0.1, &format!("our avatar moved {stayed:.2} m"));
+            for number in 1..=count as u32 {
+                let ok = self.world.remove_standin(number).is_ok();
+                if !ok {
+                    self.demo_check(false, &format!("removing {number}"));
+                }
+            }
+        } else if step == 1260 {
+            let left = self.world.objects.iter().count();
+            let before = self.standins.demo.objects;
+            self.demo_check(left <= before + 2, &format!("objects: {before} before, {left} after"));
+            self.demo_check(!self.net.held(), "network released");
+            let failures = self.standins.demo.failures;
+            let verdict = if failures == 0 { "PASS" } else { "FAIL" };
+            log::info!("demo standins: {verdict} ({failures} failures)");
+        }
+    }
+}
+
+/// The way the keys walk it, a unit vector along the ground (zero when no
+/// key walks it): forward and back along its heading, strafing across.
+fn walk_heading(input: &MoveInput, yaw: f32) -> Vec3 {
+    let forward = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
+    let left = Vec3::new(-yaw.sin(), yaw.cos(), 0.0);
+    let ahead = f32::from(i8::from(input.forward) - i8::from(input.back));
+    let aside = f32::from(i8::from(input.strafe_left) - i8::from(input.strafe_right));
+    (forward * ahead + left * aside).normalize_or_zero()
+}
+
+/// The three lines felt ahead of a body standing at `position` (its feet at
+/// `feet`), walking along `heading`: one from its middle and one from each
+/// side, each (origin, unit direction, length), rising at `FEEL_ANGLE` for
+/// the `height` of the body.
+fn feel_rays(position: Vec3, feet: f32, heading: Vec3, height: f32) -> [(Vec3, Vec3, f32); 3] {
+    let angle = FEEL_ANGLE.to_radians();
+    let dir = (heading * angle.cos()).with_z(angle.sin());
+    let across = Vec3::new(-heading.y, heading.x, 0.0) * FEEL_SIDE;
+    let from = position.with_z(feet);
+    [(from, dir, height), (from + across, dir, height), (from - across, dir, height)]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_keys_give_the_way_it_walks() {
+        let w = MoveInput {
+            forward: true,
+            ..Default::default()
+        };
+        // facing +y (yaw 90 degrees): forward is +y
+        let ahead = walk_heading(&w, std::f32::consts::FRAC_PI_2);
+        assert!((ahead - Vec3::Y).length() < 1e-5);
+        let back = MoveInput {
+            back: true,
+            ..Default::default()
+        };
+        assert!((walk_heading(&back, 0.0) + Vec3::X).length() < 1e-5);
+        let both = MoveInput {
+            forward: true,
+            back: true,
+            ..Default::default()
+        };
+        assert_eq!(walk_heading(&both, 0.0), Vec3::ZERO);
+        let left = MoveInput {
+            strafe_left: true,
+            ..Default::default()
+        };
+        assert!((walk_heading(&left, 0.0) - Vec3::Y).length() < 1e-5);
+        assert_eq!(walk_heading(&MoveInput::default(), 0.0), Vec3::ZERO);
+    }
+
+    #[test]
+    fn the_lines_felt_rise_steeply_over_the_whole_body_and_reach_about_a_capsule() {
+        let rays = feel_rays(Vec3::new(10.0, 20.0, 31.0), 30.0, Vec3::X, 1.9);
+        for (origin, dir, length) in rays {
+            assert!((dir.length() - 1.0).abs() < 1e-5, "a unit direction");
+            assert!(dir.x > 0.0 && dir.z > 0.9, "forward and steeply up");
+            assert_eq!(origin.z, 30.0, "from the feet");
+            assert_eq!(length, 1.9);
+            // where it ends: about its height up, and about a capsule ahead
+            let end = origin + dir * length;
+            assert!((end.z - 30.0 - 1.84).abs() < 0.02);
+            assert!((end.x - origin.x - 0.49).abs() < 0.02);
+        }
+        assert!(
+            (rays[1].0.y - 20.3).abs() < 1e-5 && (rays[2].0.y - 19.7).abs() < 1e-5,
+            "one to each side"
+        );
+    }
+}

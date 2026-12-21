@@ -1,0 +1,105 @@
+//! Every source file that sends a web request which changes something, with
+//! how it is safe while a local stand-in is driven (hold.rs). A new request
+//! fails this test until it is looked at and listed.
+
+use std::path::Path;
+
+/// (file under `crates/`, requests in it, why it is safe)
+const KNOWN: &[(&str, usize, &str)] = &[
+    ("aurora-net/src/abuse_report.rs", 2, "command hold"),
+    ("aurora-net/src/bridge.rs", 1, "command hold"),
+    ("aurora-net/src/bridge/query.rs", 1, "command hold"),
+    ("aurora-net/src/currency.rs", 1, "command hold"),
+    ("aurora-net/src/experience.rs", 3, "command hold"),
+    ("aurora-net/src/inventory/mesh_upload.rs", 2, "command hold"),
+    ("aurora-net/src/inventory/operations.rs", 6, "command hold; fetches are reads"),
+    ("aurora-net/src/inventory/thumbnail.rs", 2, "command hold"),
+    ("aurora-net/src/inventory/upload.rs", 3, "command hold"),
+    ("aurora-net/src/local_bakes.rs", 1, "command hold"),
+    ("aurora-net/src/login.rs", 1, "login: nobody is adopted yet"),
+    ("aurora-net/src/outfits.rs", 3, "command hold"),
+    ("aurora-net/src/outfits/categories.rs", 1, "command hold"),
+    ("aurora-net/src/postcard.rs", 2, "command hold"),
+    ("aurora-net/src/scripts.rs", 1, "command hold"),
+    ("aurora-net/src/scripts/experiences.rs", 1, "command hold"),
+    (
+        "aurora-net/src/session.rs",
+        3,
+        "command hold; the appearance is of what is already worn",
+    ),
+    ("aurora-net/src/session/slm_net.rs", 3, "command hold"),
+    ("aurora-net/src/session/wearable_save.rs", 1, "command hold"),
+    ("aurora-net/src/session_chat_service.rs", 1, "command hold"),
+    ("aurora-net/src/session_land.rs", 4, "command hold"),
+    ("aurora-net/src/session_offline.rs", 2, "command hold; upkeep of what arrived"),
+    ("aurora-net/src/viewer_stats.rs", 1, "statistics of our own avatar"),
+    ("aurora-viewer/src/bug_report/github.rs", 2, "acts for the user, not the avatar"),
+    ("aurora-viewer/src/crash/github.rs", 2, "acts for the user, not the avatar"),
+    ("aurora-viewer/src/media/entry.rs", 1, "read"),
+    ("aurora-viewer/src/media/openid.rs", 1, "login: nobody is adopted yet"),
+    ("aurora-viewer/src/media/update.rs", 1, "pass_web(MediaNavigate)"),
+    ("aurora-viewer/src/scene/legacy_mat.rs", 1, "read"),
+    (
+        "aurora-viewer/src/snapshot/profile.rs",
+        1,
+        "pass_web(ProfileUpload), in app/snapshot.rs",
+    ),
+    ("aurora-voice/src/session.rs", 1, "mic off and our own position while adopted"),
+];
+
+fn sends(line: &str) -> bool {
+    let line = line.trim();
+    if line.starts_with("//") || line.contains("(&mut ") {
+        return false;
+    }
+    [
+        ".post(",
+        ".patch(",
+        ".put(&",
+        ".put(url",
+        ".put(format!",
+        ".delete(&",
+        ".delete(url",
+        ".delete(format!",
+    ]
+    .iter()
+    .chain(["Method::POST", "Method::PUT", "Method::PATCH", "Method::DELETE"].iter())
+    .any(|p| line.contains(p))
+}
+
+fn scan(folder: &Path, crates: &Path, found: &mut Vec<(String, usize)>) {
+    for entry in std::fs::read_dir(folder).expect("readable").flatten() {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("demo") || name == "tests" || name.ends_with("tests.rs") || name == "web_guard.rs" {
+            continue;
+        }
+        if path.is_dir() {
+            scan(&path, crates, found);
+        } else if name.ends_with(".rs") {
+            let text = std::fs::read_to_string(&path).expect("readable").replace('\r', "");
+            // up to its test module
+            let code = ["mod ", "pub mod ", "pub(crate) mod "].iter().fold(text.as_str(), |code, head| {
+                code.split(&format!("\n#[cfg(test)]\n{head}")).next().unwrap_or_default()
+            });
+            let count = code.lines().filter(|l| sends(l)).count();
+            if count > 0 {
+                let file = path.strip_prefix(crates).expect("inside").to_string_lossy().replace('\\', "/");
+                found.push((file, count));
+            }
+        }
+    }
+}
+
+#[test]
+fn every_web_request_is_listed() {
+    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut found = Vec::new();
+    for name in ["aurora-net", "aurora-viewer", "aurora-voice", "aurora-updater"] {
+        scan(&crates.join(name).join("src"), &crates, &mut found);
+    }
+    found.sort();
+    let mut known: Vec<(String, usize)> = KNOWN.iter().map(|k| (k.0.to_owned(), k.1)).collect();
+    known.sort();
+    assert_eq!(found, known, "a web request was added or removed: see web_guard.rs");
+}

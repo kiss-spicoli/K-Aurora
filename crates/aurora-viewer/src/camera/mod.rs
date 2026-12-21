@@ -1587,6 +1587,35 @@ impl Camera {
     }
 
     /// Back to the default view without animation (login, teleport).
+    /// Third person behind the avatar, nothing kept of an earlier view, and
+    /// without turning the avatar (app/standins.rs).
+    pub fn default_view(&mut self) {
+        self.clear_flycam();
+        self.mode = CameraMode::ThirdPerson;
+        self.focus_on_avatar = true;
+        self.focus_object = None;
+        self.focus_geom = None;
+        self.orbit_yaw = 0.0;
+        self.pitch = 0.0;
+        self.roll = 0.0;
+        self.zoom_fraction = 1.0;
+        self.fov_zoom = 0.0;
+        self.snap();
+    }
+
+    /// Turn, pitch and zoom of a third-person view on the avatar, to keep
+    /// from one session to the next; None for any other view.
+    pub fn view_record(&self) -> Option<[f32; 3]> {
+        (self.focus_on_avatar && self.mode == CameraMode::ThirdPerson).then_some([self.orbit_yaw, self.pitch, self.zoom_fraction])
+    }
+
+    pub fn apply_view_record(&mut self, [yaw, pitch, zoom]: [f32; 3]) {
+        self.default_view();
+        self.orbit_yaw = yaw;
+        self.pitch = pitch.clamp(-1.5, 1.5);
+        self.zoom_fraction = zoom.clamp(0.05, 50.0);
+    }
+
     pub fn snap(&mut self) {
         self.initialized = false;
         self.anim = None;
@@ -2627,7 +2656,7 @@ impl Camera {
         self.draw_distance = f.draw_distance;
         self.region_width = f.region_width;
         self.unconstrained = s.disable_constraints;
-        self.own = world.agent_id;
+        self.own = world.driven_id();
         self.avatar = avatar_frame(world, s, f.now);
         self.sync_seat(&mut world.agent, s);
         if let Some((pose, _)) = self.track {
@@ -3707,7 +3736,7 @@ fn avatar_frame(world: &World, s: &CameraSettings, now: Instant) -> AvatarFrame 
         seat_id: None,
         camera_decoupled: false,
     };
-    let id = world.agent_id;
+    let id = world.driven_id();
     let Some(idx) = world.objects.index_of_uuid(&id) else {
         return fallback;
     };

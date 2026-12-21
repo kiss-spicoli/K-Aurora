@@ -120,6 +120,9 @@ pub fn plugins_notice(ui: &mut egui::Ui, pal: &crate::theme::Palette) {
     }
 }
 
+/// Set in the context's data while a stand-in is driven.
+pub const ACTS_AS_YOU: &str = "web_acts_as_you";
+
 #[derive(Default)]
 pub struct WebView {
     // dropped first: the browser stops before its profile is removed
@@ -309,6 +312,12 @@ impl WebView {
         cookie: Option<&Cookie>,
         size: Vec2,
     ) -> egui::Response {
+        // a signed-in page while a stand-in is driven: it is still us there
+        let mut size = size;
+        if cookie.is_some() && ui.ctx().data(|d| d.get_temp::<bool>(egui::Id::unique(ACTS_AS_YOU))) == Some(true) {
+            let note = ui.label(aurora_i18n::tr!("standin-web-acts-as-you"));
+            size.y = (size.y - note.rect.height() - ui.spacing().item_spacing.y).max(16.0);
+        }
         let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
         let ppp = ui.ctx().pixels_per_point();
         let px = ((size.x * ppp).round().max(16.0) as i32, (size.y * ppp).round().max(16.0) as i32);

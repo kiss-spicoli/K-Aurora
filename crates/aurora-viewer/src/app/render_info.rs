@@ -89,6 +89,8 @@ impl App {
         self.world
             .objects
             .avatars()
+            // (our local copies have made-up ids, ours alone)
+            .filter(|(_, o)| !self.world.is_local_copy(&o.full_id))
             .filter(|(idx, _)| self.scene.avatar_rez_status(&self.world, *idx, false) >= 2)
             .map(|(idx, o)| SeenAvatar {
                 id: o.full_id,

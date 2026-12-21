@@ -296,6 +296,41 @@ pub fn draw_attachments(ctx: &egui::Context, world: &World, scene: &Scene) {
     }
 }
 
+/// The name over each local stand-in (app/standins.rs): each anchor is in
+/// render space.
+pub fn standin_tags(ctx: &egui::Context, p: &Palette, projector: &Projector, tags: &[(Vec3, String, bool)]) {
+    let painter = world_painter(ctx);
+    for (anchor, name, adopted) in tags {
+        let Some((point, _)) = projector.project(*anchor) else {
+            continue;
+        };
+        if *adopted {
+            // the one driven: its name on an accent plate, pointing down at it
+            let font = egui::FontId::proportional(super::floating_text::WORLD_SIZE + 3.0);
+            let text = painter.layout_no_wrap(name.clone(), font, p.on_accent);
+            let plate = egui::Rect::from_center_size(point, text.size() + egui::vec2(20.0, 8.0));
+            painter.rect_filled(plate, plate.height() / 2.0, p.violet);
+            let tip = plate.center_bottom();
+            painter.add(egui::Shape::convex_polygon(
+                vec![tip + egui::vec2(-6.0, 0.0), tip + egui::vec2(6.0, 0.0), tip + egui::vec2(0.0, 7.0)],
+                p.violet,
+                egui::Stroke::NONE,
+            ));
+            painter.galley(plate.center() - text.size() / 2.0, text, p.on_accent);
+        } else {
+            super::floating_text::paint(
+                &painter,
+                name.clone(),
+                point,
+                super::floating_text::WORLD_SIZE,
+                Color32::WHITE, // theme-guard: content — text in the world, as llSetText
+                1.0,
+                None,
+            );
+        }
+    }
+}
+
 /// The name plate style of the avatar tags (`ui::nameplate`): what the
 /// plates remember and what they read besides the world.
 pub struct PlateFrame<'a> {

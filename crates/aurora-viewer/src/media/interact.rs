@@ -316,6 +316,9 @@ impl MediaManager {
                 .and(world.parcel.as_ref())
                 .map(|p| (p.owner_id, p.group_id)),
         };
+        if !self.gate.pass_web(aurora_net::hold::WebUse::MediaInput) {
+            return true;
+        }
         let already = self.focus == Some(hit.key);
         if !already {
             self.unfocus();
@@ -383,6 +386,9 @@ impl MediaManager {
         mods: Modifiers,
         hud: bool,
     ) -> Option<String> {
+        if self.gate.held() {
+            return None;
+        }
         let focus = self.focus?;
         let hit = self
             .hit_test(world, scene, ray.0, ray.1, depth_t, hud, None)
@@ -428,6 +434,9 @@ impl MediaManager {
             self.unfocus();
             return false;
         }
+        if !self.gate.pass_web(aurora_net::hold::WebUse::MediaInput) {
+            return true;
+        }
         self.last_surface = position;
         let Some((x, y)) = self.pixel(&focus, hit.st) else {
             return false;
@@ -451,6 +460,11 @@ impl MediaManager {
         text: Option<&str>,
         mods: Modifiers,
     ) -> bool {
+        // the keys are the stand-in's: a face that had them lets go
+        if self.focus.is_some() && self.gate.held() {
+            self.unfocus();
+            return false;
+        }
         self.enforce_focus(world);
         if self.focus.is_none() {
             return false;

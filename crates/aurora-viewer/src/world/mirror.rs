@@ -15,6 +15,28 @@ const FIRST_LOCAL: u32 = 0xFFF0_0000;
 /// Where it appears: in front of us, facing us (metres).
 const DISTANCE: f32 = 1.0;
 
+/// An avatar and what it wears, as it was when taken: the objects, each
+/// with the place in the list of its parent, and its material overrides.
+#[derive(Debug, Clone)]
+pub(super) struct AvatarParts(Vec<Part>);
+
+impl AvatarParts {
+    /// The height of the avatar object (what the region places it by): its
+    /// root stands half of it above the floor.
+    pub(super) fn body_height(&self) -> f32 {
+        self.0.first().map_or(0.0, |root| root.update.scale.z)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Part {
+    parent: Option<usize>,
+    update: ObjectUpdate,
+    /// The id it had.
+    source: Uuid,
+    material: Option<Arc<[(u8, aurora_assets::material::PbrOverride)]>>,
+}
+
 /// The mirror's objects.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Mirror {
@@ -112,54 +134,92 @@ impl World {
         rotation: glam::Quat,
         lights: bool,
     ) -> Option<ObjKey> {
+        let parts = self.capture_own_avatar(lights)?;
+        Some(self.place_avatar(&parts, id, first_local, position, rotation))
+    }
+
+    /// What our avatar wears now, to be put down as a copy at once or later
+    /// (a stand-in keeps it): the avatar and its worn objects (not the
+    /// HUDs), parents before their children.
+    pub(super) fn capture_own_avatar(&self, lights: bool) -> Option<AvatarParts> {
         let own = self.objects.index_of_uuid(&self.agent_id)?;
         let avatar = self.objects.get(own)?;
-        let mut root = copy_of(avatar, id, first_local, 0);
-        // a root of its own, even when we sit
-        root.position = position;
-        root.rotation = rotation;
-        let mut copies = vec![(None, root)];
-        let mut locals = HashMap::new();
-        locals.insert(avatar.key, first_local);
-        let mut next = first_local + 1;
-        // what we wear, parents before their children; not the HUDs, which
-        // would show twice on the screen
+        let mut parts = vec![Part {
+            parent: None,
+            update: copy_of(avatar, Uuid::nil(), 0, 0),
+            source: avatar.full_id,
+            material: self.gltf_overrides.get(&avatar.key).cloned(),
+        }];
+        let mut index_of = HashMap::new();
+        index_of.insert(avatar.key, 0usize);
         for idx in self.objects.subtree(own).into_iter().skip(1) {
-            // (nor the copies drawn from the cache, which go when the
+            // (not the copies drawn from the cache, which go when the
             // region's objects come: the copy would keep them)
             let Some(object) = self.objects.get(idx).filter(|o| !super::avatar_cache::is_copy(o.key)) else {
                 continue;
             };
-            let Some(&parent) = object.parent_key().and_then(|key| locals.get(&key)) else {
+            let Some(&parent) = object.parent_key().and_then(|key| index_of.get(&key)) else {
                 continue;
             };
-            if parent == first_local && (object.is_avatar() || (31..=38).contains(&object.attachment_point())) {
+            // not the HUDs, which would show twice on the screen
+            if parent == 0 && (object.is_avatar() || (31..=38).contains(&object.attachment_point())) {
                 continue;
             }
-            let full_id = Uuid::from_u128(id.as_u128() ^ object.full_id.as_u128().rotate_left(1));
-            let mut copy = copy_of(object, full_id, next, parent);
+            let mut update = copy_of(object, Uuid::nil(), 0, 0);
             if !lights {
-                copy.extra.light = None;
-                copy.extra.light_image = None;
-                copy.extra.reflection_probe = None;
+                update.extra.light = None;
+                update.extra.light_image = None;
+                update.extra.reflection_probe = None;
             }
-            copies.push((
-                Some(ObjKey {
-                    region: PREVIEW_REGION,
-                    local_id: parent,
-                }),
-                copy,
-            ));
-            locals.insert(object.key, next);
-            next += 1;
+            index_of.insert(object.key, parts.len());
+            parts.push(Part {
+                parent: Some(parent),
+                update,
+                source: object.full_id,
+                material: self.gltf_overrides.get(&object.key).cloned(),
+            });
         }
-        for (parent, update) in copies {
-            self.objects.upsert_preview(parent, update);
+        Some(AvatarParts(parts))
+    }
+
+    /// Put `parts` down as avatar `id` (local ids from `first_local`), its
+    /// root at `position` turned by `rotation`.
+    pub(super) fn place_avatar(&mut self, parts: &AvatarParts, id: Uuid, first_local: u32, position: Vec3, rotation: glam::Quat) -> ObjKey {
+        for (i, part) in parts.0.iter().enumerate() {
+            let local = first_local + i as u32;
+            let mut update = part.update.clone();
+            update.local_id = local;
+            let parent = part.parent.map(|p| first_local + p as u32);
+            update.parent_id = parent.unwrap_or(0);
+            update.full_id = if i == 0 {
+                id
+            } else {
+                Uuid::from_u128(id.as_u128() ^ part.source.as_u128().rotate_left(1))
+            };
+            if i == 0 {
+                // a root of its own, even when we sit
+                update.position = position;
+                update.rotation = rotation;
+            }
+            let parent_key = parent.map(|local_id| ObjKey {
+                region: PREVIEW_REGION,
+                local_id,
+            });
+            self.objects.upsert_preview(parent_key, update);
+            // (PBR material overrides are held apart from the objects)
+            let key = ObjKey {
+                region: PREVIEW_REGION,
+                local_id: local,
+            };
+            match part.material.clone() {
+                Some(sides) => self.gltf_overrides.insert(key, sides),
+                None => self.gltf_overrides.remove(&key),
+            };
         }
-        Some(ObjKey {
+        ObjKey {
             region: PREVIEW_REGION,
             local_id: first_local,
-        })
+        }
     }
 
     /// Take the mirror away, with what it wears.

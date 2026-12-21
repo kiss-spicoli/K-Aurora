@@ -83,6 +83,11 @@ impl<'a> Scanner<'a> {
     }
 
     /// `i >> S32`.
+    /// What is left, from the next word on.
+    pub fn rest(&self) -> &'a str {
+        self.s[self.pos..].trim_start()
+    }
+
     pub fn int(&mut self) -> Option<i32> {
         self.number(false)
     }

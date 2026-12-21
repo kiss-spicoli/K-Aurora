@@ -3621,12 +3621,12 @@ impl Scene {
         let held = world.objects.held_pose(o);
         let (p, mut r) = if let Some(pose) = held {
             pose
-        } else if o.full_id == world.agent_id && world.agent.has_local_control() {
+        } else if o.full_id == world.agent_id && world.own_agent().has_local_control() {
             // The agent is already in main-region coordinates. Its object
             // can still belong to the previous/next region during an arrival.
             (
-                world.agent.position - world.region_offset(o.key.region)?,
-                world.agent.body_rotation(),
+                world.own_agent().position - world.region_offset(o.key.region)?,
+                world.own_agent().body_rotation(),
             )
         } else {
             let (mut p, r) = world.objects.predicted(o, now);

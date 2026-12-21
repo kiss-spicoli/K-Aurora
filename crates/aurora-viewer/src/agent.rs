@@ -42,7 +42,7 @@ const LAND: Uuid = uuid::uuid!("7a17b059-12b2-41b1-570a-186368b6aa6f");
 const MEDIUM_LAND: Uuid = uuid::uuid!("f4f00d6e-b9fe-9292-f4cb-0ae06ea58d57");
 const STANDUP: Uuid = uuid::uuid!("3da1d753-028a-5446-24f3-9c9b856d9422");
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct MoveInput {
     pub forward: bool,
     pub back: bool,
@@ -236,6 +236,19 @@ fn yaw_rate(held: f32) -> f32 {
 }
 
 impl AgentState {
+    /// A state of its own, standing still at `position` (world/standins.rs).
+    pub fn standing_at(position: Vec3, yaw: f32) -> Self {
+        AgentState {
+            position,
+            server_pos: position,
+            predicted_pos: position,
+            aim: position,
+            yaw,
+            has_server: true,
+            ..AgentState::default()
+        }
+    }
+
     /// LLAgent::moveUp records every upward input while not flying.
     pub fn record_jump_input(&mut self, now: Instant) {
         if !self.flying {

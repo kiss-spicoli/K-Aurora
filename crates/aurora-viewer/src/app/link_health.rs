@@ -55,6 +55,7 @@ impl App {
     /// The session ended: a lost link offers to reconnect where the user was
     /// (a kick does not), a region restart keeps its own message.
     pub(super) fn on_disconnected(&mut self, reason: &str, lost: bool) {
+        self.end_standin_session();
         self.session_ended();
         let restart = self.restart_disconnect();
         let place = if lost && restart.is_none() {

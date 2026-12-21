@@ -31,7 +31,7 @@ impl Scene {
             .objects
             .index_of_uuid(&world.agent_id)
             .and_then(|index| Self::object_transform(world, index, now, 0))
-            .map_or(world.agent.position, |transform| transform.0);
+            .map_or(world.own_agent().position, |transform| transform.0);
         let hidden = &self.too_complex;
         let candidates = world.objects.avatars().filter_map(|(index, avatar)| {
             if avatar.full_id == world.agent_id || avatar.parent_id != 0 || hidden.contains(&index) {
@@ -46,17 +46,17 @@ impl Scene {
     pub(super) fn grounding_frame(&self, world: &World, idx: usize, now: Instant) -> Option<Frame> {
         let object = world.objects.get(idx)?;
         let own = object.full_id == world.agent_id;
-        let standing_anchor = own && self.ground_feet_native_stand && world.agent.ground_sit && !world.agent.seated;
+        let standing_anchor = own && self.ground_feet_native_stand && world.own_agent().ground_sit && !world.own_agent().seated;
         // Our ground sit keeps its frame for the ground-sit height correction;
         // the Controller still keeps terrain foot placement out of it.
-        let ground_sit = own && self.ground_sit_height && world.agent.ground_sit && !world.agent.seated;
+        let ground_sit = own && self.ground_sit_height && world.own_agent().ground_sit && !world.own_agent().seated;
         if !self.ground_avatar_feet
             || crate::settings::foot_height_limit(self.ground_feet_max_height) == 0.0
             || !object.is_avatar()
             || object.parent_id != 0
             || (own
-                && (world.agent.flying
-                    || (world.agent.is_sitting() && !standing_anchor && !ground_sit)
+                && (world.own_agent().flying
+                    || (world.own_agent().is_sitting() && !standing_anchor && !ground_sit)
                     || world.animation_preview_clock.is_some()))
             || (!own && self.grounding_sole_height(world, object.full_id).is_none())
             || (!own && !self.foot_scope.allows(object.full_id))
@@ -78,12 +78,12 @@ impl Scene {
             } else {
                 world.animations_of(&object.full_id)
             };
-            let velocity = if own { world.agent.velocity } else { object.velocity };
+            let velocity = if own { world.own_agent().velocity } else { object.velocity };
             let moving = (own && self.ground_feet_own_moving)
                 || (!standing_anchor
                     && (signals.iter().any(|a| moving_clip(a.id))
                         || velocity.truncate().length_squared() > 0.05f32.powi(2)
-                        || (own && world.agent.settling_velocity().truncate().length_squared() > 0.05f32.powi(2))));
+                        || (own && world.own_agent().settling_velocity().truncate().length_squared() > 0.05f32.powi(2))));
             if moving {
                 return None;
             }
@@ -101,7 +101,12 @@ impl Scene {
             return None;
         }
         let own = object.full_id == world.agent_id;
-        if own && (!world.agent.ground_sit || world.agent.seated || world.agent.flying || world.animation_preview_clock.is_some()) {
+        if own
+            && (!world.own_agent().ground_sit
+                || world.own_agent().seated
+                || world.own_agent().flying
+                || world.animation_preview_clock.is_some())
+        {
             return None;
         }
         // another avatar only while it plays the ground sit: no support
@@ -128,10 +133,13 @@ impl Scene {
     pub(super) fn legacy_grounding_frame(&self, world: &World, idx: usize, now: Instant) -> Option<Frame> {
         let object = world.objects.get(idx)?;
         let own = object.full_id == world.agent_id;
-        let standing_anchor = own && self.ground_feet_native_stand && world.agent.ground_sit && !world.agent.seated;
+        let standing_anchor = own && self.ground_feet_native_stand && world.own_agent().ground_sit && !world.own_agent().seated;
         if !object.is_avatar()
             || object.parent_id != 0
-            || (own && (world.agent.flying || (world.agent.is_sitting() && !standing_anchor) || world.animation_preview_clock.is_some()))
+            || (own
+                && (world.own_agent().flying
+                    || (world.own_agent().is_sitting() && !standing_anchor)
+                    || world.animation_preview_clock.is_some()))
         {
             return None;
         }
@@ -142,7 +150,7 @@ impl Scene {
         let object = world.objects.get(idx)?;
         let (position, rotation, _) = Self::object_transform(world, idx, now, 0)?;
         let velocity_z = if object.full_id == world.agent_id {
-            world.agent.velocity.z
+            world.own_agent().velocity.z
         } else {
             object.velocity.z
         };

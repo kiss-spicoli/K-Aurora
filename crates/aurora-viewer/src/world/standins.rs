@@ -1,0 +1,1646 @@
+//! Local stand-ins: client-only copies of our avatar that the user can
+//! "adopt", after which the movement keys and the camera act on the copy.
+//! Aurora's own.
+//!
+//! A stand-in is made like a Fit lab mannequin (`mannequins.rs`): a copy in
+//! `objects::PREVIEW_REGION` of our avatar and of what it wears at that
+//! moment, with our shape and bakes. Nothing about it is sent to the region.
+//!
+//! Adopting swaps its movement state into `World::agent`, so that the input,
+//! camera and interface drive it with their ordinary code. The logged-in
+//! avatar's state is held aside, given back to the region's events while they
+//! are applied ([`World::with_real_agent`]) and read by what draws our own
+//! avatar ([`World::own_agent`]). The app holds the network while one is
+//! adopted (`aurora_net::hold`).
+//!
+//! Each keeps its own place, heading and flight; they are kept on disk
+//! (`store.rs`) and found again in their region. One adopted at most; up to
+//! [`MAX_STANDINS`].
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use glam::{Quat, Vec3};
+use uuid::Uuid;
+
+use super::mirror::AvatarParts;
+use super::objects::{ObjKey, PREVIEW_REGION};
+use super::{PlayingAnimation, RegionHandle, World};
+use crate::agent::{AgentState, MoveInput};
+use crate::own_motion::{ANIM_FLY, ANIM_HOVER, ANIM_RUN, ANIM_STAND, ANIM_WALK};
+
+pub mod store;
+use store::{Saved, SavedStandIn};
+
+/// Seconds a follower waits after arriving before it is put on the floor.
+const ARRIVAL_WAIT: f32 = 3.0;
+/// Seconds after that in which a floor that loaded late can still lift it,
+/// and how often it looks.
+const RECHECK_FOR: f32 = 30.0;
+const RECHECK_EVERY: f32 = 1.0;
+/// How far below where it was brought a follower may be put down at once (m).
+const ARRIVAL_DROP: f32 = 2.5;
+/// Texture slots whose bake is kept (the avatar's face list is shorter).
+const BAKE_SLOTS: usize = 64;
+
+pub const MAX_STANDINS: usize = 40;
+/// A duplicate is not put within this of another stand-in (m).
+const CLEARANCE: f32 = 0.5;
+/// Local ids: above the mirror's (0xFFF0_0000), the mannequins'
+/// (0xFFF1_0000…) and the AO preview's (0xFFF3_0000).
+const FIRST_LOCAL: u32 = 0xFFF4_0000;
+const LOCALS_EACH: u32 = 0x1000;
+/// Half the default body height, as `AgentState`'s own simulation.
+pub const STAND: f32 = 0.84;
+/// A name is one word of at most this many characters.
+const MAX_NAME: usize = 32;
+
+/// What a stand-in wears, as it was taken: its own, whatever we put on after.
+/// Its appearance is read from here, not from ours.
+#[derive(Debug)]
+pub struct Outfit {
+    parts: AvatarParts,
+    /// AvatarAppearance values (the shape).
+    params: Vec<u8>,
+    hover: f32,
+    /// Half the height of its body: how far its root stands above the floor.
+    half: f32,
+    /// The bake of each texture slot.
+    bakes: Vec<Option<Uuid>>,
+    /// Moves when it is dressed again, for the scene to build it again.
+    generation: u64,
+}
+
+#[derive(Debug)]
+pub struct StandIn {
+    pub number: u32,
+    pub id: Uuid,
+    slot: u32,
+    /// Comes with us when we teleport, else waits where it is.
+    pub follows_teleport: bool,
+    /// Its movement state; stale while adopted (then `World::agent`).
+    agent: AgentState,
+    /// The region its place is in.
+    region: RegionHandle,
+    /// What it wears; taken from the avatar it was made from.
+    outfit: Option<Arc<Outfit>>,
+    /// Just made or brought along: not yet put down on what is under it.
+    unsettled: bool,
+    /// Brought along to another region: seconds to wait, and for the land
+    /// under it to arrive, before it is put down (the new region's land and
+    /// objects are not there at once, and a height map reads 0 until they are).
+    arrival_wait: Option<f32>,
+    /// After a follower is put down: (seconds left, until the next look, the
+    /// height it was brought to). A platform or other floor that loads late
+    /// lifts it to that.
+    recheck: Option<(f32, f32, f32)>,
+    /// A hover height of its own, else the outfit's (m).
+    hover: Option<f32>,
+    /// The user's name for it.
+    name: Option<String>,
+    hidden: bool,
+    drawn: bool,
+    playing: Vec<PlayingAnimation>,
+    /// Where it was from us when we left, to arrive the same way.
+    offset: Option<Vec3>,
+    /// The camera view last had on it.
+    view: Option<[f32; 3]>,
+    /// The name of its region.
+    sim: Option<String>,
+}
+
+#[derive(Debug, Default)]
+pub struct StandIns {
+    list: Vec<StandIn>,
+    adopted: Option<u32>,
+    /// The logged-in avatar's movement state, while one is adopted.
+    real: Option<AgentState>,
+    /// Adopted when we left on a teleport: adopted again on arrival.
+    resume: Option<u32>,
+    last_number: u32,
+    /// Those kept on disk have been brought in (or there is no file).
+    loaded: bool,
+    /// We have been out of the world since the last report.
+    in_transit: bool,
+    /// The region last reported on.
+    reported: Option<RegionHandle>,
+    /// Followers brought along and not reported yet.
+    came: Vec<u32>,
+    arrival: Option<Arrival>,
+}
+
+/// What an arrival in a region found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arrival {
+    /// Followers that came with us.
+    pub came: Vec<u32>,
+    /// Those that were here already.
+    pub found: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// Not arrived in the world, or our avatar is not drawn yet.
+    NotReady,
+    Full,
+    NoSuchStandIn,
+    /// It waits in another region, or is not drawn yet.
+    NotHere,
+    /// Not one word, too long, or a number.
+    BadName,
+    NameTaken,
+}
+
+impl StandIn {
+    fn name(&self) -> String {
+        self.name
+            .clone()
+            .unwrap_or_else(|| aurora_i18n::tr!("standin-made", number = self.number).to_string())
+    }
+}
+
+/// What [`World::update_standins`] changed that the app follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Change {
+    Released(u32),
+    /// A follower we had adopted arrived with us.
+    Resume(u32),
+}
+
+impl StandIns {
+    fn position_of(&self, number: u32) -> Option<usize> {
+        self.list.iter().position(|s| s.number == number)
+    }
+
+    fn by_id(&self, id: &Uuid) -> Option<&StandIn> {
+        self.list.iter().find(|s| s.id == *id)
+    }
+}
+
+impl World {
+    pub fn is_standin(&self, id: &Uuid) -> bool {
+        self.standins.by_id(id).is_some()
+    }
+
+    pub fn standin_id(&self, number: u32) -> Option<Uuid> {
+        self.standins.position_of(number).map(|i| self.standins.list[i].id)
+    }
+
+    pub fn adopted_standin(&self) -> Option<u32> {
+        self.standins.adopted
+    }
+
+    /// The avatar the camera and the controls are on.
+    pub fn driven_id(&self) -> Uuid {
+        self.standins
+            .adopted
+            .and_then(|n| self.standins.position_of(n))
+            .map_or(self.agent_id, |i| self.standins.list[i].id)
+    }
+
+    /// The logged-in avatar's movement state, whoever is driven.
+    pub fn own_agent(&self) -> &AgentState {
+        self.standins.real.as_ref().unwrap_or(&self.agent)
+    }
+
+    /// Run `f` with the logged-in avatar's state in `self.agent`, for what is
+    /// about it whoever is driven: the region's events and its own motion.
+    pub(super) fn with_real_agent<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(mut real) = self.standins.real.take() else {
+            return f(self);
+        };
+        std::mem::swap(&mut self.agent, &mut real);
+        let out = f(self);
+        // (a logout inside `f` starts a new world: nothing to give back)
+        if self.standins.adopted.is_some() {
+            std::mem::swap(&mut self.agent, &mut real);
+            self.standins.real = Some(real);
+        }
+        out
+    }
+
+    /// Where its state has it, drawn or not.
+    pub fn standin_place(&self, number: u32) -> Option<Vec3> {
+        let index = self.standins.position_of(number)?;
+        Some(if self.standins.adopted == Some(number) {
+            self.agent.position
+        } else {
+            self.standins.list[index].agent.position
+        })
+    }
+
+    /// Whether it flies, and how far it is from our avatar when it is in our
+    /// region.
+    pub fn standin_state(&self, number: u32) -> Option<(bool, Option<f32>)> {
+        let index = self.standins.position_of(number)?;
+        let s = &self.standins.list[index];
+        let state = if self.standins.adopted == Some(number) {
+            &self.agent
+        } else {
+            &s.agent
+        };
+        let away = (Some(s.region) == self.main_region).then(|| state.position.distance(self.own_agent().position));
+        Some((state.flying, away))
+    }
+
+    /// A hidden one can be adopted: it is shown for as long as it is.
+    pub fn can_adopt(&self, number: u32) -> Result<(), Refusal> {
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        let s = &self.standins.list[index];
+        let can_show = s.hidden && self.arrived() && Some(s.region) == self.main_region;
+        if s.drawn || can_show { Ok(()) } else { Err(Refusal::NotHere) }
+    }
+
+    pub fn standin_number(&self, id: &Uuid) -> Option<u32> {
+        self.standins.by_id(id).map(|s| s.number)
+    }
+
+    pub fn standin_follows(&self, number: u32) -> bool {
+        self.standins
+            .position_of(number)
+            .is_some_and(|i| self.standins.list[i].follows_teleport)
+    }
+
+    pub fn standin_name(&self, number: u32) -> Option<String> {
+        self.standins.position_of(number).map(|i| self.standins.list[i].name())
+    }
+
+    /// The stand-in of a number or of a name (any case).
+    pub fn find_standin(&self, who: &str) -> Option<u32> {
+        if let Ok(number) = who.parse::<u32>() {
+            return self.standins.position_of(number).map(|_| number);
+        }
+        let who = who.to_lowercase();
+        self.standins.list.iter().find(|s| s.name().to_lowercase() == who).map(|s| s.number)
+    }
+
+    pub fn rename_standin(&mut self, number: u32, name: &str) -> Result<(), Refusal> {
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        let good = !name.is_empty()
+            && name.chars().count() <= MAX_NAME
+            && !name.chars().any(|c| c.is_whitespace() || c.is_control())
+            && name.parse::<u32>().is_err();
+        if !good {
+            return Err(Refusal::BadName);
+        }
+        if self.find_standin(name).is_some_and(|other| other != number) {
+            return Err(Refusal::NameTaken);
+        }
+        self.standins.list[index].name = Some(name.to_owned());
+        Ok(())
+    }
+
+    /// Hidden: not drawn, its place and name kept. An adopted one is released.
+    pub fn set_standin_hidden(&mut self, number: u32, hidden: bool) -> Result<(), Refusal> {
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        if hidden && self.standins.adopted == Some(number) {
+            self.release_standin();
+        }
+        self.standins.list[index].hidden = hidden;
+        let s = &self.standins.list[index];
+        if hidden {
+            self.undraw_standin(index);
+        } else if !s.drawn && Some(s.region) == self.main_region && self.arrived() {
+            self.draw_standin(index);
+        }
+        Ok(())
+    }
+
+    pub fn standin_hidden(&self, number: u32) -> bool {
+        self.standins.position_of(number).is_some_and(|i| self.standins.list[i].hidden)
+    }
+
+    /// (name, object id, flying) of each drawn stand-in, for its name tag.
+    /// Name, id, flying and adopted of each drawn one.
+    pub fn standin_tags(&self) -> Vec<(String, Uuid, bool, bool)> {
+        let flying = |s: &StandIn| {
+            if self.standins.adopted == Some(s.number) {
+                self.agent.flying
+            } else {
+                s.agent.flying
+            }
+        };
+        let drawn = self.standins.list.iter().filter(|s| s.drawn);
+        drawn
+            .map(|s| (s.name(), s.id, flying(s), self.standins.adopted == Some(s.number)))
+            .collect()
+    }
+
+    /// Drawn stand-ins still to be put down, and where they are.
+    pub fn unsettled_standins(&self) -> Vec<(u32, Vec3)> {
+        self.standins
+            .list
+            .iter()
+            .filter(|s| s.drawn && s.unsettled && self.standins.adopted != Some(s.number))
+            .filter(|s| {
+                s.arrival_wait
+                    .is_none_or(|left| left <= 0.0 && self.terrain_known(s.agent.position))
+            })
+            .map(|s| (s.number, s.agent.position))
+            .collect()
+    }
+
+    /// Followers put down lately that should look again for a floor that
+    /// loaded late: (number, where it was brought to).
+    pub fn rechecks_due(&self) -> Vec<(u32, Vec3)> {
+        self.standins
+            .list
+            .iter()
+            .filter(|s| s.drawn && !s.agent.flying && self.standins.adopted != Some(s.number))
+            .filter(|s| s.recheck.is_some_and(|(_, next, _)| next <= 0.0))
+            .map(|s| (s.number, s.agent.position.with_z(s.recheck.map_or(0.0, |r| r.2))))
+            .collect()
+    }
+
+    /// A later look at the floor: lift it onto `floor` if that is higher
+    /// than it stands. Never lowers it.
+    pub fn recheck_standin(&mut self, number: u32, floor: Option<f32>) {
+        let Some(index) = self.standins.position_of(number) else {
+            return;
+        };
+        let half = self.half_of(index);
+        let s = &mut self.standins.list[index];
+        if let Some((_, next, _)) = &mut s.recheck {
+            *next = RECHECK_EVERY;
+        }
+        if let Some(floor) = floor
+            && floor + half > s.agent.position.z + 0.05
+        {
+            let position = s.agent.position.with_z(floor + half);
+            s.agent = AgentState::standing_at(position, s.agent.yaw);
+            self.place_standin(index);
+        }
+    }
+
+    /// Stand it on `floor`, unless it flies.
+    pub fn settle_standin(&mut self, number: u32, floor: Option<f32>) {
+        let Some(index) = self.standins.position_of(number) else {
+            return;
+        };
+        let half = self.half_of(index);
+        let s = &mut self.standins.list[index];
+        s.unsettled = false;
+        let brought = s.arrival_wait.take().is_some();
+        if brought {
+            s.recheck = Some((RECHECK_FOR, RECHECK_EVERY, s.agent.position.z));
+        }
+        // (one brought along starts at our height; a floor far below that is
+        // land under a platform that has not come yet: it waits for it)
+        let from = s.agent.position.z;
+        let floor = floor.filter(|f| !brought || f + half >= from - ARRIVAL_DROP);
+        if let Some(floor) = floor.filter(|_| !s.agent.flying) {
+            let position = s.agent.position.with_z(floor + half);
+            s.agent = AgentState::standing_at(position, s.agent.yaw);
+            self.place_standin(index);
+        }
+    }
+
+    /// (number, follows our teleports, adopted, drawn) of each stand-in.
+    pub fn standin_list(&self) -> Vec<(u32, bool, bool, bool)> {
+        self.standins
+            .list
+            .iter()
+            .map(|s| (s.number, s.follows_teleport, self.standins.adopted == Some(s.number), s.drawn))
+            .collect()
+    }
+
+    fn arrived(&self) -> bool {
+        !self.teleporting && self.movement_complete && self.main_region.is_some() && self.objects.index_of_uuid(&self.agent_id).is_some()
+    }
+
+    /// What a new stand-in wears: what the adopted stand-in wears, else what
+    /// we wear now.
+    fn outfit_to_copy(&self) -> Option<Arc<Outfit>> {
+        let adopted = self.standins.adopted.and_then(|n| self.standins.position_of(n));
+        match adopted {
+            Some(index) => self.standins.list[index].outfit.clone(),
+            None => self.capture_outfit(0),
+        }
+    }
+
+    /// What we wear now, as a stand-in keeps it (what is worn and drawn, not
+    /// a draft in an editor).
+    fn capture_outfit(&self, generation: u64) -> Option<Arc<Outfit>> {
+        let parts = self.capture_own_avatar(false)?;
+        let me = self.agent_id;
+        let own = self.objects.index_of_uuid(&me)?;
+        let params = self
+            .shape_tweens
+            .shown(&me)
+            .map(<[u8]>::to_vec)
+            .or_else(|| self.shown_appearance(&me).map(|(a, _)| a.visual_params.clone()))
+            .unwrap_or_default();
+        let bakes = (0..BAKE_SLOTS).map(|slot| self.worn_bake_texture(own, slot)).collect();
+        let half = parts.body_height() * 0.5;
+        // (a height the region has not told yet: the default body's)
+        let half = if half.is_finite() && (0.4..=1.6).contains(&half) {
+            half
+        } else {
+            STAND
+        };
+        Some(Arc::new(Outfit {
+            parts,
+            half,
+            params,
+            hover: self.appearance_hover(&me),
+            bakes,
+            generation,
+        }))
+    }
+
+    /// Dress it as we are now (what the right-click menu's "Dress as me"
+    /// does).
+    pub fn dress_standin_as_me(&mut self, number: u32) -> Result<(), Refusal> {
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        let generation = self.standins.list[index].outfit.as_ref().map_or(1, |o| o.generation + 1);
+        let outfit = self.capture_outfit(generation).ok_or(Refusal::NotReady)?;
+        // a taller or shorter body: its root rises or falls to keep the feet
+        let rise = outfit.half - self.half_of(index);
+        if self.standins.adopted == Some(number) {
+            self.agent.position.z += rise;
+            self.agent.server_pos.z += rise;
+        } else {
+            self.standins.list[index].agent.position.z += rise;
+            self.standins.list[index].agent.server_pos.z += rise;
+        }
+        self.standins.list[index].outfit = Some(outfit);
+        // drawn again, dressed anew
+        if self.standins.list[index].drawn {
+            self.undraw_standin(index);
+            if !self.draw_standin(index) {
+                return Err(Refusal::NotHere);
+            }
+            self.place_standin(index);
+        }
+        Ok(())
+    }
+
+    /// The shape of a stand-in, from what it was dressed in.
+    pub(super) fn standin_params(&self, id: &Uuid) -> Option<&[u8]> {
+        let outfit = self.standins.by_id(id)?.outfit.as_ref()?;
+        Some(outfit.params.as_slice()).filter(|p| !p.is_empty())
+    }
+
+    pub(super) fn standin_hover(&self, id: &Uuid) -> Option<f32> {
+        let s = self.standins.by_id(id)?;
+        s.hover.or_else(|| Some(s.outfit.as_ref()?.hover))
+    }
+
+    /// Its hover height (m), as drawn.
+    pub fn standin_hover_height(&self, number: u32) -> Option<f32> {
+        self.standin_hover(&self.standin_id(number)?)
+    }
+
+    /// Give it a hover height of its own.
+    pub fn set_standin_hover(&mut self, number: u32, hover: f32) -> Result<(), Refusal> {
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        self.standins.list[index].hover = Some(hover.clamp(super::hover_height::MIN, super::hover_height::MAX));
+        Ok(())
+    }
+
+    /// How far its root stands above the floor: half the height of its body.
+    pub fn standin_half(&self, number: u32) -> f32 {
+        self.standins.position_of(number).map_or(STAND, |i| self.half_of(i))
+    }
+
+    fn half_of(&self, index: usize) -> f32 {
+        self.standins.list[index].outfit.as_ref().map_or(STAND, |o| o.half)
+    }
+
+    /// The bake in a texture slot of a stand-in that has an outfit: Some of
+    /// the answer, which may be none.
+    pub(super) fn standin_bake(&self, id: &Uuid, slot: usize) -> Option<Option<Uuid>> {
+        let outfit = self.standins.by_id(id)?.outfit.as_ref()?;
+        Some(outfit.bakes.get(slot).copied().flatten())
+    }
+
+    pub(super) fn standin_generation(&self, id: &Uuid) -> Option<u64> {
+        Some(self.standins.by_id(id)?.outfit.as_ref()?.generation)
+    }
+
+    /// A new stand-in in front of whoever is driven, dressed as whoever is
+    /// driven is.
+    pub fn new_standin(&mut self, follows_teleport: bool) -> Result<u32, Refusal> {
+        if !self.arrived() {
+            return Err(Refusal::NotReady);
+        }
+        let slot = self.free_slot()?;
+        let facing = self.agent.body_rotation();
+        // rows of five in front, clear of one another
+        let at = Vec3::new(2.0 + (slot / 5) as f32 * 1.2, ((slot % 5) as f32 - 2.0) * 1.0, 0.0);
+        let position = self.agent.position + facing * at;
+        let yaw = self.agent.yaw + std::f32::consts::PI;
+        let outfit = self.outfit_to_copy();
+        self.insert_standin(slot, AgentState::standing_at(position, yaw), follows_teleport, false, outfit)
+    }
+
+    /// Another beside `number`, facing the same way, flying if it flies and
+    /// following if it follows. (Stage 1: dressed as we are now.)
+    pub fn duplicate_standin(&mut self, number: u32) -> Result<u32, Refusal> {
+        if !self.arrived() {
+            return Err(Refusal::NotReady);
+        }
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        let adopted = self.standins.adopted == Some(number);
+        let source = &self.standins.list[index];
+        if Some(source.region) != self.main_region {
+            return Err(Refusal::NotHere);
+        }
+        let (follows, name) = (source.follows_teleport, source.name.clone());
+        let state = if adopted { &self.agent } else { &source.agent };
+        let (from, facing) = (state.position, state.body_rotation());
+        let (yaw, flying) = (state.yaw, state.flying);
+        let position = self.clear_spot(from, facing).ok_or(Refusal::Full)?;
+        let slot = self.free_slot()?;
+        let mut copy = AgentState::standing_at(position, yaw);
+        copy.flying = flying;
+        let outfit = self.standins.list[index].outfit.clone();
+        let new = self.insert_standin(slot, copy, follows, false, outfit)?;
+        if let Some(name) = name {
+            // "Rose-2", "Rose-3"…, cut so that the whole stays a name
+            let stem: String = name.chars().take(MAX_NAME - 4).collect();
+            if let Some(free) = (2..=MAX_STANDINS + 1)
+                .map(|i| format!("{stem}-{i}"))
+                .find(|n| self.find_standin(n).is_none())
+            {
+                self.rename_standin(new, &free)?;
+            }
+        }
+        Ok(new)
+    }
+
+    /// The first spot beside `from` (right, then left, a metre apart, then a
+    /// row behind) with no stand-in within `CLEARANCE`, hidden ones included.
+    /// Heights are not compared: the newcomer is put down on what is there.
+    fn clear_spot(&self, from: Vec3, facing: glam::Quat) -> Option<Vec3> {
+        let taken: Vec<Vec3> = self
+            .standins
+            .list
+            .iter()
+            .filter(|s| Some(s.region) == self.main_region)
+            .filter_map(|s| self.standin_place(s.number))
+            .collect();
+        (0..5)
+            .flat_map(|back| (1..=10).flat_map(move |side| [1.0, -1.0].map(|way| (back as f32, way * side as f32))))
+            .map(|(back, side)| from + facing * Vec3::new(-back, side, 0.0))
+            .find(|at| taken.iter().all(|t| t.truncate().distance(at.truncate()) > CLEARANCE))
+    }
+
+    fn free_slot(&self) -> Result<u32, Refusal> {
+        if self.standins.list.len() >= MAX_STANDINS {
+            return Err(Refusal::Full);
+        }
+        (0..MAX_STANDINS as u32)
+            .find(|slot| self.standins.list.iter().all(|s| s.slot != *slot))
+            .ok_or(Refusal::Full)
+    }
+
+    fn insert_standin(
+        &mut self,
+        slot: u32,
+        agent: AgentState,
+        follows_teleport: bool,
+        hidden: bool,
+        outfit: Option<Arc<Outfit>>,
+    ) -> Result<u32, Refusal> {
+        let Some(region) = self.main_region else {
+            return Err(Refusal::NotReady);
+        };
+        let number = self.standins.last_number + 1;
+        let id = self.standin_uuid(number);
+        self.standins.list.push(StandIn {
+            number,
+            id,
+            slot,
+            follows_teleport,
+            agent,
+            region,
+            outfit,
+            hover: None,
+            unsettled: true,
+            arrival_wait: None,
+            recheck: None,
+            name: None,
+            hidden,
+            drawn: false,
+            playing: vec![PlayingAnimation::from_signal(ANIM_STAND, 1, Instant::now(), None)],
+            offset: None,
+            view: None,
+            sim: None,
+        });
+        self.standins.last_number = number;
+        let index = self.standins.list.len() - 1;
+        if !self.draw_standin(index) {
+            self.standins.list.pop();
+            return Err(Refusal::NotReady);
+        }
+        Ok(number)
+    }
+
+    fn draw_standin(&mut self, index: usize) -> bool {
+        if self.standins.list[index].outfit.is_none() {
+            // one kept from an earlier login, or made before we were drawn
+            self.standins.list[index].outfit = self.capture_outfit(0);
+        }
+        let s = &self.standins.list[index];
+        let (id, first, position, rotation) = (s.id, FIRST_LOCAL + s.slot * LOCALS_EACH, s.agent.position, s.agent.body_rotation());
+        let drawn = match s.outfit.clone() {
+            Some(outfit) => {
+                self.place_avatar(&outfit.parts, id, first, position, rotation);
+                true
+            }
+            None => false,
+        };
+        let sim = self.regions.get(&self.standins.list[index].region).map(|r| r.name.clone());
+        let s = &mut self.standins.list[index];
+        s.drawn = drawn;
+        if let Some(sim) = sim.filter(|n| !n.is_empty()) {
+            s.sim = Some(sim);
+        }
+        drawn
+    }
+
+    fn undraw_standin(&mut self, index: usize) {
+        let s = &mut self.standins.list[index];
+        if std::mem::take(&mut s.drawn) {
+            let root = FIRST_LOCAL + s.slot * LOCALS_EACH;
+            self.kill_objects(PREVIEW_REGION, &[root]);
+        }
+    }
+
+    pub fn adopt_standin(&mut self, number: u32) -> Result<(), Refusal> {
+        self.can_adopt(number)?;
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        if self.standins.adopted == Some(number) {
+            return Ok(());
+        }
+        if !self.standins.list[index].drawn && !self.draw_standin(index) {
+            return Err(Refusal::NotHere);
+        }
+        self.release_standin();
+        let driven = self.standins.list[index].agent.clone();
+        self.standins.real = Some(std::mem::replace(&mut self.agent, driven));
+        self.standins.adopted = Some(number);
+        Ok(())
+    }
+
+    /// Put the adopted stand-in at `point` (on what is there), standing.
+    pub fn move_adopted_standin(&mut self, point: Vec3) {
+        let Some(index) = self.standins.adopted.and_then(|n| self.standins.position_of(n)) else {
+            return;
+        };
+        let position = point + Vec3::Z * self.half_of(index);
+        if !position.is_finite() {
+            return;
+        }
+        self.agent.server_pos = position;
+        self.agent.position = position;
+        self.agent.velocity = Vec3::ZERO;
+    }
+
+    /// Back to the logged-in avatar; the stand-in stays as it was left.
+    pub fn release_standin(&mut self) -> Option<u32> {
+        let number = self.standins.adopted.take()?;
+        if let Some(real) = self.standins.real.take() {
+            let mut driven = std::mem::replace(&mut self.agent, real);
+            if let Some(index) = self.standins.position_of(number) {
+                driven.velocity = Vec3::ZERO;
+                driven.reset_motion();
+                self.standins.list[index].agent = driven;
+                self.set_standin_animation(index, ANIM_STAND);
+                self.place_standin(index);
+                if self.standins.list[index].hidden {
+                    self.undraw_standin(index);
+                }
+            }
+        }
+        Some(number)
+    }
+
+    pub fn remove_standin(&mut self, number: u32) -> Result<(), Refusal> {
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        if self.standins.adopted == Some(number) {
+            self.release_standin();
+        }
+        self.undraw_standin(index);
+        self.standins.list.remove(index);
+        if self.standins.resume == Some(number) {
+            self.standins.resume = None;
+        }
+        Ok(())
+    }
+
+    pub fn set_standin_follow(&mut self, number: u32, follows: bool) -> Result<(), Refusal> {
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        self.standins.list[index].follows_teleport = follows;
+        Ok(())
+    }
+
+    /// Walk and fly the adopted stand-in by the keys: there is no simulator
+    /// for it. `floor` is what is under it, object or land (the app asks the
+    /// scene); walls are not collided with.
+    pub fn drive_standin(&mut self, input: &MoveInput, mouselook: bool, floor: Option<f32>, dt: f32, automatic_land: bool) {
+        let Some(index) = self.standins.adopted.and_then(|n| self.standins.position_of(n)) else {
+            return;
+        };
+        // (the agent's own floor is for the default body: shift it to this one)
+        let floor = floor.map(|f| f + self.half_of(index) - STAND);
+        self.agent.simulate_locally(input, mouselook, floor, dt, automatic_land);
+        self.agent.position = self.agent.server_pos;
+        let speed = self.agent.velocity.truncate().length();
+        let animation = match (self.agent.flying, speed) {
+            (true, s) if s > 0.5 => ANIM_FLY,
+            (true, _) => ANIM_HOVER,
+            (false, s) if s > 4.0 => ANIM_RUN,
+            (false, s) if s > 0.1 => ANIM_WALK,
+            _ => ANIM_STAND,
+        };
+        self.set_standin_animation(index, animation);
+    }
+
+    fn set_standin_animation(&mut self, index: usize, animation: Uuid) {
+        let playing = &mut self.standins.list[index].playing;
+        if playing.first().is_none_or(|a| a.id != animation) {
+            *playing = vec![PlayingAnimation::from_signal(animation, 1, Instant::now(), None)];
+        }
+    }
+
+    /// Put a drawn stand-in's avatar where its state has it.
+    fn place_standin(&mut self, index: usize) {
+        let s = &self.standins.list[index];
+        if !s.drawn {
+            return;
+        }
+        let state = if self.standins.adopted == Some(s.number) {
+            &self.agent
+        } else {
+            &s.agent
+        };
+        let (position, rotation): (Vec3, Quat) = (state.position, state.body_rotation());
+        let key = ObjKey {
+            region: PREVIEW_REGION,
+            local_id: FIRST_LOCAL + s.slot * LOCALS_EACH,
+        };
+        let Some(object) = self.objects.index_of(&key) else {
+            // gone under us (a region reset): drawn again next frame
+            self.standins.list[index].drawn = false;
+            return;
+        };
+        let moved = self
+            .objects
+            .get(object)
+            .is_some_and(|o| o.position != position || o.rotation != rotation);
+        if moved && let Some(o) = self.objects.get_mut(object) {
+            o.position = position;
+            o.rotation = rotation;
+        }
+    }
+
+    pub(super) fn standin_animations(&self, id: &Uuid) -> Option<&[PlayingAnimation]> {
+        self.standins.by_id(id).map(|s| s.playing.as_slice())
+    }
+
+    /// Once a frame: move what is drawn, keep the logged-in avatar's own
+    /// motion going while another is driven, and carry out what a teleport or
+    /// a change of region does to each.
+    /// Whether our avatar is there to copy, so that kept ones can come in.
+    pub fn standins_ready(&self) -> bool {
+        self.arrived()
+    }
+
+    pub fn standins_loaded(&self) -> bool {
+        self.standins.loaded
+    }
+
+    /// Bring in the kept ones, after those already here. Entries that cannot
+    /// be kept (a number taken, a place that is not one, past the limit) are
+    /// left out.
+    pub fn restore_standins(&mut self, saved: Saved) {
+        self.standins.loaded = true;
+        for kept in saved.standins {
+            let position = Vec3::from_array(kept.position);
+            if self.standins.position_of(kept.number).is_some() || !position.is_finite() || !kept.yaw.is_finite() {
+                continue;
+            }
+            let Ok(slot) = self.free_slot() else { break };
+            let mut agent = AgentState::standing_at(position, kept.yaw);
+            agent.flying = kept.flying;
+            self.standins.list.push(StandIn {
+                number: kept.number,
+                id: self.standin_uuid(kept.number),
+                slot,
+                follows_teleport: kept.follows,
+                agent,
+                region: kept.region,
+                outfit: None,
+                hover: None,
+                unsettled: false,
+                arrival_wait: None,
+                recheck: None,
+                name: None,
+                hidden: kept.hidden,
+                drawn: false,
+                playing: vec![PlayingAnimation::from_signal(ANIM_STAND, 1, Instant::now(), None)],
+                offset: None,
+                view: kept.view.filter(|v| v.iter().all(|x| x.is_finite())),
+                sim: kept.sim,
+            });
+            self.standins.last_number = self.standins.last_number.max(kept.number);
+            if let Some(name) = kept.name {
+                // (one that no longer passes the rules is dropped)
+                let _ = self.rename_standin(kept.number, &name);
+            }
+        }
+        self.standins.last_number = self.standins.last_number.max(saved.last_number);
+    }
+
+    /// What is kept of them.
+    pub fn saved_standins(&self) -> Saved {
+        let standins = self
+            .standins
+            .list
+            .iter()
+            .map(|s| {
+                let state = if self.standins.adopted == Some(s.number) {
+                    &self.agent
+                } else {
+                    &s.agent
+                };
+                SavedStandIn {
+                    number: s.number,
+                    name: s.name.clone(),
+                    hidden: s.hidden,
+                    follows: s.follows_teleport,
+                    region: s.region,
+                    sim: s.sim.clone(),
+                    position: state.position.to_array(),
+                    yaw: state.yaw,
+                    flying: state.flying,
+                    view: s.view,
+                }
+            })
+            .collect();
+        Saved {
+            version: store::VERSION,
+            grid: String::new(),
+            last_number: self.standins.last_number,
+            standins,
+        }
+    }
+
+    pub fn standin_sim(&self, number: u32) -> Option<String> {
+        self.standins.position_of(number).and_then(|i| self.standins.list[i].sim.clone())
+    }
+
+    /// Whether it is in the region we are in.
+    pub fn standin_here(&self, number: u32) -> bool {
+        self.standins
+            .position_of(number)
+            .is_some_and(|i| Some(self.standins.list[i].region) == self.main_region)
+    }
+
+    pub fn standin_view(&self, number: u32) -> Option<[f32; 3]> {
+        self.standins.position_of(number).and_then(|i| self.standins.list[i].view)
+    }
+
+    pub fn set_standin_view(&mut self, number: u32, view: Option<[f32; 3]>) {
+        if let Some(i) = self.standins.position_of(number) {
+            self.standins.list[i].view = view;
+        }
+    }
+
+    pub fn take_standin_arrival(&mut self) -> Option<Arrival> {
+        self.standins.arrival.take()
+    }
+
+    fn standin_uuid(&self, number: u32) -> Uuid {
+        Uuid::from_u128(self.agent_id.as_u128() ^ 0x7374_616e_6469_6e00_0000_0000_0000_0000 ^ u128::from(number))
+    }
+
+    fn report_arrival(&mut self) {
+        let main = self.main_region;
+        if !self.standins.in_transit && self.standins.reported == main {
+            return;
+        }
+        self.standins.in_transit = false;
+        self.standins.reported = main;
+        let came = std::mem::take(&mut self.standins.came);
+        let found: Vec<u32> = self
+            .standins
+            .list
+            .iter()
+            .filter(|s| Some(s.region) == main && !came.contains(&s.number))
+            .map(|s| s.number)
+            .collect();
+        if !came.is_empty() || !found.is_empty() {
+            self.standins.arrival = Some(Arrival { came, found });
+        }
+    }
+
+    pub fn update_standins(&mut self, dt: f32) -> Option<Change> {
+        if !self.arrived() {
+            self.standins.in_transit = true;
+        }
+        if self.standins.list.is_empty() {
+            if self.arrived() {
+                self.report_arrival();
+            }
+            return None;
+        }
+        if self.standins.adopted.is_some() {
+            self.with_real_agent(|w| w.agent.update(&MoveInput::default(), false, dt, 4.0));
+        }
+        let arrived = self.arrived();
+        let main = self.main_region;
+        let adopted = self.standins.adopted;
+        let gone = self
+            .standins
+            .list
+            .iter()
+            .any(|s| Some(s.number) == adopted && (!arrived || Some(s.region) != main));
+        if let Some(number) = adopted.filter(|_| gone) {
+            self.release_standin();
+            if self.standins.list.iter().any(|s| s.number == number && s.follows_teleport) {
+                self.standins.resume = Some(number);
+            }
+            return Some(Change::Released(number));
+        }
+        let ours = self.own_agent().position;
+        for s in &mut self.standins.list {
+            if let Some(left) = &mut s.arrival_wait {
+                *left -= dt;
+            }
+            if let Some((left, next, _)) = &mut s.recheck {
+                *left -= dt;
+                *next -= dt;
+            }
+            if s.recheck.is_some_and(|(left, ..)| left <= 0.0) {
+                s.recheck = None;
+            }
+        }
+        for index in 0..self.standins.list.len() {
+            let s = &self.standins.list[index];
+            let here = Some(s.region) == main;
+            if !arrived || !here {
+                if s.drawn || (s.hidden && here && s.offset.is_none()) {
+                    // (our place still the one we left: the region changes
+                    // before it does)
+                    let offset = s.agent.position - ours;
+                    self.standins.list[index].offset = Some(offset);
+                    self.undraw_standin(index);
+                }
+                if !arrived || !self.standins.list[index].follows_teleport {
+                    continue;
+                }
+            }
+            let s = &mut self.standins.list[index];
+            if !s.drawn
+                && s.follows_teleport
+                && let Some(offset) = s.offset.take()
+            {
+                // (at our height: the floor it finds then is the one we stand on)
+                let position = (ours + offset).with_z(ours.z);
+                let (yaw, flying) = (s.agent.yaw, s.agent.flying);
+                s.agent = AgentState::standing_at(position, yaw);
+                s.agent.flying = flying;
+                s.unsettled = true;
+                s.arrival_wait = Some(ARRIVAL_WAIT);
+                if let Some(region) = main {
+                    s.region = region;
+                }
+                let number = s.number;
+                self.standins.came.push(number);
+            }
+            let s = &self.standins.list[index];
+            // (a kept follower of another region stays there)
+            if Some(s.region) != main {
+                continue;
+            }
+            if s.hidden && self.standins.adopted != Some(s.number) {
+                continue;
+            }
+            if self.standins.list[index].drawn || self.draw_standin(index) {
+                self.place_standin(index);
+            }
+        }
+        if arrived {
+            self.report_arrival();
+        }
+        if arrived
+            && let Some(number) = self.standins.resume
+            && self
+                .standins
+                .list
+                .iter()
+                .any(|s| s.number == number && (s.drawn || (s.hidden && Some(s.region) == main)))
+        {
+            self.standins.resume = None;
+            return Some(Change::Resume(number));
+        }
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    const HAT: u32 = 70_001;
+    const MANY: usize = 8;
+
+    /// The demo's avatar with a hat, arrived.
+    fn world() -> World {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let me = Uuid::from_u128(0xA0E0_A6E1_0000_0000_0000_0000_0000_0001);
+        world.agent_id = me;
+        let (handle, avatar) = crate::demo::events()
+            .into_iter()
+            .find_map(|ev| match ev {
+                aurora_net::NetEvent::ObjectUpdates { handle, objects } => {
+                    objects.into_iter().find(|o| o.full_id == me).map(|o| (handle, o))
+                }
+                _ => None,
+            })
+            .expect("demo contains our avatar");
+        world.main_region = Some(handle);
+        world.ensure_region(handle, (256, 256));
+        let mut hat = avatar.clone();
+        hat.pcode = 9;
+        hat.local_id = HAT;
+        hat.full_id = Uuid::from_u128(u128::from(HAT));
+        hat.parent_id = avatar.local_id;
+        hat.state = 2 << 4;
+        hat.position = Vec3::ZERO;
+        world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![avatar, hat],
+        });
+        world.agent = AgentState::standing_at(Vec3::new(128.0, 128.0, 25.0), 0.0);
+        world.movement_complete = true;
+        world
+    }
+
+    fn walk() -> MoveInput {
+        MoveInput {
+            forward: true,
+            ..Default::default()
+        }
+    }
+
+    fn at(world: &World, number: u32) -> Vec3 {
+        let id = world.standins.list[world.standins.position_of(number).expect("listed")].id;
+        let idx = world.objects.index_of_uuid(&id).expect("drawn");
+        world.objects.get(idx).expect("object").position
+    }
+
+    #[test]
+    fn a_standin_is_a_local_copy_wearing_what_we_wear() {
+        let mut w = world();
+        let n = w.new_standin(false).expect("made");
+        let id = w.standins.list[0].id;
+        assert!(w.is_standin(&id) && w.is_local_copy(&id));
+        let idx = w.objects.index_of_uuid(&id).expect("drawn");
+        let o = w.objects.get(idx).expect("object");
+        assert!(o.is_avatar() && o.is_client_preview());
+        assert_eq!(w.objects.children_of(&o.key).len(), 1, "the hat");
+        assert_eq!(w.appearance_of(&id), w.agent_id);
+        assert_eq!(w.standin_list(), vec![(n, false, false, true)]);
+    }
+
+    #[test]
+    fn adopted_keys_move_the_standin_and_not_us() {
+        let mut w = world();
+        let ours = w.agent.position;
+        let n = w.new_standin(false).expect("made");
+        let before = at(&w, n);
+        w.adopt_standin(n).expect("adopted");
+        assert_eq!(w.driven_id(), w.standins.list[0].id);
+        assert_eq!(w.own_agent().position, ours);
+        for _ in 0..30 {
+            w.drive_standin(&walk(), false, None, 0.033, true);
+            assert_eq!(w.update_standins(0.033), None);
+        }
+        assert!(at(&w, n).distance(before) > 2.0, "walked {}", at(&w, n).distance(before));
+        assert_eq!(w.animations_of(&w.driven_id())[0].id, ANIM_WALK);
+        assert_eq!(w.own_agent().position, ours, "we did not move");
+        let left = at(&w, n);
+        assert_eq!(w.release_standin(), Some(n));
+        assert_eq!(w.agent.position, ours);
+        assert_eq!(w.driven_id(), w.agent_id);
+        assert!(at(&w, n).distance(left) < 0.01, "it stays where it was left");
+        // and it is found there again
+        w.adopt_standin(n).expect("adopted again");
+        assert!(w.agent.position.distance(left) < 0.01);
+    }
+
+    #[test]
+    fn an_adoption_is_not_kept_for_the_next_login() {
+        let mut w = world();
+        let n = w.new_standin(false).expect("made");
+        w.adopt_standin(n).expect("adopted");
+        let kept = w.saved_standins();
+        let mut next = world();
+        next.restore_standins(kept);
+        assert_eq!(next.standin_list().len(), 1);
+        assert_eq!(next.adopted_standin(), None);
+        assert_eq!(next.driven_id(), next.agent_id);
+    }
+
+    #[test]
+    fn events_reach_the_logged_in_state_while_another_is_driven() {
+        let mut w = world();
+        let n = w.new_standin(false).expect("made");
+        w.adopt_standin(n).expect("adopted");
+        let driven = w.agent.position;
+        w.with_real_agent(|w| w.agent.position = Vec3::new(10.0, 20.0, 30.0));
+        assert_eq!(w.agent.position, driven, "the stand-in is untouched");
+        assert_eq!(w.own_agent().position, Vec3::new(10.0, 20.0, 30.0));
+    }
+
+    #[test]
+    fn one_adopted_at_a_time_and_many_present() {
+        let mut w = world();
+        let numbers: Vec<u32> = (0..MANY).map(|_| w.new_standin(false).expect("made")).collect();
+        w.adopt_standin(numbers[0]).expect("first");
+        w.adopt_standin(numbers[1]).expect("second");
+        assert_eq!(w.standin_list().iter().filter(|s| s.2).count(), 1);
+        assert_eq!(w.adopt_standin(9999), Err(Refusal::NoSuchStandIn));
+    }
+
+    #[test]
+    fn no_more_than_the_limit_are_made() {
+        let mut w = world();
+        let region = w.main_region.expect("region");
+        // placeholders: the limit counts entries, no need to draw them
+        w.standins.list = (0..MAX_STANDINS as u32)
+            .map(|slot| StandIn {
+                number: slot + 1,
+                id: Uuid::from_u128(u128::from(slot + 1)),
+                slot,
+                follows_teleport: false,
+                agent: AgentState::default(),
+                region,
+                outfit: None,
+                hover: None,
+                unsettled: false,
+                arrival_wait: None,
+                recheck: None,
+                name: None,
+                hidden: false,
+                drawn: false,
+                playing: Vec::new(),
+                offset: None,
+                view: None,
+                sim: None,
+            })
+            .collect();
+        assert_eq!(w.new_standin(false), Err(Refusal::Full));
+    }
+
+    #[test]
+    fn adopting_and_releasing_many_times_keeps_every_place_and_leaks_nothing() {
+        let mut w = world();
+        let ours = w.agent.position;
+        let numbers: Vec<u32> = (0..MANY).map(|_| w.new_standin(false).expect("made")).collect();
+        let objects = w.objects.iter().count();
+        for cycle in 0..500 {
+            let n = numbers[cycle * 7 % numbers.len()];
+            w.adopt_standin(n).expect("adopted");
+            w.drive_standin(&walk(), false, None, 0.02, true);
+            w.update_standins(0.02);
+            assert!(w.agent.position.is_finite());
+            if cycle % 3 == 0 {
+                w.release_standin();
+            }
+        }
+        w.release_standin();
+        assert_eq!(w.agent.position, ours);
+        assert_eq!(w.objects.iter().count(), objects);
+        for n in numbers {
+            w.remove_standin(n).expect("removed");
+        }
+        assert_eq!(w.objects.iter().count(), 2, "our avatar and its hat");
+    }
+
+    #[test]
+    fn a_teleport_releases_and_only_followers_come_along() {
+        let mut w = world();
+        let follower = w.new_standin(true).expect("made");
+        let stayer = w.new_standin(false).expect("made");
+        w.adopt_standin(follower).expect("adopted");
+        w.teleporting = true;
+        assert_eq!(w.update_standins(0.02), Some(Change::Released(follower)));
+        w.update_standins(0.02);
+        assert!(w.standin_list().iter().all(|s| !s.3), "none drawn on the way");
+        // arrived elsewhere
+        let home = w.main_region.expect("region");
+        w.main_region = Some(home + 1);
+        w.agent = AgentState::standing_at(Vec3::new(40.0, 40.0, 25.0), 0.0);
+        w.teleporting = false;
+        // (our avatar is drawn again under the new region)
+        assert_eq!(w.update_standins(0.02), Some(Change::Resume(follower)));
+        let drawn: Vec<bool> = w.standin_list().iter().map(|s| s.3).collect();
+        assert_eq!(drawn, vec![true, false]);
+        assert!(at(&w, follower).distance(Vec3::new(40.0, 40.0, 25.0)) < 6.0);
+        assert_eq!(w.adopt_standin(stayer), Err(Refusal::NotHere));
+        // back where it was left
+        w.main_region = Some(home);
+        w.update_standins(0.02);
+        assert!(w.standin_list().iter().all(|s| s.3));
+    }
+
+    #[test]
+    fn names_are_unique_and_find_their_standin() {
+        let mut w = world();
+        let a = w.new_standin(false).expect("made");
+        let b = w.new_standin(false).expect("made");
+        w.rename_standin(a, "Rose").expect("named");
+        assert_eq!(w.find_standin("rose"), Some(a));
+        assert_eq!(w.find_standin(&b.to_string()), Some(b));
+        assert_eq!(w.rename_standin(b, "ROSE"), Err(Refusal::NameTaken));
+        w.rename_standin(a, "rose").expect("its own name, another case");
+        for bad in ["", "7", "two words", &"x".repeat(MAX_NAME + 1)] {
+            assert_eq!(w.rename_standin(b, bad), Err(Refusal::BadName), "{bad:?}");
+        }
+        assert_eq!(w.find_standin("nobody"), None);
+    }
+
+    #[test]
+    fn a_hidden_standin_keeps_its_place_and_is_revealed_there() {
+        let mut w = world();
+        let n = w.new_standin(false).expect("made");
+        let place = at(&w, n);
+        w.adopt_standin(n).expect("adopted");
+        w.set_standin_hidden(n, true).expect("hidden");
+        assert_eq!(w.adopted_standin(), None, "released first");
+        assert!(w.standin_tags().is_empty());
+        w.update_standins(0.02);
+        assert!(!w.standin_list()[0].3, "stays undrawn");
+        w.adopt_standin(n).expect("a hidden one can be adopted");
+        w.update_standins(0.02);
+        assert!(w.standin_list()[0].3, "shown while adopted");
+        assert!(w.standin_hidden(n), "and still marked hidden");
+        w.release_standin();
+        assert!(!w.standin_list()[0].3, "gone again once left");
+        w.set_standin_hidden(n, false).expect("revealed");
+        assert!(at(&w, n).distance(place) < 0.01);
+    }
+
+    #[test]
+    fn a_hidden_follower_that_was_adopted_is_adopted_again_on_arrival() {
+        let mut w = world();
+        let n = w.new_standin(true).expect("made");
+        w.set_standin_hidden(n, true).expect("hidden");
+        w.adopt_standin(n).expect("adopted");
+        w.teleporting = true;
+        assert_eq!(w.update_standins(0.02), Some(Change::Released(n)));
+        w.update_standins(0.02);
+        let home = w.main_region.expect("region");
+        w.main_region = Some(home + 1);
+        w.teleporting = false;
+        assert_eq!(w.update_standins(0.02), Some(Change::Resume(n)));
+        w.adopt_standin(n).expect("adopted again");
+        assert_eq!(
+            w.standin_state(n),
+            Some((false, Some(w.agent.position.distance(w.own_agent().position))))
+        );
+    }
+
+    #[test]
+    fn a_duplicate_stands_beside_its_source_with_a_name_of_its_own() {
+        let mut w = world();
+        let a = w.new_standin(true).expect("made");
+        w.rename_standin(a, "Rose").expect("named");
+        let b = w.duplicate_standin(a).expect("copied");
+        let c = w.duplicate_standin(a).expect("copied again");
+        assert_eq!(w.standin_name(b).as_deref(), Some("Rose-2"));
+        assert_eq!(w.standin_name(c).as_deref(), Some("Rose-3"));
+        assert!(w.standin_follows(b));
+        assert!((at(&w, b).distance(at(&w, a)) - 1.0).abs() < 0.01);
+        assert_eq!(w.duplicate_standin(99), Err(Refusal::NoSuchStandIn));
+    }
+
+    #[test]
+    fn duplicates_keep_clear_of_every_standin() {
+        let mut w = world();
+        let a = w.new_standin(false).expect("made");
+        let mut all = vec![a];
+        for _ in 0..7 {
+            let n = w.duplicate_standin(a).expect("copied");
+            w.set_standin_hidden(n, true).expect("hidden ones count too");
+            all.push(n);
+        }
+        for (i, one) in all.iter().enumerate() {
+            for other in &all[i + 1..] {
+                let place = |n| w.standin_place(n).expect("listed").truncate();
+                let apart = place(*one).distance(place(*other));
+                assert!(apart > CLEARANCE, "#{one} and #{other}: {apart} m");
+            }
+        }
+    }
+
+    #[test]
+    fn kept_standins_come_back_in_their_region_and_are_reported() {
+        let mut w = world();
+        let home = w.main_region.expect("region");
+        let rose = w.new_standin(true).expect("made");
+        let other = w.new_standin(false).expect("made");
+        w.rename_standin(rose, "Rose").expect("named");
+        w.set_standin_hidden(other, true).expect("hidden");
+        w.set_standin_view(rose, Some([0.5, 0.1, 2.0]));
+        let kept = w.saved_standins();
+        let text = serde_json::to_string(&kept).expect("serialised");
+
+        // another session, starting in another region
+        let mut w = world();
+        w.main_region = Some(home + 1);
+        w.restore_standins(serde_json::from_str(&text).expect("read back"));
+        w.update_standins(0.02);
+        assert_eq!(w.take_standin_arrival(), None, "none here");
+        assert!(w.standin_list().iter().all(|s| !s.3), "a follower stays where kept");
+        assert_eq!(w.saved_standins(), kept);
+        // going there finds them
+        w.main_region = Some(home);
+        w.teleporting = true;
+        w.update_standins(0.02);
+        w.teleporting = false;
+        w.update_standins(0.02);
+        let arrival = w.take_standin_arrival().expect("reported");
+        assert_eq!((arrival.came, arrival.found), (vec![], vec![rose, other]));
+        assert_eq!(w.find_standin("rose"), Some(rose));
+        assert_eq!(w.standin_view(rose), Some([0.5, 0.1, 2.0]));
+        // then the follower comes along and is said to
+        w.teleporting = true;
+        w.update_standins(0.02);
+        w.main_region = Some(home + 1);
+        w.teleporting = false;
+        w.update_standins(0.02);
+        let arrival = w.take_standin_arrival().expect("reported");
+        assert_eq!((arrival.came, arrival.found), (vec![rose], vec![]));
+        assert_eq!(w.new_standin(false), Ok(other + 1), "numbers go on");
+    }
+
+    fn worn_by(w: &World, number: u32) -> usize {
+        let id = w.standin_id(number).expect("listed");
+        let idx = w.objects.index_of_uuid(&id).expect("drawn");
+        w.objects.children_of(&w.objects.get(idx).expect("object").key).len()
+    }
+
+    fn appearance(values: Vec<u8>) -> (aurora_net::AvatarAppearance, u64) {
+        (
+            aurora_net::AvatarAppearance {
+                avatar_id: Uuid::nil(),
+                texture_entry: None,
+                visual_params: values,
+                cof_version: 1,
+                appearance_version: 1,
+                hover_height: 0.0,
+                attachments: Vec::new(),
+            },
+            1,
+        )
+    }
+
+    #[test]
+    fn each_standin_keeps_what_it_was_dressed_in() {
+        let mut w = world();
+        let me = w.agent_id;
+        w.appearances.insert(me, appearance(vec![1, 2, 3]));
+        let region = w.main_region.expect("region");
+        let own = w.objects.index_of_uuid(&me).expect("us");
+        let hat = w.objects.index_of_uuid(&Uuid::from_u128(u128::from(HAT))).expect("hat");
+        let hat_key = w.objects.get(hat).expect("hat").key;
+        w.gltf_overrides.insert(hat_key, Arc::from(Vec::new()));
+        let first = w.new_standin(false).expect("made");
+        assert_eq!(worn_by(&w, first), 1, "the hat");
+        assert!(w.gltf_overrides.keys().any(|k| k.region == PREVIEW_REGION), "override copied");
+        // we put on a glove and change our shape
+        let mut glove = super::super::mirror::copy_of(
+            w.objects.get(hat).expect("hat"),
+            // (an id like a real one: small ones can meet under the xor)
+            Uuid::from_u128(0x9E37_79B9_7F4A_7C15_F39C_C060_5CED_C834),
+            70_002,
+            0,
+        );
+        glove.parent_id = w.objects.get(own).expect("us").key.local_id;
+        glove.state = 3 << 4;
+        w.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle: region,
+            objects: vec![glove],
+        });
+        w.appearances.insert(me, appearance(vec![9, 9]));
+        for _ in 0..10 {
+            w.update_standins(0.2);
+        }
+        let id = w.standin_id(first).expect("listed");
+        assert_eq!(worn_by(&w, first), 1, "the prior one keeps its outfit");
+        assert_eq!(w.visual_params(&id), Some(&[1u8, 2, 3][..]), "and its shape");
+        // a new one is dressed as we are now
+        let second = w.new_standin(false).expect("made");
+        assert_eq!(worn_by(&w, second), 2, "hat and glove");
+        let other = w.standin_id(second).expect("listed");
+        assert_eq!(w.visual_params(&other), Some(&[9u8, 9][..]));
+        assert_eq!(w.visual_params(&id), Some(&[1u8, 2, 3][..]), "still");
+        // new while one is adopted: dressed as it is, not as we are
+        w.adopt_standin(first).expect("adopted");
+        let third = w.new_standin(false).expect("made");
+        assert_eq!(worn_by(&w, third), 1);
+        assert_eq!(w.visual_params(&w.standin_id(third).expect("listed")), Some(&[1u8, 2, 3][..]));
+        w.release_standin();
+        // a duplicate is dressed as its source
+        let copy = w.duplicate_standin(first).expect("duplicated");
+        assert_eq!(worn_by(&w, copy), 1);
+        let copy_second = w.duplicate_standin(second).expect("duplicated");
+        assert_eq!(worn_by(&w, copy_second), 2);
+        // "dress as me" brings one up to date
+        w.dress_standin_as_me(first).expect("dressed");
+        assert_eq!(worn_by(&w, first), 2);
+        assert_eq!(w.visual_params(&id), Some(&[9u8, 9][..]));
+        assert_eq!(worn_by(&w, third), 1, "the others are left");
+    }
+
+    #[test]
+    fn our_global_place_does_not_follow_the_standin() {
+        let mut w = world();
+        let ours = w.agent_global();
+        let n = w.new_standin(false).expect("made");
+        w.adopt_standin(n).expect("adopted");
+        for _ in 0..30 {
+            w.drive_standin(&walk(), false, None, 0.033, true);
+        }
+        assert_eq!(w.agent_global(), ours);
+    }
+
+    #[test]
+    fn a_standin_stands_on_the_floor_given() {
+        let mut w = world();
+        let n = w.new_standin(false).expect("made");
+        let half = w.standin_half(n);
+        assert_eq!(w.unsettled_standins().len(), 1);
+        w.settle_standin(n, Some(30.0));
+        assert!((at(&w, n).z - (30.0 + half)).abs() < 0.01);
+        assert!(w.unsettled_standins().is_empty());
+        w.adopt_standin(n).expect("adopted");
+        for _ in 0..30 {
+            w.drive_standin(&walk(), false, Some(30.0), 0.033, true);
+        }
+        assert!((w.agent.position.z - (30.0 + half)).abs() < 0.01, "walks on it");
+        for _ in 0..90 {
+            w.drive_standin(&walk(), false, Some(20.0), 0.033, true);
+        }
+        assert!((w.agent.position.z - (20.0 + half)).abs() < 0.01, "falls off its edge");
+    }
+
+    #[test]
+    fn a_follower_waits_for_the_new_land_before_it_is_put_down() {
+        let mut w = world();
+        let follower = w.new_standin(true).expect("made");
+        w.settle_standin(follower, None);
+        w.teleporting = true;
+        w.update_standins(0.02);
+        w.update_standins(0.02);
+        let there = w.main_region.expect("region") + 1;
+        w.ensure_region(there, (256, 256));
+        w.main_region = Some(there);
+        w.agent = AgentState::standing_at(Vec3::new(40.0, 40.0, 25.0), 0.0);
+        w.teleporting = false;
+        w.update_standins(0.02);
+        assert!(w.unsettled_standins().is_empty(), "just arrived");
+        for _ in 0..40 {
+            w.update_standins(0.1);
+        }
+        assert!(w.unsettled_standins().is_empty(), "the land has not come: its height is a 0");
+        // (the test's regions share one place: whichever is found must know it)
+        for region in w.regions.values_mut() {
+            region.heightmap.patch_received.fill(true);
+        }
+        let position = w.agent.position;
+        assert!(w.terrain_known(position));
+        assert_eq!(w.unsettled_standins().len(), 1, "now it can stand on it");
+        w.settle_standin(follower, Some(25.0));
+        assert!(w.unsettled_standins().is_empty());
+    }
+
+    #[test]
+    fn a_floor_that_loads_late_lifts_a_follower_but_never_lowers_it() {
+        let mut w = world();
+        let n = w.new_standin(true).expect("made");
+        let half = w.standin_half(n);
+        w.standins.list[0].arrival_wait = Some(0.0);
+        // (the land, a little below where it was brought to)
+        w.settle_standin(n, Some(23.2));
+        assert!((at(&w, n).z - (23.2 + half)).abs() < 0.01, "on the ground first");
+        assert!(w.rechecks_due().is_empty(), "not at once");
+        w.update_standins(1.1);
+        let due = w.rechecks_due();
+        assert_eq!(due.len(), 1);
+        assert!(due[0].1.z > 20.0, "it looks from where it was brought to");
+        w.recheck_standin(n, Some(24.0));
+        assert!((at(&w, n).z - (24.0 + half)).abs() < 0.01, "lifted onto the platform");
+        assert!(w.rechecks_due().is_empty());
+        w.update_standins(1.1);
+        w.recheck_standin(n, Some(2.0));
+        assert!((at(&w, n).z - (24.0 + half)).abs() < 0.01, "not lowered");
+        for _ in 0..40 {
+            w.update_standins(1.0);
+        }
+        assert!(w.rechecks_due().is_empty(), "it stops looking");
+    }
+
+    #[test]
+    fn a_standins_root_stands_half_its_own_height_above_the_floor() {
+        let mut w = world();
+        let me = w.agent_id;
+        let own = w.objects.index_of_uuid(&me).expect("us");
+        w.objects.get_mut(own).expect("us").scale.z = 1.6;
+        let short = w.new_standin(false).expect("made");
+        assert!((w.standin_half(short) - 0.8).abs() < 1e-4);
+        w.settle_standin(short, Some(10.0));
+        assert!((at(&w, short).z - 10.8).abs() < 0.01);
+        // we grow; it keeps its height until it is dressed as we are
+        w.objects.get_mut(own).expect("us").scale.z = 2.2;
+        let tall = w.new_standin(false).expect("made");
+        assert!((w.standin_half(tall) - 1.1).abs() < 1e-4);
+        assert!((w.standin_half(short) - 0.8).abs() < 1e-4);
+        w.dress_standin_as_me(short).expect("dressed");
+        assert!((w.standin_half(short) - 1.1).abs() < 1e-4);
+        assert!((at(&w, short).z - 11.1).abs() < 0.01, "it rose with its body: feet on the floor");
+        // adopted, the same
+        w.adopt_standin(tall).expect("adopted");
+        w.objects.get_mut(own).expect("us").scale.z = 1.6;
+        let before = w.agent.position.z;
+        w.dress_standin_as_me(tall).expect("dressed");
+        assert!((w.agent.position.z - (before - 0.3)).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_standin_has_a_hover_height_of_its_own() {
+        let mut w = world();
+        let a = w.new_standin(false).expect("made");
+        let b = w.new_standin(false).expect("made");
+        let (ida, idb) = (w.standin_id(a).expect("listed"), w.standin_id(b).expect("listed"));
+        let ours = w.appearance_hover(&ida);
+        w.set_standin_hover(a, 0.4).expect("set");
+        assert!((w.appearance_hover(&ida) - 0.4).abs() < 1e-6);
+        assert!((w.appearance_hover(&idb) - ours).abs() < 1e-6, "the other keeps its own");
+        w.set_standin_hover(a, 99.0).expect("set");
+        assert!(w.standin_hover_height(a).expect("a") <= super::super::hover_height::MAX);
+    }
+
+    #[test]
+    fn a_follower_begins_at_our_height_and_waits_rather_than_drop_through_a_missing_floor() {
+        let mut w = world();
+        let follower = w.new_standin(true).expect("made");
+        w.settle_standin(follower, Some(5.0));
+        assert!(at(&w, follower).z < 7.0);
+        w.teleporting = true;
+        w.update_standins(0.02);
+        w.update_standins(0.02);
+        let there = w.main_region.expect("region") + 1;
+        w.ensure_region(there, (256, 256));
+        w.main_region = Some(there);
+        w.agent = AgentState::standing_at(Vec3::new(40.0, 40.0, 25.0), 0.0);
+        w.teleporting = false;
+        w.update_standins(0.02);
+        assert!((at(&w, follower).z - 25.0).abs() < 0.01, "at our height, not where it stood before");
+        for _ in 0..40 {
+            w.update_standins(0.1);
+        }
+        for region in w.regions.values_mut() {
+            region.heightmap.patch_received.fill(true);
+        }
+        assert_eq!(w.unsettled_standins().len(), 1);
+        // only the land is known, far below the platform we stand on
+        w.settle_standin(follower, Some(2.0));
+        assert!(
+            (at(&w, follower).z - 25.0).abs() < 0.01,
+            "it does not drop to land under the platform"
+        );
+        // the platform comes: it stands on it
+        let half = w.standin_half(follower);
+        w.recheck_standin(follower, Some(25.0 - half));
+        assert!((at(&w, follower).z - 25.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_double_click_moves_the_adopted_standin_and_us_not() {
+        let mut w = world();
+        let ours = w.agent_global();
+        let n = w.new_standin(false).expect("made");
+        w.adopt_standin(n).expect("adopted");
+        let half = w.standin_half(n);
+        w.move_adopted_standin(Vec3::new(60.0, 70.0, 22.0));
+        assert!(w.agent.position.distance(Vec3::new(60.0, 70.0, 22.0 + half)) < 0.01);
+        w.update_standins(0.02);
+        assert_eq!(w.agent_global(), ours);
+    }
+
+    #[test]
+    fn nothing_is_made_before_we_have_arrived() {
+        let mut w = world();
+        w.movement_complete = false;
+        assert_eq!(w.new_standin(false), Err(Refusal::NotReady));
+    }
+}

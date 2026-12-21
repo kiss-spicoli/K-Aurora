@@ -484,6 +484,8 @@ pub struct MediaFrame<'a> {
 pub struct MediaManager {
     /// Picking keeps CLICK_ACTION_IGNORE selectable while tools are open.
     pub build_mode: bool,
+    /// What refuses input and reports while a stand-in is driven.
+    pub gate: std::sync::Arc<aurora_net::hold::Gate>,
     paths: Option<PluginPaths>,
     paths_for: Option<String>,
     pack_dir: Option<std::path::PathBuf>,
@@ -546,6 +548,7 @@ impl Default for MediaManager {
         let (nav_tx, nav_rx) = crossbeam_channel::unbounded();
         MediaManager {
             build_mode: false,
+            gate: Default::default(),
             paths: None,
             paths_for: None,
             pack_dir: None,

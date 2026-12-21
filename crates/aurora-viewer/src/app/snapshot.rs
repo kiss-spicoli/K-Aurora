@@ -1075,7 +1075,8 @@ impl App {
 
     /// "Post" (LLPanelSnapshotProfile::onSend): the held photo or a new one.
     fn photo_to_profile(&mut self, renderer: &Renderer) {
-        if self.photo_busy() {
+        // (one already under way when a stand-in is adopted goes on)
+        if self.photo_busy() || !self.net.pass_web(aurora_net::hold::WebUse::ProfileUpload) {
             return;
         }
         if let Some(held) = &self.snapshots.held {

@@ -258,6 +258,7 @@ mod dev_toolbox;
 mod folders;
 mod hover_pick;
 mod legacy_lists;
+mod standins;
 mod texture_picker;
 mod typing_pointer;
 mod window_drag_cursor;
@@ -604,6 +605,8 @@ pub struct App {
     skin: Skin,
     palette: Palette,
     net: NetClient,
+    /// What goes with an adopted local stand-in (app/standins.rs).
+    standins: standins::StandInSession,
     gfx: Option<Gfx>,
     /// The restored size, position and maximize state before fullscreen.
     fullscreen_restore: Option<WindowedGeometry>,
@@ -2366,6 +2369,7 @@ impl App {
             skin,
             palette,
             net,
+            standins: Default::default(),
             gfx: None,
             fullscreen_restore: None,
             fullscreen_applied: false,
@@ -4372,6 +4376,7 @@ impl App {
     }
 
     fn back_to_login(&mut self, error: Option<String>) {
+        self.end_standin_session();
         // FSFloaterPoseStand::onClose for the departing account: its AO back on
         // before the settings are saved and the account state replaced
         self.close_pose_stand();
@@ -8475,6 +8480,9 @@ impl App {
         if action == ui::exit::Action::Quit {
             self.hide_windows_for_exit();
         }
+        if action != ui::exit::Action::Cancel {
+            self.end_standin_session();
+        }
         if self.in_world() && !self.demo {
             self.record_inventory_logout();
             self.want_scene_capture = true;
@@ -8486,6 +8494,7 @@ impl App {
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        self.end_standin_session();
         // no frame is drawn from here on (Jobs::run_skipped_at_quit)
         self.scene.jobs.no_more_frames();
         self.hide_windows_for_exit();
@@ -9293,12 +9302,15 @@ impl App {
             .map(|h| glam::DVec3::new((h >> 32) as f64, (h & 0xffff_ffff) as f64, 0.0))
             .unwrap_or_default();
         let global = |p: Vec3| origin + p.as_dvec3();
-        let cam_rot = crate::voice::listener_rotation(self.camera.view());
+        // the voice server hears us where our avatar and its camera are,
+        // whoever is driven
+        let ears = self.standins.home.as_ref().unwrap_or(&self.camera);
+        let (ears_at, cam_rot) = (ears.position, crate::voice::listener_rotation(ears.view()));
         let grid = match self.settings.grid {
             crate::settings::GridChoice::SecondLifeBeta => "aditi",
             _ => "agni",
         };
-        let transmit = self.talking();
+        let transmit = self.talking() && self.world.adopted_standin().is_none();
         let regions: Vec<_> = self
             .world
             .regions
@@ -9330,8 +9342,8 @@ impl App {
             ear: self.settings.audio.voice_ear,
             transmit,
             stop_mic_when_muted: self.settings.audio.stop_mic_when_muted,
-            avatar: (global(self.world.agent.position), self.world.agent.body_rotation()),
-            listener: (global(self.camera.position), cam_rot),
+            avatar: (global(self.world.own_agent().position), self.world.own_agent().body_rotation()),
+            listener: (global(ears_at), cam_rot),
             placed: self.world.agent_placed(),
             call: self.world.calls.active.as_ref().and_then(|c| c.channel.as_ref()),
             regions: &regions,
@@ -13028,6 +13040,7 @@ impl App {
         {
             self.input = input;
         }
+        self.standin_keys();
         self.update_autopilot(dt);
         self.update_selection_turn(dt);
         self.vr_update_body_follow(typing, dt);
@@ -13075,7 +13088,12 @@ impl App {
                 |key| build.is_selected(key),
                 |idx| scene.drawable_damping_view(idx),
             );
-            if self.demo && self.demo_link_cfg.is_some() {
+            if self.world.adopted_standin().is_some() {
+                // no simulator moves a stand-in
+                let floor = self.adopted_floor();
+                let input = self.standin_drive_input();
+                self.world.drive_standin(&input, ml, floor, dt, self.settings.automatic_land);
+            } else if self.demo && self.demo_link_cfg.is_some() {
                 // offline through a simulated link, as on a grid
                 self.drive_demo_link(ml, dt);
             } else if self.demo {
@@ -13101,7 +13119,9 @@ impl App {
                     self.world.predict_agent(motion.time_dilation, motion.packet_age());
                 }
             }
-            self.update_own_prediction(ml, dt);
+            if self.world.adopted_standin().is_none() {
+                self.update_own_prediction(ml, dt);
+            }
             let camera_distance = self.camera.position.distance(self.world.agent.position);
             let yaw_before_update = self.world.agent.yaw;
             self.world.agent.update(&self.input, ml, dt, camera_distance);
@@ -13117,6 +13137,7 @@ impl App {
             {
                 crate::demo::grounding::update_motion(&mut self.world, &self.scene, self.frame_count, &mode, &self.input);
             }
+            self.standin_frame(dt);
             // seated, the agent's position is the one its seat gives it: the
             // map, the radar, the location bar and the voice read it
             if self.world.agent.seated
@@ -13149,7 +13170,7 @@ impl App {
                 eye_offset: None,
                 eye_midpoint: None,
                 follow_joint_offset: None,
-                head_offset: self.scene.head_offset(&self.world, &self.world.agent_id),
+                head_offset: self.scene.head_offset(&self.world, &self.world.driven_id()),
                 draw_distance: self.settings.draw_distance,
                 region_width: self.world.main().map_or(256.0, |r| r.heightmap.size_x as f32),
             };
@@ -16882,6 +16903,7 @@ impl App {
         self.crash_state(&gfx.renderer, &gfx.window);
         self.gpu_stall_frame(&gfx.renderer);
         self.gfx = Some(gfx);
+        self.standin_demo_click();
         if let Some(safe) = self.gpu_stall.recover.take() {
             if !self.recover_from_gpu_loss(event_loop, safe) {
                 crate::crash::gpu_lost();
@@ -18877,6 +18899,7 @@ impl App {
                 self.flush_build();
             }
             BarAction::Logout => {
+                self.end_standin_session();
                 self.ik_editor.stop_editing();
                 self.want_scene_capture = true;
                 self.release_bridge();
@@ -21237,6 +21260,9 @@ impl App {
                     )
                 };
                 let tg = crate::frame_profile::step("tags_names", tg);
+                if !bare && avatar_tags == ui::hud::AvatarTags::Shown && !self.camera.mouselook() {
+                    self.standin_tags(&ctx, &p, projector);
+                }
                 ui::contact_markers::draw(
                     &ctx,
                     &p,
@@ -23355,6 +23381,7 @@ impl App {
                 }
                 self.toolbar_notecard_ui(&ctx, &p);
                 self.object_menu_ui(&ctx, &p);
+                self.standin_windows(&ctx, &p);
                 self.avatar_textures.show(&ctx, &p, &self.world, &self.ui_images);
                 self.object_profile_window(&ctx, &p);
 

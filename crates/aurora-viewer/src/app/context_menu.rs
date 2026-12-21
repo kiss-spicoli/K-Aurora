@@ -170,6 +170,12 @@ impl App {
         let Some((picked, point)) = self.menu_pick() else {
             return;
         };
+        // a local stand-in has a menu of its own (app/standins.rs)
+        let clicked =
+            picked.and_then(|idx| ui::context::wearer(&self.world, idx).or_else(|| self.world.objects.get(idx).map(|o| o.full_id)));
+        if self.standin_right_click(clicked) {
+            return;
+        }
         // the copies of us (the animation editor's mirror, the Fit lab's
         // mannequins) are no one: no menu on them nor
         // on what it wears

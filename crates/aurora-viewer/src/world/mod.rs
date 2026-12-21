@@ -237,6 +237,7 @@ pub mod social;
 pub mod social_history;
 pub mod sound_parcels;
 pub mod staff;
+pub mod standins;
 pub mod status;
 pub mod suitcase;
 pub mod system_messages;
@@ -918,6 +919,8 @@ pub struct World {
     ao_preview: Option<ao_preview::AoPreview>,
     /// LiveMesh's Fit lab: mannequins dressed as our avatar (mannequins.rs).
     fit_lab: mannequins::FitLab,
+    /// The local stand-ins that can be adopted (standins.rs).
+    standins: standins::StandIns,
     /// Interface sounds to play (drained by the app).
     pub ui_sounds: Vec<UiSound>,
     /// Conversation messages received (their sound depends on the IM modes).
@@ -1439,6 +1442,7 @@ impl World {
             mirror: None,
             ao_preview: None,
             fit_lab: Default::default(),
+            standins: Default::default(),
             social: social::Social::default(),
             contact_sets: Default::default(),
             avatar_marks: Default::default(),
@@ -2066,7 +2070,8 @@ impl World {
     /// Our global position (meters), for picks.
     pub fn agent_global(&self) -> Option<glam::DVec3> {
         let (x, y) = self.main_origin()?;
-        let p = self.agent.position;
+        // the logged-in avatar's, whoever is driven
+        let p = self.own_agent().position;
         Some(glam::DVec3::new(x as f64 + p.x as f64, y as f64 + p.y as f64, p.z as f64))
     }
 
@@ -2321,6 +2326,20 @@ impl World {
             }
         }
         None
+    }
+
+    /// Whether the land under `p` has been received (else its height is 0).
+    pub fn terrain_known(&self, p: Vec3) -> bool {
+        for r in self.regions.values() {
+            let Some(off) = self.region_offset(r.handle) else { continue };
+            let (lx, ly) = (p.x - off.x, p.y - off.y);
+            let h = &r.heightmap;
+            if lx >= 0.0 && ly >= 0.0 && lx < h.size_x as f32 && ly < h.size_y as f32 {
+                let patch = (ly as u32 / 16) * h.patches_x + lx as u32 / 16;
+                return h.patch_received.get(patch as usize).copied().unwrap_or(false);
+            }
+        }
+        false
     }
 
     /// Lowest height the centre of an avatar can be drawn at, `local` being
@@ -2679,6 +2698,10 @@ impl World {
     /// constraints. The default Firestorm crossing fix is disabled, so known
     /// neighboring regions do not impose a separate prediction time limit.
     pub fn predict_agent(&mut self, time_dilation: f32, packet_age: f32) {
+        // (a driven stand-in has no simulator, and ours is told to stand)
+        if self.adopted_standin().is_some() {
+            return;
+        }
         // (a border crossing does not stop the agent while the new region
         // completes the move)
         if !self.agent.has_local_control() || !(self.movement_complete || self.crossing) {
@@ -3280,6 +3303,9 @@ impl World {
         if let Some(values) = self.mannequin_params(avatar) {
             return Some(values);
         }
+        if let Some(values) = self.standin_params(avatar) {
+            return Some(values);
+        }
         let avatar = &self.appearance_of(avatar);
         if *avatar == self.agent_id
             && let Some(values) = &self.shape_preview
@@ -3350,6 +3376,9 @@ impl World {
 
     /// Hover height of an avatar's last appearance (m).
     pub fn appearance_hover(&self, avatar: &Uuid) -> f32 {
+        if let Some(hover) = self.standin_hover(avatar) {
+            return hover;
+        }
         let avatar = &self.appearance_of(avatar);
         if *avatar == self.agent_id {
             return if self.hover_height_available() {
@@ -3599,6 +3628,9 @@ impl World {
         if let Some(generation) = self.mannequin_generation(avatar) {
             return generation;
         }
+        if let Some(generation) = self.standin_generation(avatar) {
+            return generation + self.bake_refreshes.get(avatar).copied().unwrap_or(0);
+        }
         let avatar = &self.appearance_of(avatar);
         self.shown_appearance(avatar).map(|(_, g)| *g).unwrap_or(0)
             + self.bake_refreshes.get(avatar).copied().unwrap_or(0)
@@ -3650,6 +3682,9 @@ impl World {
     /// Baked texture id for an avatar (by object index) and TE slot.
     pub fn bake_texture(&self, avatar_idx: usize, te_index: usize) -> Option<Uuid> {
         let o = self.objects.get(avatar_idx)?;
+        if let Some(bake) = self.standin_bake(&o.full_id, te_index) {
+            return bake;
+        }
         if self.is_local_copy(&o.full_id) {
             return self.bake_texture(self.objects.index_of_uuid(&self.agent_id)?, te_index);
         }
@@ -3665,6 +3700,9 @@ impl World {
     /// as last sent, else the server's.
     pub fn worn_bake_texture(&self, avatar_idx: usize, te_index: usize) -> Option<Uuid> {
         let o = self.objects.get(avatar_idx)?;
+        if let Some(bake) = self.standin_bake(&o.full_id, te_index) {
+            return bake;
+        }
         if self.is_mirror(&o.full_id) {
             return self.worn_bake_texture(self.objects.index_of_uuid(&self.agent_id)?, te_index);
         }
@@ -3678,6 +3716,9 @@ impl World {
 
     pub fn server_bake_texture(&self, avatar_idx: usize, te_index: usize) -> Option<Uuid> {
         let o = self.objects.get(avatar_idx)?;
+        if let Some(bake) = self.standin_bake(&o.full_id, te_index) {
+            return bake;
+        }
         if self.is_local_copy(&o.full_id) {
             return self.server_bake_texture(self.objects.index_of_uuid(&self.agent_id)?, te_index);
         }
@@ -3705,7 +3746,7 @@ impl World {
     /// Apply one network event. Returns events the app layer must handle.
     pub fn apply(&mut self, ev: NetEvent) -> Option<NetEvent> {
         self.received = None;
-        self.apply_event(ev)
+        self.with_real_agent(|w| w.apply_event(ev))
     }
 
     /// `apply` of an event the network read at `received`: the motion of
@@ -3714,7 +3755,7 @@ impl World {
     /// Firestorm takes the frame time, `mLastInterpUpdateSecs`).
     pub fn apply_received(&mut self, ev: NetEvent, received: Instant) -> Option<NetEvent> {
         self.received = Some(received);
-        let out = self.apply_event(ev);
+        let out = self.with_real_agent(|w| w.apply_event(ev));
         self.received = None;
         out
     }
@@ -7415,7 +7456,7 @@ impl World {
                 continue;
             }
             let id = o.full_id;
-            let is_self = id == self.agent_id && self.agent.has_local_control();
+            let is_self = id == self.agent_id && self.own_agent().has_local_control();
             // the walk the simulator signals (mSignaledAnimations), ours
             // with Aurora's movement
             let walking = step_back && {
@@ -7427,7 +7468,7 @@ impl World {
                 signals.iter().any(|a| a.id == crate::own_motion::ANIM_WALK)
             };
             let input = if is_self {
-                let a = &self.agent;
+                let a = self.own_agent();
                 // (with Aurora's movement, the velocity it is drawn at)
                 let velocity = a.drawn_velocity();
                 body::Input {
@@ -7500,6 +7541,9 @@ impl World {
     }
 
     pub fn animations_of(&self, owner: &Uuid) -> &[PlayingAnimation] {
+        if let Some(playing) = self.standin_animations(owner) {
+            return playing;
+        }
         if let Some(playing) = self.mannequin_animations(owner) {
             return playing;
         }

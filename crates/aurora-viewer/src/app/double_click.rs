@@ -58,6 +58,10 @@ impl App {
     /// avatar's own body took theirs before).
     pub(super) fn double_click_ground(&mut self, point: Vec3) {
         let action = self.double_click_action();
+        // a stand-in is driven: it goes there, whatever the region would say
+        if self.standin_double_click(point, action) {
+            return;
+        }
         if self.demo && std::env::var_os("AURORA_DEMO_DOUBLECLICK").is_some() {
             log::info!("demo double click: {action:?} at {point:?}");
         }

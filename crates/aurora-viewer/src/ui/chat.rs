@@ -1210,13 +1210,21 @@ pub fn chat_type_trigger(text: &mut String, chat_type: ChatType) -> ChatType {
 /// after it (FSNearbyChat::handleChatBarKeystroke and
 /// LLFloaterIMNearbyChat::onChatBoxKeystroke, matchChatTypeTrigger).
 pub fn complete_chat_type_trigger(prefix: &str) -> Option<&'static str> {
-    if prefix.len() < 2 {
+    // Aurora: "/s" could as well begin "/standin": nothing is chosen for it
+    if prefix.len() < 2 || prefix.eq_ignore_ascii_case("/s") {
         return None;
     }
     CHAT_TYPE_TRIGGERS
         .iter()
         .map(|(trigger, _)| *trigger)
         .find(|trigger| trigger.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)))
+}
+
+/// Aurora: the chat command a "/" line begins, offered like a gesture.
+pub fn complete_command(prefix: &str) -> Option<&'static str> {
+    let command = "/standin";
+    let begins = |head: &str| head.eq_ignore_ascii_case(prefix);
+    (prefix.len() >= 3 && command.get(..prefix.len()).is_some_and(begins)).then_some(command)
 }
 
 /// A MU* pose as an emote, when ":" stands for "/me" (AllowMUpose):
@@ -8000,7 +8008,12 @@ mod tests {
 
     #[test]
     fn chat_type_triggers_complete_from_two_letters() {
-        assert_eq!(complete_chat_type_trigger("/s"), Some("/shout"));
+        assert_eq!(complete_chat_type_trigger("/s"), None, "shout or stand-in");
+        assert_eq!(complete_chat_type_trigger("/sh"), Some("/shout"));
+        assert_eq!(complete_command("/st"), Some("/standin"));
+        assert_eq!(complete_command("/STANDI"), Some("/standin"));
+        assert_eq!(complete_command("/standu"), None);
+        assert_eq!(complete_command("/s"), None);
         assert_eq!(complete_chat_type_trigger("/WH"), Some("/whisper"));
         assert_eq!(complete_chat_type_trigger("/shout"), Some("/shout"));
         assert_eq!(complete_chat_type_trigger("/"), None);
