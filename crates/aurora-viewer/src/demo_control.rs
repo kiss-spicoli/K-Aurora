@@ -34,6 +34,9 @@ pub enum Command {
     Water(String, serde_json::Value),
     Camera(CameraVerb),
     Get(Query),
+    /// A line of the stand-in verbs (`standin_verb.rs`), carried out by
+    /// `App::standin_verb`.
+    Standin(String),
     Capture(PathBuf),
     Quit,
 }
@@ -148,6 +151,11 @@ impl Control {
 }
 
 fn parse(line: &str) -> Result<Command, String> {
+    // the stand-in verbs read their own lines (`avatar standin ...`, `get avatar.standin.*`),
+    // before `get` takes the others
+    if crate::standin_verb::parse(line).is_some() {
+        return Ok(Command::Standin(line.to_owned()));
+    }
     let (verb, rest) = line.split_once(' ').unwrap_or((line, ""));
     let rest = rest.trim();
     match verb {
@@ -771,6 +779,17 @@ mod tests {
         assert_eq!(refused("camera move 1 2 3"), "unit missing: write x_m=<n>");
         assert!(parse("camera look").is_err());
         assert!(parse("get").is_err());
+    }
+
+    #[test]
+    fn a_stand_in_line_goes_to_the_stand_in_verbs() {
+        assert_eq!(
+            parse("get avatar.standin.list"),
+            Ok(Command::Standin("get avatar.standin.list".into()))
+        );
+        // a line that is not theirs still reads as before
+        assert_eq!(parse("get camera.fov"), Ok(Command::Get(Query::Setting("camera.fov".into()))));
+        assert!(parse("avatar wave").is_err());
     }
 
     #[test]

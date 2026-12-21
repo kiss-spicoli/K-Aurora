@@ -161,7 +161,6 @@ impl App {
     /// One line of the file control channel (`standin_verb.rs`): None when it
     /// is not ours, else the answer line, `ok ...` or `error ...`. A verb
     /// addresses stand-ins only.
-    #[allow(dead_code)] // called by the file channel once feat/demo-control is merged
     pub(super) fn standin_verb(&mut self, line: &str) -> Option<String> {
         let parsed = crate::standin_verb::parse(line)?;
         let verb = match parsed {

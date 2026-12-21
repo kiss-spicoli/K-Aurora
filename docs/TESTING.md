@@ -5967,6 +5967,9 @@ both open states and the selection count. Capture at frame 620.
   no look puts it back (the Reference toggle does not). A scenario that holds
   the view answers `error camera: camera is held`. A line that is wrong
   answers `error <line>: <reason>`.
+  A line of the stand-in verbs (`avatar standin ...`, `get avatar.standin.*`, read by
+  `standin_verb.rs`) goes to them and is answered with their own `ok ...` or
+  `error ...` line.
 - **`AURORA_DEMO_SKY_FLAGS=<flags>|none`**: the settings flags of the EEP
   day `AURORA_DEMO_SKY` gives the region (0 by default): 1 no copy, 2 no
   modify, 4 no transfer, 8 no save, added up; `none` leaves the `flags` key

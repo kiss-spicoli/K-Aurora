@@ -3096,6 +3096,11 @@ impl App {
                         Err(e) => control.answer(&format!("error get {key}: {e}")),
                     }
                 }
+                Command::Standin(line) => {
+                    // (the answer is the stand-in verb's own line, `ok ...` or `error ...`)
+                    let answer = self.standin_verb(&line).unwrap_or_else(|| format!("error {line}: unknown command"));
+                    control.answer(&answer);
+                }
                 Command::Capture(file) => {
                     if let Some((files, _)) = &mut self.capture {
                         control.answer(&format!("ok capture {}", file.display()));
