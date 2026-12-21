@@ -5893,6 +5893,24 @@ both open states and the selection count. Capture at frame 620.
   `underwater_fog_mod`, `fresnel_scale`, `fresnel_offset`,
   `blur_multiplier` (numbers), `wave1`, `wave2` (`[x,y]`, the normal map's
   scroll; `[0,0]` holds the water still). The normal map has no control.
+  `get <key>` answers `ok <key> <json> <unit>` (`-` for none) with the live
+  value as JSON that `set` takes back: any settings path `set` takes
+  (`get camera.fov` is the setting in radians, not the camera's own view
+  angle, so a zoom does not show), `get sky <field>` and `get water <field>`
+  with the names of the writers, `get camera.position` (`x_m`, `y_m`, `z_m`,
+  metres, the main region's coordinates) and `get camera.orientation`
+  (`yaw_deg` compass degrees, 0 north and 90 east; `pitch_deg` up;
+  `roll_deg` 0). `camera aim yaw_deg=<n> pitch_deg=<n>`, `camera aim by
+  yaw_deg=<n> pitch_deg=<n>`, `camera aim sun|moon` (the body of the sky
+  drawn, above the horizon) and `camera aim point x_m=<n> y_m=<n> z_m=<n>`
+  turn the camera, `camera move x_m=<n> y_m=<n> z_m=<n>` and `camera move by
+  dx_m=<n> dy_m=<n> dz_m=<n>` place it; every number carries its unit in its
+  name, a bare number is an error, nothing is clamped, and the answer repeats
+  the resulting values (`ok camera aim moon yaw_deg=.. pitch_deg=..`). The
+  camera's place is not a setting: it is not written to `settings.json` and
+  no look puts it back (the Reference toggle does not). A scenario that holds
+  the view answers `error camera: camera is held`. A line that is wrong
+  answers `error <line>: <reason>`.
 - **`AURORA_DEMO_SKY_FLAGS=<flags>|none`**: the settings flags of the EEP
   day `AURORA_DEMO_SKY` gives the region (0 by default): 1 no copy, 2 no
   modify, 4 no transfer, 8 no save, added up; `none` leaves the `flags` key

@@ -3058,6 +3058,50 @@ impl App {
                         Err(e) => control.answer(&format!("error water {field}: {e}")),
                     }
                 }
+                Command::Camera(verb) => {
+                    // a scenario that holds the view (a fixed view, the sky view
+                    // of a capture, the projector) is not moved from here
+                    let held = self.camera.fixed_view.is_some()
+                        || self.demo_sky_view.is_some()
+                        || crate::demo::projector_camera(self.frame_count).is_some();
+                    let (sun, moon) = self.world.sky_directions;
+                    let view = crate::demo_control::camera_view(&verb, self.camera.position, self.camera.forward(), sun, moon);
+                    match view {
+                        _ if held => control.answer("error camera: camera is held"),
+                        Ok((eye, forward, answer)) => {
+                            // the focus stays as far from the eye as it was
+                            // (the depth of field follows it)
+                            let distance = (self.camera.target - self.camera.position).length().max(1.0);
+                            self.camera
+                                .set_view(eye, eye + forward * distance, &mut self.world.agent, &self.settings.camera);
+                            self.camera.snap();
+                            control.answer(&format!("ok {answer}"));
+                        }
+                        Err(e) => control.answer(&format!("error camera: {e}")),
+                    }
+                }
+                Command::Get(query) => {
+                    use crate::demo_control::Query;
+                    #[allow(unused_mut)]
+                    let (mut sky, mut water) = self.world.eep.current();
+                    let (key, found) = match &query {
+                        Query::Setting(path) => (path.clone(), crate::demo_control::get_setting(&self.settings, path)),
+                        Query::Sky(field) => (format!("sky {field}"), crate::demo_control::get_sky(&sky, field)),
+                        Query::Water(field) => (format!("water {field}"), crate::demo_control::get_water(&water, field)),
+                        Query::CameraPosition => (
+                            "camera.position".to_owned(),
+                            Ok((crate::demo_control::camera_position(self.camera.position), "m")),
+                        ),
+                        Query::CameraOrientation => (
+                            "camera.orientation".to_owned(),
+                            Ok((crate::demo_control::camera_orientation(self.camera.forward()), "deg")),
+                        ),
+                    };
+                    match found {
+                        Ok((value, unit)) => control.answer(&format!("ok {key} {value} {unit}")),
+                        Err(e) => control.answer(&format!("error get {key}: {e}")),
+                    }
+                }
                 Command::Capture(file) => {
                     if let Some((files, _)) = &mut self.capture {
                         control.answer(&format!("ok capture {}", file.display()));
