@@ -142,6 +142,9 @@ mod slurl_handoff;
 mod snapshot;
 mod spelling;
 mod splash;
+// read by no channel until feat/demo-control (the file channel) is merged
+#[allow(dead_code)]
+mod standin_verb;
 mod stream_title;
 mod sys_probe;
 mod system_info;

@@ -158,6 +158,134 @@ impl App {
         self.standin_save();
     }
 
+    /// One line of the file control channel (`standin_verb.rs`): None when it
+    /// is not ours, else the answer line, `ok ...` or `error ...`. A verb
+    /// addresses stand-ins only.
+    #[allow(dead_code)] // called by the file channel once feat/demo-control is merged
+    pub(super) fn standin_verb(&mut self, line: &str) -> Option<String> {
+        let parsed = crate::standin_verb::parse(line)?;
+        let verb = match parsed {
+            Ok(verb) => verb,
+            Err(reason) => return Some(format!("error {reason}")),
+        };
+        self.standin_demo_clips();
+        let answer = self.standin_verb_run(verb);
+        // the stand-ins are kept as they are after a verb, as after a command
+        if !matches!(answer, Ok(ref a) if a.starts_with("avatar.standin.")) {
+            self.standin_save();
+        }
+        Some(match answer {
+            Ok(words) => format!("ok {words}"),
+            Err(reason) => format!("error {reason}"),
+        })
+    }
+
+    fn standin_verb_run(&mut self, verb: crate::standin_verb::Verb) -> Result<String, String> {
+        use crate::standin_verb::Verb;
+        let known = |app: &Self, n: u32| {
+            if app.world.standin_name(n).is_some() {
+                Ok(())
+            } else {
+                Err(format!("no stand-in n={n}"))
+            }
+        };
+        let said = |r: Refusal, n: u32| match r {
+            Refusal::NoSuchStandIn => format!("no stand-in n={n}"),
+            Refusal::NotReady => "not ready: our avatar is not drawn yet".to_owned(),
+            Refusal::Full => "no room for another stand-in".to_owned(),
+            Refusal::NotHere => format!("stand-in n={n} is in another region"),
+            Refusal::BadName => "bad name: one word, not a number".to_owned(),
+            Refusal::NameTaken => "name taken".to_owned(),
+        };
+        match verb {
+            Verb::New { name, follow } => {
+                let n = self.world.new_standin(follow).map_err(|r| said(r, 0))?;
+                self.standins.last = Some(n);
+                if let Some(Err(r)) = name.map(|name| self.world.rename_standin(n, &name)) {
+                    let _ = self.delete_standin(n);
+                    return Err(said(r, n));
+                }
+                let name = self.world.standin_name(n).unwrap_or_default();
+                Ok(format!("avatar standin new n={n} name={name}"))
+            }
+            Verb::Duplicate(n) => {
+                known(self, n)?;
+                let new = self.world.duplicate_standin(n).map_err(|r| said(r, n))?;
+                self.standins.last = Some(new);
+                Ok(format!("avatar standin duplicate n={new} from={n}"))
+            }
+            Verb::Adopt(n) => {
+                known(self, n)?;
+                self.standins.last = Some(n);
+                self.adopt_standin(n).map_err(|r| said(r, n))?;
+                Ok(format!("avatar standin adopt n={n}"))
+            }
+            Verb::Release => {
+                self.release_standin();
+                Ok("avatar standin release".to_owned())
+            }
+            Verb::Delete(n) => {
+                known(self, n)?;
+                self.delete_standin(n).map_err(|r| said(r, n))?;
+                Ok(format!("avatar standin delete n={n}"))
+            }
+            Verb::Rename(n, name) => {
+                known(self, n)?;
+                self.world.rename_standin(n, &name).map_err(|r| said(r, n))?;
+                Ok(format!("avatar standin rename n={n} name={name}"))
+            }
+            Verb::Hide(n, hidden) => {
+                known(self, n)?;
+                self.hide_standin(n, hidden).map_err(|r| said(r, n))?;
+                Ok(format!("avatar standin {} n={n}", if hidden { "hide" } else { "show" }))
+            }
+            Verb::Follow(n, follow) => {
+                known(self, n)?;
+                self.world.set_standin_follow(n, follow).map_err(|r| said(r, n))?;
+                Ok(format!("avatar standin follow n={n} {}", if follow { "on" } else { "off" }))
+            }
+            Verb::Hover(n, height) => {
+                known(self, n)?;
+                let (min, max) = (crate::world::hover_height::MIN, crate::world::hover_height::MAX);
+                if !(min..=max).contains(&height) {
+                    return Err(format!("height_m out of range {min}..{max}"));
+                }
+                let old = self.world.standin_hover_height(n).unwrap_or(0.0);
+                self.world.set_standin_hover(n, height).map_err(|r| said(r, n))?;
+                Ok(format!("avatar standin hover n={n} height_m={height} old height_m={old}"))
+            }
+            Verb::Move(n, [x, y, z]) => {
+                known(self, n)?;
+                if self.world.adopted_standin() != Some(n) {
+                    return Err(format!("stand-in n={n} is not adopted"));
+                }
+                self.world.move_adopted_standin(Vec3::new(x, y, z));
+                self.standins.goto = None;
+                Ok(format!("avatar standin move n={n} x_m={x} y_m={y} z_m={z}"))
+            }
+            Verb::Dress(n) => {
+                known(self, n)?;
+                self.world.dress_standin_as_me(n).map_err(|r| said(r, n))?;
+                Ok(format!("avatar standin dress n={n}"))
+            }
+            Verb::List => {
+                let numbers: Vec<String> = self.world.standin_list().iter().map(|s| s.0.to_string()).collect();
+                Ok(format!("avatar.standin.list [{}] -", numbers.join(",")))
+            }
+            Verb::Position(n) => {
+                known(self, n)?;
+                let p = self
+                    .world
+                    .standin_place(n)
+                    .ok_or_else(|| format!("stand-in n={n} is in another region"))?;
+                Ok(format!(
+                    "avatar.standin.position n={n} {{\"x_m\":{},\"y_m\":{},\"z_m\":{}}} m",
+                    p.x, p.y, p.z
+                ))
+            }
+        }
+    }
+
     /// The stand-in a command names, or, with none named, the one last made
     /// or named (else the adopted one). It becomes the one last named.
     fn standin_target(&mut self, who: Option<&str>) -> Result<u32, Refusal> {
