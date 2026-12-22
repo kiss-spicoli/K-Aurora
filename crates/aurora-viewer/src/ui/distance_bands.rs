@@ -43,7 +43,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, bands: &mut DistanceBands, open: &
     let mut floater = Floater::new(WINDOW, aurora_i18n::tr!("distance-bands-title"), pos, Vec2::new(380.0, 600.0));
     floater.min_size = Vec2::new(340.0, 260.0);
     floater.show(ctx, p, open, |ui| {
-        egui::ScrollArea::vertical()
+        crate::ui::scroll_area::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| body(ui, p, bands, draw_distance));
     });
