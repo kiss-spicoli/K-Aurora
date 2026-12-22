@@ -14886,6 +14886,12 @@ impl App {
                             .filter(|p| p.is_finite() && p.distance(eye) <= range)
                             .unwrap_or(self.camera.target)
                     }),
+                // (only an Alt-click that set the aim names an object)
+                aimed: self
+                    .camera
+                    .focus_point()
+                    .filter(|p| p.is_finite() && p.distance(self.camera.position) <= self.settings.draw_distance)
+                    .and(self.camera.look_at_focus_object_id()),
             };
             self.scene.local_lights(&self.world, &mut gfx.renderer, &view)
         } else {

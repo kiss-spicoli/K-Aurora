@@ -7390,9 +7390,8 @@ both open states and the selection count. Capture at frame 620.
   Run it with `AURORA_LOCAL_LIGHTS=64` and `AURORA_DEMO_LIGHT_BY_AIM=1`, so
   that neither depends on the shared settings. With the option on, the lit
   lamps are one group about the focused lamp whatever the limit; a second
-  group beside the camera is the fault. With a limit of 1 the lamp kept is
-  the one that lights the focus most: on a blue lamp that is its green
-  neighbour, blue counting for little to the eye.
+  group beside the camera is the fault. With a limit of 1 the lamp aimed at is the one lit, whatever its
+  colour.
 - **`AURORA_DEMO_LAMP_ROWS=1`** (`demo_lamp_rows.rs`): from 6 m to 16 m
   ahead of the start view, a pale plate level whatever the terrain, seven
   low walls (1.2 m high, 1 m apart) running away from the camera, and 64
