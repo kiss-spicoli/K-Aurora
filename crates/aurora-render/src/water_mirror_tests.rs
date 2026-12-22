@@ -74,7 +74,9 @@ fn a_waves_ray_finds_what_it_truly_meets_on_gpu() {
     let body = env[start..end]
         .replace("textureDimensions(water_refl_depth)", "SIZE")
         .replace("textureLoad(water_refl_depth, ", "picture_depth(")
-        .replace("textureSampleLevel(water_refl_tex, lin_clamp, ", "picture_colour(");
+        .replace("textureSampleLevel(water_refl_tex, lin_clamp, ", "picture_colour(")
+        // the sky's distance band (bands off here: the plain sky)
+        .replace(" * select(vec3<f32>(1.0), frame.band_far.rgb, bands_on())", "");
     assert!(
         !body.contains("water_refl_"),
         "a read of the picture the test does not stand in for"
