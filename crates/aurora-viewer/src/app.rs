@@ -27273,28 +27273,6 @@ impl ApplicationHandler for App {
                 self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
                 self.demo_sky_view = Some((eye, target));
             }
-            // AURORA_DEMO_LIGHT_GRID, an automated run: down the grid from
-            // its south end, set once (the aim then moves as an Alt-click's),
-            // and AURORA_DEMO_LIGHT_AIM's focus on a lamp
-            if self.capture.is_some() {
-                if self.frame_count == 560
-                    && let Some((eye, target)) = crate::demo::light_grid::view()
-                {
-                    self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
-                }
-                if let Some(aim) = crate::demo::light_grid::aim_at(self.frame_count)
-                    && let Some(idx) = self
-                        .world
-                        .objects
-                        .index_of_uuid(&crate::demo::light_grid::lamp_id(aim.column, aim.row))
-                    && let Some(object) = crate::camera::pick_focus_object(&self.world, idx, Instant::now())
-                {
-                    let point = object.1.position;
-                    let ray = (self.camera.position, (point - self.camera.position).normalize_or_zero());
-                    self.camera
-                        .alt_focus(point, Some(object), ray, &mut self.world.agent, &self.settings.camera);
-                }
-            }
             // AURORA_DEMO_REFLECT_EDGE: at the pillar on its plate, or down
             // at the plate before its foot; AURORA_DEMO_SNOW_TRACED: at the
             // mirror in the snow; AURORA_DEMO_THIN_SHADOWS: low
@@ -30089,6 +30067,29 @@ impl App {
     /// stray press) did so in some runs, which then captured the avatar
     /// instead of the sky.
     fn hold_demo_sky_view(&mut self) {
+        // AURORA_DEMO_LIGHT_GRID, an automated run (every frame: the arrival's
+        // scripts run once): down the grid from its south end, set once (the
+        // aim then moves as an Alt-click's), and AURORA_DEMO_LIGHT_AIM's focus
+        // on a lamp
+        if self.capture.is_some() && self.camera.initialized() {
+            if self.frame_count == 560
+                && let Some((eye, target)) = crate::demo::light_grid::view()
+            {
+                self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+            }
+            if let Some(aim) = crate::demo::light_grid::aim_at(self.frame_count)
+                && let Some(idx) = self
+                    .world
+                    .objects
+                    .index_of_uuid(&crate::demo::light_grid::lamp_id(aim.column, aim.row))
+                && let Some(object) = crate::camera::pick_focus_object(&self.world, idx, Instant::now())
+            {
+                let point = object.1.position;
+                let ray = (self.camera.position, (point - self.camera.position).normalize_or_zero());
+                self.camera
+                    .alt_focus(point, Some(object), ray, &mut self.world.agent, &self.settings.camera);
+            }
+        }
         // AURORA_DEMO_HORIZON: level over the void sea, from the free camera
         // (the avatar's camera stays within reach of the avatar, and the
         // horizon is seen from up to 3 km), held until the capture
