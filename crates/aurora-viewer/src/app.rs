@@ -14865,17 +14865,27 @@ impl App {
                     gfx.renderer.max_texture_dimension(),
                 ),
                 others_attached_lights: self.settings.others_attached_lights,
-                max_lights: self.settings.local_light_count as usize,
+                // (AURORA_DEMO_LIGHT_AIM sets the limit for a demo run)
+                max_lights: self
+                    .demo
+                    .then(|| crate::demo::light_grid::lights_at(self.frame_count))
+                    .flatten()
+                    .unwrap_or(self.settings.local_light_count as usize),
                 // the subject of the shot: the camera's focus (unless it is beyond
                 // the draw distance, an Alt-click on the sky), else what it looks at
-                aim: self.settings.light_priority_by_aim.then(|| {
-                    let eye = self.camera.position;
-                    let range = self.settings.draw_distance;
-                    self.camera
-                        .focus_point()
-                        .filter(|p| p.is_finite() && p.distance(eye) <= range)
-                        .unwrap_or(self.camera.target)
-                }),
+                aim: self
+                    .demo
+                    .then(crate::demo::light_grid::by_aim)
+                    .flatten()
+                    .unwrap_or(self.settings.light_priority_by_aim)
+                    .then(|| {
+                        let eye = self.camera.position;
+                        let range = self.settings.draw_distance;
+                        self.camera
+                            .focus_point()
+                            .filter(|p| p.is_finite() && p.distance(eye) <= range)
+                            .unwrap_or(self.camera.target)
+                    }),
             };
             self.scene.local_lights(&self.world, &mut gfx.renderer, &view)
         } else {
@@ -27262,6 +27272,28 @@ impl ApplicationHandler for App {
             {
                 self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
                 self.demo_sky_view = Some((eye, target));
+            }
+            // AURORA_DEMO_LIGHT_GRID, an automated run: down the grid from
+            // its south end, set once (the aim then moves as an Alt-click's),
+            // and AURORA_DEMO_LIGHT_AIM's focus on a lamp
+            if self.capture.is_some() {
+                if self.frame_count == 560
+                    && let Some((eye, target)) = crate::demo::light_grid::view()
+                {
+                    self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+                }
+                if let Some(aim) = crate::demo::light_grid::aim_at(self.frame_count)
+                    && let Some(idx) = self
+                        .world
+                        .objects
+                        .index_of_uuid(&crate::demo::light_grid::lamp_id(aim.column, aim.row))
+                    && let Some(object) = crate::camera::pick_focus_object(&self.world, idx, Instant::now())
+                {
+                    let point = object.1.position;
+                    let ray = (self.camera.position, (point - self.camera.position).normalize_or_zero());
+                    self.camera
+                        .alt_focus(point, Some(object), ray, &mut self.world.agent, &self.settings.camera);
+                }
             }
             // AURORA_DEMO_REFLECT_EDGE: at the pillar on its plate, or down
             // at the plate before its foot; AURORA_DEMO_SNOW_TRACED: at the
