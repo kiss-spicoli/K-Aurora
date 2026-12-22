@@ -25844,8 +25844,8 @@ impl ApplicationHandler for App {
                 self.settings.sync_night_sky();
             }
             // AURORA_DEMO_CLOUDS: the region's fixed sky, not a time of day
-            // (the clouds' and the fog's scenarios show the region's sky)
-            if crate::demo::clouds::scenario().is_some() || crate::demo::fog::scenario().is_some() {
+            // (the clouds', the fog's and the light grid's scenarios show the region's sky)
+            if crate::demo::clouds::scenario().is_some() || crate::demo::fog::scenario().is_some() || crate::demo::light_grid::enabled() {
                 self.panels.time_of_day = 0;
             }
             // AURORA_DEMO_NIGHT_SKY_CLOCK: the real time at this longitude
