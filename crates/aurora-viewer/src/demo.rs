@@ -10364,6 +10364,14 @@ mod sun_tests {
     use super::*;
 
     #[test]
+    fn the_demo_moon_is_a_disc_on_a_clear_ground() {
+        let (px, w, h) = moon_texture();
+        assert_eq!(px.len(), (w * h * 4) as usize);
+        let alpha = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
+        assert_eq!((alpha(w / 2, h / 2), alpha(0, 0), alpha(w - 1, h - 1)), (255, 0, 0));
+    }
+
+    #[test]
     fn demo_sun_is_east_at_azimuth_zero_and_rises_with_elevation() {
         let east = parse_sun("0, 10").expect("two angles");
         assert!(east.x > 0.98 && east.y.abs() < 1e-6 && (east.z - 10f32.to_radians().sin()).abs() < 1e-6);
@@ -10977,8 +10985,34 @@ fn alpha_panels() -> [(Uuid, Option<Uuid>, &'static str); 6] {
     ]
 }
 
+/// A made-up moon for the offline demo, which cannot fetch the grid's: a pale
+/// disc with a few darker patches on a clear ground. Without it the sky draws
+/// no moon (the sun has a drawn disc to fall back on, the moon has none).
+fn moon_texture() -> (Vec<u8>, u32, u32) {
+    const N: u32 = 128;
+    // patches: centre and radius, in units of the disc's radius
+    const PATCHES: [(f32, f32, f32); 4] = [(-0.35, -0.25, 0.28), (0.2, -0.4, 0.18), (0.3, 0.25, 0.33), (-0.2, 0.45, 0.14)];
+    let mut px = Vec::with_capacity((N * N * 4) as usize);
+    for j in 0..N {
+        for i in 0..N {
+            let (x, y) = ((i as f32 + 0.5) / N as f32 * 2.0 - 1.0, (j as f32 + 0.5) / N as f32 * 2.0 - 1.0);
+            // one texel of soft edge
+            let alpha = ((1.0 - x.hypot(y)) * N as f32 / 2.0).clamp(0.0, 1.0);
+            let dark = PATCHES.iter().any(|&(cx, cy, r)| (x - cx).hypot(y - cy) < r);
+            let shade: u8 = if dark { 180 } else { 240 };
+            px.extend_from_slice(&[shade, shade, shade, (alpha * 255.0) as u8]);
+        }
+    }
+    (px, N, N)
+}
+
 /// Pixels and dimensions of a procedural demo texture (RGBA8).
 pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
+    // the one grid id served here, so only in the demo: on a grid the real
+    // moon is downloaded
+    if *id == crate::world::eep::DEFAULT_MOON_ID && std::env::var_os("AURORA_DEMO").is_some() {
+        return Some(moon_texture());
+    }
     if let Some(texture) = alpha_sort::texture(id) {
         return Some(texture);
     }
