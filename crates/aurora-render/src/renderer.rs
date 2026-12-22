@@ -15939,7 +15939,7 @@ impl Backend {
         main.cam_up[3] = camera_water_level;
         if let Some(bands) = &f.bands {
             // the bands' colours are never part of a photo
-            let show = snapshot.is_none() && !f.photo_job;
+            let show = snapshot.is_none() && f.photo_job.is_none();
             [main.band_edges, main.band_mid, main.band_far, main.band_water, main.band_near] = bands.uniform(show);
             main.band_origin = main.camera_pos;
         }
