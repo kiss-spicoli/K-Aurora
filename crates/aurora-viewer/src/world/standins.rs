@@ -138,8 +138,12 @@ pub struct StandIns {
 
 /// What we wear counts as all here when it has not changed for this long (s).
 const WORN_SETTLE: f32 = 3.0;
-/// The same while the region has told nothing of our appearance.
+/// The same while something is still expected: the region has told nothing of
+/// our appearance, or the Current Outfit folder lists an object not on us.
+/// After this long what is there is taken as all there will be.
 const WORN_SETTLE_UNTOLD: f32 = 30.0;
+/// The most one frame adds to that time: a long stall is not a quiet spell.
+const WORN_STEP: f32 = 0.5;
 
 /// What an arrival in a region found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -453,12 +457,22 @@ impl World {
                         .main()
                         .is_none_or(|r| r.caps.is_empty() || r.caps.contains_key("FetchInventoryDescendents2"))
             };
-        let settle = if self.shown_appearance(&self.agent_id).is_some() {
-            WORN_SETTLE
-        } else {
-            WORN_SETTLE_UNTOLD
-        };
-        !restoring && self.standins.own_worn.1 >= settle
+        if restoring {
+            return false;
+        }
+        // (the folder is only looked through between the two times)
+        let still = self.standins.own_worn.1;
+        still >= WORN_SETTLE_UNTOLD
+            || still >= WORN_SETTLE && self.shown_appearance(&self.agent_id).is_some() && !self.outfit_lists_unworn()
+    }
+
+    /// Whether the Current Outfit folder lists an object that is not on us,
+    /// as after a teleport before it has streamed in.
+    fn outfit_lists_unworn(&self) -> bool {
+        super::outfit::current_outfit_objects(&self.inventory).is_some_and(|listed| {
+            let worn = self.outfit_attachment_items();
+            listed.iter().any(|item| !worn.contains(item))
+        })
     }
 
     /// Note how long what we wear has stayed the same.
@@ -472,19 +486,18 @@ impl World {
         });
         let (count, still) = &mut self.standins.own_worn;
         match worn {
-            Some(worn) if worn == *count => *still += dt,
+            Some(worn) if worn == *count => *still += dt.min(WORN_STEP),
             worn => (*count, *still) = (worn.unwrap_or(0), 0.0),
         }
     }
 
     /// Whether a stand-in here waits for our outfit to be dressed in.
     pub fn standin_awaits_outfit(&self) -> bool {
-        !self.own_outfit_whole()
-            && self
-                .standins
-                .list
-                .iter()
-                .any(|s| s.outfit.is_none() && Some(s.region) == self.main_region)
+        self.standins
+            .list
+            .iter()
+            .any(|s| s.outfit.is_none() && Some(s.region) == self.main_region)
+            && !self.own_outfit_whole()
     }
 
     /// What we wear now, as a stand-in keeps it (what is worn and drawn, not
@@ -1294,8 +1307,8 @@ mod tests {
     }
 
     fn wait(w: &mut World, seconds: f32) {
-        for _ in 0..=(seconds as u32 + 1) {
-            w.update_standins(1.0);
+        for _ in 0..=((seconds / WORN_STEP) as u32 + 1) {
+            w.update_standins(WORN_STEP);
         }
     }
 
@@ -1323,6 +1336,72 @@ mod tests {
         w.movement_complete = false;
         w.update_standins(1.0);
         assert!(!w.own_outfit_whole(), "starts again after a teleport");
+    }
+
+    #[test]
+    fn a_listed_object_not_yet_worn_is_waited_for() {
+        use crate::world::inventory::{FetchState, Folder};
+        let mut w = logged_in();
+        let me = w.agent_id;
+        w.apply(aurora_net::NetEvent::Appearance(aurora_net::AvatarAppearance {
+            avatar_id: me,
+            texture_entry: None,
+            visual_params: vec![128; 253],
+            cof_version: 1,
+            appearance_version: 1,
+            hover_height: 0.0,
+            attachments: Vec::new(),
+        }));
+        wait(&mut w, WORN_SETTLE);
+        assert!(w.own_outfit_whole(), "nothing listed");
+        let (folder, link) = (Uuid::from_u128(11), Uuid::from_u128(12));
+        w.inventory.folders.insert(
+            folder,
+            Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: folder,
+                    type_default: crate::world::outfit::FT_CURRENT_OUTFIT,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: vec![link],
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        // a link (asset type 24) to an object (inventory type 6) not worn
+        w.inventory.items.insert(
+            link,
+            aurora_net::inventory::InvItem {
+                id: link,
+                parent: folder,
+                name: "hair".into(),
+                desc: String::new(),
+                asset_type: 24,
+                inv_type: 6,
+                asset_id: Uuid::from_u128(200),
+                flags: 0,
+                favorite: false,
+                favorite_known: false,
+                creator: Uuid::nil(),
+                created_at: 0,
+                owner: me,
+                group_mask: 0,
+                everyone_mask: 0,
+                next_owner_mask: 0,
+                thumbnail: Uuid::nil(),
+                base_mask: 0x7fff_ffff,
+                owner_mask: 0x7fff_ffff,
+                last_owner: Uuid::nil(),
+                group_id: Uuid::nil(),
+                group_owned: false,
+                sale_type: 0,
+                sale_price: 0,
+            },
+        );
+        assert!(!w.own_outfit_whole());
+        wait(&mut w, WORN_SETTLE_UNTOLD);
+        assert!(w.own_outfit_whole(), "not waited for for ever");
     }
 
     #[test]
