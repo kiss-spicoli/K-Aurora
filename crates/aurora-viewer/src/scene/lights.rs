@@ -1248,7 +1248,7 @@ mod tests {
         let lit = |scene: &Scene, world: &World| {
             let (mut objects, mut lights) = (scene.light_objects.iter().copied().collect(), Vec::new());
             scene.light_candidates(world, &view, Instant::now(), &mut objects, &mut lights);
-            lights.iter().map(|c| (c.idx, c.light.position)).collect::<Vec<_>>()
+            lights.iter().map(|c| (c.key, c.light.position)).collect::<Vec<_>>()
         };
 
         sync(&mut scene, &world);
@@ -1256,6 +1256,10 @@ mod tests {
         assert!(waiting.is_empty(), "its root is not known, yet lit at {waiting:?}");
         add(&mut world, 9_500, 0, Vec3::new(3.0, 0.0, 50.0));
         sync(&mut scene, &world);
-        assert_eq!(lit(&scene, &world), [(lamp, Vec3::new(4.0, 0.0, 50.0))], "its root came");
+        assert_eq!(
+            lit(&scene, &world),
+            [(LightKey::Object(lamp), Vec3::new(4.0, 0.0, 50.0))],
+            "its root came"
+        );
     }
 }
