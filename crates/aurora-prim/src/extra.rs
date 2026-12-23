@@ -26,7 +26,7 @@ pub const PARAMS_EXTENDED_MESH: u16 = 0x70;
 pub const PARAMS_RENDER_MATERIAL: u16 = 0x80;
 pub const PARAMS_REFLECTION_PROBE: u16 = 0x90;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LightParams {
     /// Linear color (LLLightParams::setLinearColor); alpha is intensity.
     pub color: [f32; 4],
@@ -35,7 +35,7 @@ pub struct LightParams {
     pub falloff: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct FlexibleParams {
     pub softness: u8,
     pub tension: f32,
@@ -45,21 +45,21 @@ pub struct FlexibleParams {
     pub user_force: Vec3,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct LightImageParams {
     pub texture: Uuid,
     /// (fov, focus, ambiance)
     pub params: Vec3,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ReflectionProbeParams {
     pub ambiance: f32,
     pub clip_distance: f32,
     pub flags: u8,
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ExtraParams {
     pub flexible: Option<FlexibleParams>,
     pub light: Option<LightParams>,

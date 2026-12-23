@@ -35,7 +35,7 @@ pub const BLANK_TEXTURE: Uuid = Uuid::from_u128(0x5748decc_f629_461c_9a36_a35a22
 /// id (`rlvhelper.cpp`), not the plywood `DEFAULT_TEXTURE`.
 pub const IMG_DEFAULT: Uuid = Uuid::from_u128(0xd2114404_dd59_4a4d_8e6c_49359e91bbf0);
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextureFace {
     pub texture: Uuid,
     /// Linear RGBA in 0..1.
@@ -92,7 +92,7 @@ impl TextureFace {
 }
 
 /// Parsed texture entry: one face record per possible face.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextureEntry {
     pub faces: Vec<TextureFace>,
 }

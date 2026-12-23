@@ -17789,6 +17789,7 @@ standin-dressed = { $name } is dressed as me now.
 standin-came = Stand-ins that came with you: { $names }
 standin-found = Stand-ins found here: { $names }
 standin-file-bad = The saved stand-ins could not be read and were set aside.
+standin-outfit-lost = The saved outfit of { $name } could not be read; it is dressed as you are now.
 standin-file-left = The saved stand-ins are left as they are; nothing will be saved.
 standin-none-here = No stand-ins here. /standin list all shows every grid and region.
 standin-web-acts-as-you = You are driving a stand-in: this page still acts as you.

@@ -45,7 +45,7 @@ pub const ASSET_TYPE: &str = "GLTF 2.0";
 pub const ACCEPTED_ASSET_VERSIONS: [&str; 2] = ["1.0", "1.1"];
 
 /// KHR_texture_transform parameters.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextureTransform {
     pub offset: [f32; 2],
     pub scale: [f32; 2],
@@ -63,7 +63,7 @@ impl Default for TextureTransform {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 pub enum AlphaMode {
     #[default]
     Opaque,
@@ -125,7 +125,7 @@ pub const OVERRIDE_NULL_UUID: Uuid = Uuid::from_u128(u128::MAX);
 /// in the build tools on top of the material asset). Port of the override
 /// side of `LLGLTFMaterial` (indra/llprimitive/llgltfmaterial.cpp, originally
 /// LGPL 2.1): `None` / nil / identity means "keep the base material's value".
-#[derive(Debug, Clone, PartialEq, Default)]
+#[derive(Debug, Clone, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct PbrOverride {
     /// Base color, normal, metallic-roughness, emissive: nil keeps the base
     /// texture, [`OVERRIDE_NULL_UUID`] removes it, any other id replaces it.

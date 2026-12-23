@@ -10,6 +10,7 @@ use crate::agent::MoveInput;
 use crate::cmdline::StandInCommand;
 use crate::theme::Palette;
 use crate::ui::{menu, widgets};
+use crate::world::standins::outfits;
 use crate::world::standins::store::{self, Loaded, Saved};
 use crate::world::standins::{Change, Refusal, STAND};
 
@@ -64,6 +65,8 @@ pub(super) struct StandInSession {
     /// What it holds, and the time since it was last compared.
     saved: Option<String>,
     since_save: f32,
+    /// Their outfits on disk.
+    outfits: outfits::Keeper,
     /// A right click the scenario asks for (pixels).
     click: Option<(f32, f32)>,
     /// The right click menu: whose, and where the click was (pixels).
@@ -994,6 +997,7 @@ impl App {
         self.standins.saved = None;
         self.standins.views.clear();
         self.standins.viewing = None;
+        self.standins.outfits = outfits::Keeper::default();
         let mut kept = Saved::default();
         if self.standin_persists() {
             let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
@@ -1010,7 +1014,14 @@ impl App {
                 Loaded::LeaveAlone => self.standin_say(aurora_i18n::tr!("standin-file-left")),
             }
         }
-        self.world.restore_standins(kept);
+        let folder = self.standins.store.as_deref().map(outfits::folder);
+        let cache = self.scene.textures.cache_dir().to_owned();
+        let keeper = &mut self.standins.outfits;
+        let lost = self.world.restore_standins(kept, |id| keeper.read(folder.as_deref()?, &cache, id));
+        for number in lost {
+            let name = self.world.standin_name(number).unwrap_or_default();
+            self.standin_say(aurora_i18n::tr!("standin-outfit-lost", name = name.as_str()));
+        }
     }
 
     /// Write the file if what it should hold has changed.
@@ -1021,6 +1032,10 @@ impl App {
         if let Some(number) = self.world.adopted_standin() {
             self.world.set_standin_view(number, self.camera.view_record());
         }
+        // the outfits first, so that the file never names one not yet written
+        let (folder, worn) = (outfits::folder(&path), self.world.standin_outfits());
+        let cache = self.scene.textures.cache_dir().to_owned();
+        self.standins.outfits.keep(&folder, &cache, &worn);
         let mut kept = self.world.saved_standins();
         kept.grid = self.standin_grid().1;
         let Ok(text) = serde_json::to_string_pretty(&kept) else {
@@ -1028,7 +1043,11 @@ impl App {
         };
         if self.standins.saved.as_ref() != Some(&text) {
             match store::save(&path, &text) {
-                Ok(()) => self.standins.saved = Some(text),
+                Ok(()) => {
+                    self.standins.saved = Some(text);
+                    // only once the file no longer names them
+                    self.standins.outfits.forget(&folder, &worn);
+                }
                 Err(e) => log::warn!("stand-ins not saved: {e}"),
             }
         }

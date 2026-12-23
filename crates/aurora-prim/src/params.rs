@@ -65,7 +65,7 @@ pub const LL_SCULPT_TYPE_MASK: u8 = 0x07;
 pub const LL_SCULPT_FLAG_INVERT: u8 = 64;
 pub const LL_SCULPT_FLAG_MIRROR: u8 = 128;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ProfileParams {
     pub curve_type: u8,
     pub begin: f32,
@@ -84,7 +84,7 @@ impl Default for ProfileParams {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct PathParams {
     pub curve_type: u8,
     pub begin: f32,
@@ -117,7 +117,7 @@ impl Default for PathParams {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct SculptParams {
     pub texture: uuid::Uuid,
     pub sculpt_type: u8,
@@ -138,7 +138,7 @@ impl SculptParams {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 pub struct VolumeParams {
     pub profile: ProfileParams,
     pub path: PathParams,

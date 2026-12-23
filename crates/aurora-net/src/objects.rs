@@ -29,7 +29,7 @@ use glam::{Quat, Vec3, Vec4};
 use std::sync::Arc;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct TextureAnim {
     pub mode: u8,
     pub face: i8,
@@ -84,7 +84,7 @@ impl TextureAnim {
 ///
 /// The raw bytes are parsed viewer-side with
 /// `aurora_prim::particles::parse` (`None` there also means "no system").
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ParticleUpdate {
     /// Leave the current particle source untouched.
     #[default]
@@ -99,7 +99,7 @@ pub enum ParticleUpdate {
 /// A full object description.
 /// Sound attached to an object (llLoopSound / llPlaySound), as carried by
 /// its updates: a nil id clears it (LLViewerObject::setAttachedSound).
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct AttachedSound {
     pub id: Uuid,
     pub gain: f32,
@@ -109,7 +109,7 @@ pub struct AttachedSound {
     pub radius: f32,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ObjectUpdate {
     pub local_id: u32,
     pub full_id: Uuid,

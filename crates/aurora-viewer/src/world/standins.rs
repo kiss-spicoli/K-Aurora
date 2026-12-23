@@ -29,6 +29,7 @@ use super::{PlayingAnimation, RegionHandle, World};
 use crate::agent::{AgentState, MoveInput};
 use crate::own_motion::{ANIM_FLY, ANIM_HOVER, ANIM_RUN, ANIM_STAND, ANIM_WALK};
 
+pub mod outfits;
 pub mod store;
 use store::{Saved, SavedStandIn};
 
@@ -49,7 +50,7 @@ const CLEARANCE: f32 = 0.5;
 /// Local ids: above the mirror's (0xFFF0_0000), the mannequins'
 /// (0xFFF1_0000…) and the AO preview's (0xFFF3_0000).
 const FIRST_LOCAL: u32 = 0xFFF4_0000;
-const LOCALS_EACH: u32 = 0x1000;
+pub(super) const LOCALS_EACH: u32 = 0x1000;
 /// Half the default body height, as `AgentState`'s own simulation.
 pub const STAND: f32 = 0.84;
 /// A name is one word of at most this many characters.
@@ -57,8 +58,10 @@ const MAX_NAME: usize = 32;
 
 /// What a stand-in wears, as it was taken: its own, whatever we put on after.
 /// Its appearance is read from here, not from ours.
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Outfit {
+    /// Names its folder on disk; duplicates share it.
+    id: Uuid,
     parts: AvatarParts,
     /// AvatarAppearance values (the shape).
     params: Vec<u8>,
@@ -68,6 +71,7 @@ pub struct Outfit {
     /// The bake of each texture slot.
     bakes: Vec<Option<Uuid>>,
     /// Moves when it is dressed again, for the scene to build it again.
+    #[serde(skip)]
     generation: u64,
 }
 
@@ -439,6 +443,7 @@ impl World {
             STAND
         };
         Some(Arc::new(Outfit {
+            id: Uuid::new_v4(),
             parts,
             half,
             params,
@@ -815,8 +820,11 @@ impl World {
     /// Bring in the kept ones, after those already here. Entries that cannot
     /// be kept (a number taken, a place that is not one, past the limit) are
     /// left out.
-    pub fn restore_standins(&mut self, saved: Saved) {
+    /// `outfit` reads a kept one; the numbers returned are those whose
+    /// outfit was lost (they are drawn as we are now).
+    pub fn restore_standins(&mut self, saved: Saved, mut outfit: impl FnMut(Uuid) -> Option<Arc<Outfit>>) -> Vec<u32> {
         self.standins.loaded = true;
+        let (mut lost, mut followers) = (Vec::new(), 0u32);
         for kept in saved.standins {
             let position = Vec3::from_array(kept.position);
             if self.standins.position_of(kept.number).is_some() || !position.is_finite() || !kept.yaw.is_finite() {
@@ -825,6 +833,17 @@ impl World {
             let Ok(slot) = self.free_slot() else { break };
             let mut agent = AgentState::standing_at(position, kept.yaw);
             agent.flying = kept.flying;
+            let worn = kept.outfit.and_then(&mut outfit);
+            if worn.is_none() && kept.outfit.is_some() {
+                lost.push(kept.number);
+            }
+            // a follower comes to where we are, six to a ring around us
+            let offset = kept.follows.then(|| {
+                let angle = (followers % 6) as f32 * std::f32::consts::TAU / 6.0;
+                let radius = 1.5 + (followers / 6) as f32;
+                followers += 1;
+                Vec3::new(angle.cos(), angle.sin(), 0.0) * radius
+            });
             self.standins.list.push(StandIn {
                 number: kept.number,
                 id: self.standin_uuid(kept.number),
@@ -832,8 +851,8 @@ impl World {
                 follows_teleport: kept.follows,
                 agent,
                 region: kept.region,
-                outfit: None,
-                hover: None,
+                outfit: worn,
+                hover: kept.hover.filter(|h| h.is_finite()),
                 unsettled: false,
                 arrival_wait: None,
                 recheck: None,
@@ -841,7 +860,7 @@ impl World {
                 hidden: kept.hidden,
                 drawn: false,
                 playing: vec![PlayingAnimation::from_signal(ANIM_STAND, 1, Instant::now(), None)],
-                offset: None,
+                offset,
                 view: kept.view.filter(|v| v.iter().all(|x| x.is_finite())),
                 sim: kept.sim,
             });
@@ -852,6 +871,18 @@ impl World {
             }
         }
         self.standins.last_number = self.standins.last_number.max(saved.last_number);
+        lost
+    }
+
+    /// The outfits worn, each once.
+    pub fn standin_outfits(&self) -> Vec<Arc<Outfit>> {
+        let mut seen = std::collections::HashSet::new();
+        self.standins
+            .list
+            .iter()
+            .filter_map(|s| s.outfit.clone())
+            .filter(|o| seen.insert(o.id))
+            .collect()
     }
 
     /// What is kept of them.
@@ -877,6 +908,8 @@ impl World {
                     yaw: state.yaw,
                     flying: state.flying,
                     view: s.view,
+                    outfit: s.outfit.as_ref().map(|o| o.id),
+                    hover: s.hover,
                 }
             })
             .collect();
@@ -1142,7 +1175,7 @@ mod tests {
         w.adopt_standin(n).expect("adopted");
         let kept = w.saved_standins();
         let mut next = world();
-        next.restore_standins(kept);
+        next.restore_standins(kept, |_| None);
         assert_eq!(next.standin_list().len(), 1);
         assert_eq!(next.adopted_standin(), None);
         assert_eq!(next.driven_id(), next.agent_id);
@@ -1353,33 +1386,112 @@ mod tests {
         let kept = w.saved_standins();
         let text = serde_json::to_string(&kept).expect("serialised");
 
-        // another session, starting in another region
+        // another session, starting in another region: the follower comes to
+        // us, the other waits where it was
         let mut w = world();
         w.main_region = Some(home + 1);
-        w.restore_standins(serde_json::from_str(&text).expect("read back"));
-        w.update_standins(0.02);
-        assert_eq!(w.take_standin_arrival(), None, "none here");
-        assert!(w.standin_list().iter().all(|s| !s.3), "a follower stays where kept");
-        assert_eq!(w.saved_standins(), kept);
-        // going there finds them
-        w.main_region = Some(home);
-        w.teleporting = true;
-        w.update_standins(0.02);
-        w.teleporting = false;
-        w.update_standins(0.02);
-        let arrival = w.take_standin_arrival().expect("reported");
-        assert_eq!((arrival.came, arrival.found), (vec![], vec![rose, other]));
-        assert_eq!(w.find_standin("rose"), Some(rose));
-        assert_eq!(w.standin_view(rose), Some([0.5, 0.1, 2.0]));
-        // then the follower comes along and is said to
-        w.teleporting = true;
-        w.update_standins(0.02);
-        w.main_region = Some(home + 1);
-        w.teleporting = false;
+        w.restore_standins(serde_json::from_str(&text).expect("read back"), |_| None);
         w.update_standins(0.02);
         let arrival = w.take_standin_arrival().expect("reported");
         assert_eq!((arrival.came, arrival.found), (vec![rose], vec![]));
+        assert!(w.standin_here(rose) && !w.standin_here(other));
+        let near = w.standin_place(rose).expect("listed");
+        assert!(near.truncate().distance(w.own_agent().position.truncate()) < 3.0, "beside us");
+        assert_eq!(w.find_standin("rose"), Some(rose));
+        assert_eq!(w.standin_view(rose), Some([0.5, 0.1, 2.0]));
+        // going there finds the one that stayed, and the follower comes too
+        w.teleporting = true;
+        w.update_standins(0.02);
+        w.main_region = Some(home);
+        w.teleporting = false;
+        w.update_standins(0.02);
+        let arrival = w.take_standin_arrival().expect("reported");
+        assert_eq!((arrival.came, arrival.found), (vec![rose], vec![other]));
         assert_eq!(w.new_standin(false), Ok(other + 1), "numbers go on");
+    }
+
+    #[test]
+    fn a_kept_outfit_comes_back_as_it_was_taken() {
+        let base = std::env::temp_dir().join(format!("standin-outfits-{}", Uuid::new_v4()));
+        let (folder, cache) = (base.join("agni.outfits"), base.join("cache"));
+        let mut w = world();
+        let me = w.agent_id;
+        let bake = Uuid::from_u128(0xBA4E_BA4E_BA4E_BA4E_BA4E_BA4E_BA4E_BA4E);
+        w.appearances.insert(me, appearance(vec![1, 2, 3]));
+        let n = w.new_standin(false).expect("made");
+        let twin = w.duplicate_standin(n).expect("duplicated");
+        w.set_standin_hover(n, 0.25).expect("set");
+        assert_eq!(w.standin_outfits().len(), 1, "a duplicate shares it");
+        // (give it a bake the cache holds)
+        let index = w.standins.position_of(n).expect("listed");
+        let shared = w.standins.list[index].outfit.take().expect("dressed");
+        let twin_index = w.standins.position_of(twin).expect("listed");
+        w.standins.list[twin_index].outfit = None;
+        let mut outfit = Arc::into_inner(shared).expect("only here");
+        outfit.bakes[8] = Some(bake);
+        let outfit = Arc::new(outfit);
+        w.standins.list[index].outfit = Some(outfit.clone());
+        w.standins.list[twin_index].outfit = Some(outfit.clone());
+        let file = crate::cache::path(&cache, "tex", &bake, "j2c");
+        std::fs::create_dir_all(file.parent().expect("folder")).expect("made");
+        std::fs::write(&file, b"baked").expect("written");
+
+        let mut keeper = outfits::Keeper::default();
+        keeper.keep(&folder, &cache, &w.standin_outfits());
+        let text = serde_json::to_string(&w.saved_standins()).expect("serialised");
+        // the cache is emptied, and we have since changed
+        std::fs::remove_dir_all(&cache).expect("emptied");
+        let mut next = world();
+        next.appearances.insert(me, appearance(vec![9, 9]));
+        let mut keeper = outfits::Keeper::default();
+        let lost = next.restore_standins(serde_json::from_str(&text).expect("read back"), |id| {
+            keeper.read(&folder, &cache, id)
+        });
+        next.update_standins(0.02);
+        assert!(lost.is_empty());
+        let id = next.standin_id(n).expect("listed");
+        assert_eq!(next.visual_params(&id), Some(&[1u8, 2, 3][..]), "its shape, not ours");
+        assert_eq!(next.standin_bake(&id, 8), Some(Some(bake)));
+        assert_eq!(next.standin_hover_height(n), Some(0.25));
+        assert_eq!(worn_by(&next, n), 1, "the hat");
+        assert_eq!(std::fs::read(&file).expect("put back"), b"baked");
+
+        // the folder goes with the last stand-in that wears it
+        let dir = folder.join(outfit.id.to_string());
+        next.remove_standin(n).expect("removed");
+        keeper.forget(&folder, &next.standin_outfits());
+        assert!(dir.exists(), "the twin still wears it");
+        next.remove_standin(twin).expect("removed");
+        keeper.forget(&folder, &next.standin_outfits());
+        assert!(!dir.exists());
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn a_lost_or_damaged_outfit_is_told_of_and_ours_is_worn() {
+        let base = std::env::temp_dir().join(format!("standin-outfits-{}", Uuid::new_v4()));
+        let (folder, cache) = (base.join("agni.outfits"), base.join("cache"));
+        let mut w = world();
+        let me = w.agent_id;
+        let n = w.new_standin(false).expect("made");
+        let id = w.standin_outfits()[0].id;
+        let mut keeper = outfits::Keeper::default();
+        keeper.keep(&folder, &cache, &w.standin_outfits());
+        let kept = w.saved_standins();
+        let file = folder.join(id.to_string()).join("outfit.json");
+        std::fs::write(&file, "{ truncated").expect("damaged");
+        let mut next = world();
+        next.appearances.insert(me, appearance(vec![9, 9]));
+        let mut keeper = outfits::Keeper::default();
+        let lost = next.restore_standins(kept, |id| keeper.read(&folder, &cache, id));
+        assert_eq!(lost, [n]);
+        next.update_standins(0.02);
+        assert_eq!(next.visual_params(&next.standin_id(n).expect("listed")), Some(&[9u8, 9][..]));
+        // the damaged file stays for a human, whatever is removed
+        next.remove_standin(n).expect("removed");
+        keeper.forget(&folder, &next.standin_outfits());
+        assert!(file.with_extension("bad").exists());
+        let _ = std::fs::remove_dir_all(base);
     }
 
     fn worn_by(w: &World, number: u32) -> usize {

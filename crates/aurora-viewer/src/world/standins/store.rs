@@ -5,7 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-pub const VERSION: u32 = 1;
+/// 2: each entry names its outfit (a build that knows only 1 leaves the
+/// file as it is).
+pub const VERSION: u32 = 2;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
@@ -33,6 +35,12 @@ pub struct SavedStandIn {
     pub flying: bool,
     /// Camera turn, pitch and zoom, when the view was on the stand-in.
     pub view: Option<[f32; 3]>,
+    /// The folder of its outfit (`outfits.rs`).
+    #[serde(default)]
+    pub outfit: Option<uuid::Uuid>,
+    /// A hover height of its own (m).
+    #[serde(default)]
+    pub hover: Option<f32>,
 }
 
 pub enum Loaded {

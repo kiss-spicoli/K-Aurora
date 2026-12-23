@@ -17795,6 +17795,7 @@ standin-dressed = { $name } est habillée comme moi.
 standin-came = Doublures venues avec vous : { $names }
 standin-found = Doublures retrouvées ici : { $names }
 standin-file-bad = Les doublures enregistrées étaient illisibles et ont été mises de côté.
+standin-outfit-lost = La tenue enregistrée de { $name } est illisible ; la doublure est habillée comme vous maintenant.
 standin-file-left = Les doublures enregistrées sont laissées telles quelles ; rien ne sera enregistré.
 standin-none-here = Aucune doublure ici. /standin list all les montre sur toutes les grilles et régions.
 standin-web-acts-as-you = Vous pilotez une doublure : cette page agit toujours en votre nom.

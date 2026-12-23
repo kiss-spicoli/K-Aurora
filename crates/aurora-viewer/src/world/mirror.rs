@@ -17,10 +17,23 @@ const DISTANCE: f32 = 1.0;
 
 /// An avatar and what it wears, as it was when taken: the objects, each
 /// with the place in the list of its parent, and its material overrides.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct AvatarParts(Vec<Part>);
 
 impl AvatarParts {
+    /// An avatar first, and each worn thing after its parent: what placing
+    /// it relies on (a list read from disk is checked).
+    pub(super) fn is_sound(&self) -> bool {
+        self.0.first().is_some_and(|root| root.parent.is_none() && root.update.is_avatar())
+            && self.0.len() < super::standins::LOCALS_EACH as usize
+            && self
+                .0
+                .iter()
+                .enumerate()
+                .skip(1)
+                .all(|(i, part)| part.parent.is_some_and(|p| p < i))
+    }
+
     /// The height of the avatar object (what the region places it by): its
     /// root stands half of it above the floor.
     pub(super) fn body_height(&self) -> f32 {
@@ -28,7 +41,7 @@ impl AvatarParts {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 struct Part {
     parent: Option<usize>,
     update: ObjectUpdate,

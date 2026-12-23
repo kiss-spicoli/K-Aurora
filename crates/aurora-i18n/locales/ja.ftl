@@ -17572,6 +17572,7 @@ standin-dressed = { $name }を今の自分と同じ服装にしました。
 standin-came = 一緒に来たスタンドイン：{ $names }
 standin-found = ここで見つかったスタンドイン：{ $names }
 standin-file-bad = 保存されたスタンドインを読み込めないため、退避しました。
+standin-outfit-lost = { $name } の保存された服装を読み込めないため、現在の自分と同じ服装にしました。
 standin-file-left = 保存されたスタンドインはそのまま残し、今回は保存しません。
 standin-none-here = ここにスタンドインはありません。/standin list all で全グリッド・全リージョンを表示します。
 standin-web-acts-as-you = スタンドインを操作中です。このページではあなた本人として扱われます。
