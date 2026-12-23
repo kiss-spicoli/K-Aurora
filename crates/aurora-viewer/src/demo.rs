@@ -258,6 +258,10 @@ pub mod legacy_bump;
 /// A Legacy Viewer's lists to import (AURORA_DEMO_LEGACY_LISTS).
 #[path = "demo_legacy_lists.rs"]
 pub mod legacy_lists;
+/// 64 coloured lamps in a grid at night, for the local light limit
+/// (AURORA_DEMO_LIGHT_GRID).
+#[path = "demo_light_grid.rs"]
+pub mod light_grid;
 #[path = "demo_link.rs"]
 pub mod link;
 /// Shapes that change their level of detail as our avatar walks back and
@@ -7856,6 +7860,10 @@ pub fn events() -> Vec<NetEvent> {
     {
         Some(p) if p.len() >= 2 => Vec3::new(p[0], p[1], height(p[0], p[1]).max(20.0) + 1.0),
         _ if dancers => Vec3::new(100.0, 90.0, height(100.0, 90.0).max(20.0) + 1.0),
+        _ if light_grid::enabled() => {
+            let (x, y) = light_grid::start();
+            Vec3::new(x, y, height(x, y).max(20.0) + 1.0)
+        }
         _ => start,
     };
     // AURORA_DEMO_FOOT_TRACES: the avatar starts standing on the
@@ -8107,6 +8115,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(soft_blend::events());
     ev.extend(soft_shadows::events());
     ev.extend(lamp_rows::events());
+    ev.extend(light_grid::events());
     ev.extend(reflect_edge::events());
     ev.extend(snow_traced::events());
     ev.extend(thin_shadows::events());
