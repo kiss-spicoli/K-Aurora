@@ -131,6 +131,7 @@ mod report_abuse;
 mod save_retry;
 mod saves;
 mod scene;
+mod scenes;
 mod screen_info;
 #[cfg(any(target_os = "linux", test))]
 mod screen_power;

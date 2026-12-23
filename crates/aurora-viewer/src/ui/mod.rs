@@ -163,6 +163,7 @@ pub mod report_abuse;
 pub(crate) mod resource_drop;
 pub mod rlva;
 pub mod rlva_selftest;
+pub mod scenes;
 pub mod script_queue;
 pub mod scripts;
 pub mod scroll_area;
@@ -330,6 +331,8 @@ pub struct Panels {
     /// button (LLFloaterPreferenceViewAdvanced); not kept across sessions,
     /// like the Legacy Viewer's.
     pub camera_position: bool,
+    /// The Scenes window (`ui::scenes`).
+    pub scenes: bool,
     /// Navigation bar location being edited (text) and "just opened" (select all).
     pub nav_edit: Option<String>,
     pub nav_edit_new: bool,
@@ -355,6 +358,7 @@ impl Panels {
             perf: settings.show_perf,
             debug_settings: false,
             camera_position: false,
+            scenes: false,
             dev_toolbox: false,
             sim_console: false,
             group_titles: false,
