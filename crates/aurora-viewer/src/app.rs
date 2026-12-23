@@ -6223,6 +6223,8 @@ impl App {
             && let Some((at, text)) = v.split_once(':')
             && at.parse() == Ok(frame)
         {
+            self.settings.rlva.enabled = true;
+            self.settings.rlva.allow_environment_locks = true;
             self.world.rlva.configure(true);
             let chat = aurora_net::ChatMessage {
                 from_name: "Test object".to_owned(),
