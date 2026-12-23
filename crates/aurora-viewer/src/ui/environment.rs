@@ -1004,6 +1004,7 @@ pub fn settings_list(
                             if widgets::search_list_item(ui, on, RichText::new(shared).size(12.0))
                                 .on_hover_text(aurora_i18n::tr!("ui-environment-shared-environment-pick-tip"))
                                 .clicked()
+                                || test_click_shared()
                             {
                                 if !on {
                                     picked = Some(ListPick::Shared);
@@ -1207,6 +1208,17 @@ pub(crate) fn colour_names() -> [&'static str; 4] {
         aurora_i18n::tr!("ui-weather-northern-lights-red"),
         aurora_i18n::tr!("ui-weather-northern-lights-aurora"),
     ]
+}
+
+/// TEST BRANCH ONLY: with `AURORA_TEST_CLICK_SHARED`, the open list's
+/// "Shared environment" row counts as clicked at its 300th frame.
+fn test_click_shared() -> bool {
+    static SEEN: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let hit = std::env::var_os("AURORA_TEST_CLICK_SHARED").is_some() && SEEN.fetch_add(1, std::sync::atomic::Ordering::Relaxed) == 300;
+    if hit {
+        log::info!("test hook: \"Shared environment\" clicked in the open list");
+    }
+    hit
 }
 
 #[cfg(test)]
