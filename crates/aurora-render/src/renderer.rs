@@ -14921,6 +14921,9 @@ impl Backend {
         if crate::gpu_alloc::test_atlas_hold().0 {
             settings.shadow_resolution = crate::gpu_alloc::test_atlas_size(settings.shadow_resolution);
         }
+        if crate::gpu_alloc::test_probe_hold().0 {
+            settings.probe_slots = if settings.probe_slots == 16 { 32 } else { 16 };
+        }
         if settings != self.settings
             || crate::gpu_alloc::remake_due()
             || self.pipeline_build.is_some()

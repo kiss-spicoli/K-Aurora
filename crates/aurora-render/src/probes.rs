@@ -387,7 +387,8 @@ impl Probes {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: PROBE_FORMAT,
-                usage: crate::gpu_alloc::remake_usage(usage),
+                // TEST BRANCH ONLY: refused while the hold lasts
+                usage: crate::gpu_alloc::start_usage(crate::gpu_alloc::remake_usage(usage), crate::gpu_alloc::test_probe_hold().1),
                 view_formats: &[],
             })
         };
