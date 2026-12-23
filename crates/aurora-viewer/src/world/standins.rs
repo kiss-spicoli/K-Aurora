@@ -131,7 +131,15 @@ pub struct StandIns {
     /// Followers brought along and not reported yet.
     came: Vec<u32>,
     arrival: Option<Arrival>,
+    /// How many prims we wear, and for how long (s) that has not changed
+    /// since we arrived.
+    own_worn: (usize, f32),
 }
+
+/// What we wear counts as all here when it has not changed for this long (s).
+const WORN_SETTLE: f32 = 3.0;
+/// The same while the region has told nothing of our appearance.
+const WORN_SETTLE_UNTOLD: f32 = 30.0;
 
 /// What an arrival in a region found.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -146,6 +154,8 @@ pub struct Arrival {
 pub enum Refusal {
     /// Not arrived in the world, or our avatar is not drawn yet.
     NotReady,
+    /// What we wear is still coming, so it cannot be copied yet.
+    OutfitLoading,
     Full,
     NoSuchStandIn,
     /// It waits in another region, or is not drawn yet.
@@ -422,9 +432,67 @@ impl World {
         }
     }
 
+    /// Whether all we wear is here to be copied. After the login the outfit
+    /// restore puts it on piece by piece, and after a teleport it streams in
+    /// again: a copy taken meanwhile would be kept without the rest.
+    pub fn own_outfit_whole(&self) -> bool {
+        // (a world that never logged in has nothing on the way)
+        if self.login.is_none() {
+            return true;
+        }
+        let restoring = !self.outfit_attachments_worn()
+            && if self.outfit.is_done() {
+                // originals that came late, asked for again
+                self.outfit.is_attaching()
+            } else {
+                // not started counts too, unless the region has told its
+                // capabilities and the restore cannot run there
+                self.outfit.started()
+                    || self.demo_outfit_region
+                    || self
+                        .main()
+                        .is_none_or(|r| r.caps.is_empty() || r.caps.contains_key("FetchInventoryDescendents2"))
+            };
+        let settle = if self.shown_appearance(&self.agent_id).is_some() {
+            WORN_SETTLE
+        } else {
+            WORN_SETTLE_UNTOLD
+        };
+        !restoring && self.standins.own_worn.1 >= settle
+    }
+
+    /// Note how long what we wear has stayed the same.
+    fn watch_own_worn(&mut self, dt: f32) {
+        let worn = self.objects.index_of_uuid(&self.agent_id).filter(|_| self.arrived()).map(|own| {
+            self.objects
+                .subtree(own)
+                .into_iter()
+                .filter(|i| self.objects.get(*i).is_some_and(|o| !super::avatar_cache::is_copy(o.key)))
+                .count()
+        });
+        let (count, still) = &mut self.standins.own_worn;
+        match worn {
+            Some(worn) if worn == *count => *still += dt,
+            worn => (*count, *still) = (worn.unwrap_or(0), 0.0),
+        }
+    }
+
+    /// Whether a stand-in here waits for our outfit to be dressed in.
+    pub fn standin_awaits_outfit(&self) -> bool {
+        !self.own_outfit_whole()
+            && self
+                .standins
+                .list
+                .iter()
+                .any(|s| s.outfit.is_none() && Some(s.region) == self.main_region)
+    }
+
     /// What we wear now, as a stand-in keeps it (what is worn and drawn, not
     /// a draft in an editor).
     fn capture_outfit(&self, generation: u64) -> Option<Arc<Outfit>> {
+        if !self.own_outfit_whole() {
+            return None;
+        }
         let parts = self.capture_own_avatar(false)?;
         let me = self.agent_id;
         let own = self.objects.index_of_uuid(&me)?;
@@ -458,6 +526,9 @@ impl World {
     pub fn dress_standin_as_me(&mut self, number: u32) -> Result<(), Refusal> {
         let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
         let generation = self.standins.list[index].outfit.as_ref().map_or(1, |o| o.generation + 1);
+        if !self.own_outfit_whole() {
+            return Err(Refusal::OutfitLoading);
+        }
         let outfit = self.capture_outfit(generation).ok_or(Refusal::NotReady)?;
         // a taller or shorter body: its root rises or falls to keep the feet
         let rise = outfit.half - self.half_of(index);
@@ -536,6 +607,9 @@ impl World {
         let position = self.agent.position + facing * at;
         let yaw = self.agent.yaw + std::f32::consts::PI;
         let outfit = self.outfit_to_copy();
+        if outfit.is_none() && !self.own_outfit_whole() {
+            return Err(Refusal::OutfitLoading);
+        }
         self.insert_standin(slot, AgentState::standing_at(position, yaw), follows_teleport, false, outfit)
     }
 
@@ -560,6 +634,9 @@ impl World {
         let mut copy = AgentState::standing_at(position, yaw);
         copy.flying = flying;
         let outfit = self.standins.list[index].outfit.clone();
+        if outfit.is_none() && !self.own_outfit_whole() {
+            return Err(Refusal::OutfitLoading);
+        }
         let new = self.insert_standin(slot, copy, follows, false, outfit)?;
         if let Some(name) = name {
             // "Rose-2", "Rose-3"…, cut so that the whole stays a name
@@ -680,7 +757,8 @@ impl World {
             return Ok(());
         }
         if !self.standins.list[index].drawn && !self.draw_standin(index) {
-            return Err(Refusal::NotHere);
+            let waits = self.standins.list[index].outfit.is_none() && !self.own_outfit_whole();
+            return Err(if waits { Refusal::OutfitLoading } else { Refusal::NotHere });
         }
         self.release_standin();
         let driven = self.standins.list[index].agent.clone();
@@ -971,6 +1049,7 @@ impl World {
     }
 
     pub fn update_standins(&mut self, dt: f32) -> Option<Change> {
+        self.watch_own_worn(dt);
         if !self.arrived() {
             self.standins.in_transit = true;
         }
@@ -1200,6 +1279,50 @@ mod tests {
         w.adopt_standin(numbers[1]).expect("second");
         assert_eq!(w.standin_list().iter().filter(|s| s.2).count(), 1);
         assert_eq!(w.adopt_standin(9999), Err(Refusal::NoSuchStandIn));
+    }
+
+    /// A world that has logged in, so what it wears has to arrive first.
+    fn logged_in() -> World {
+        let mut w = world();
+        w.login = crate::demo::events().into_iter().find_map(|ev| match ev {
+            aurora_net::NetEvent::LoggedIn(login) => Some(login),
+            _ => None,
+        });
+        assert!(w.login.is_some());
+        w.outfit = crate::world::outfit::OutfitRestore::finished();
+        w
+    }
+
+    fn wait(w: &mut World, seconds: f32) {
+        for _ in 0..=(seconds as u32 + 1) {
+            w.update_standins(1.0);
+        }
+    }
+
+    #[test]
+    fn nothing_is_copied_while_the_outfit_is_still_coming() {
+        let mut w = logged_in();
+        assert_eq!(w.new_standin(false), Err(Refusal::OutfitLoading), "nothing watched yet");
+        w.outfit = crate::world::outfit::OutfitRestore::attaching(&[Uuid::from_u128(200)], &[]);
+        wait(&mut w, WORN_SETTLE_UNTOLD);
+        assert_eq!(w.new_standin(false), Err(Refusal::OutfitLoading), "still putting on");
+        w.outfit = crate::world::outfit::OutfitRestore::default();
+        assert_eq!(w.new_standin(false), Err(Refusal::OutfitLoading), "region not told");
+        w.outfit = crate::world::outfit::OutfitRestore::finished();
+        assert_eq!(w.new_standin(false), Ok(1), "a refusal uses no number");
+    }
+
+    #[test]
+    fn what_is_worn_has_to_stay_the_same_for_a_while() {
+        let mut w = logged_in();
+        w.update_standins(1.0);
+        w.update_standins(1.0);
+        assert!(!w.own_outfit_whole());
+        wait(&mut w, WORN_SETTLE_UNTOLD);
+        assert!(w.own_outfit_whole());
+        w.movement_complete = false;
+        w.update_standins(1.0);
+        assert!(!w.own_outfit_whole(), "starts again after a teleport");
     }
 
     #[test]

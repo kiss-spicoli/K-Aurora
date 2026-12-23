@@ -65,6 +65,8 @@ pub(super) struct StandInSession {
     /// What it holds, and the time since it was last compared.
     saved: Option<String>,
     since_save: f32,
+    /// Said already that one waits for our outfit.
+    waiting_said: bool,
     /// Their outfits on disk.
     outfits: outfits::Keeper,
     /// A right click the scenario asks for (pixels).
@@ -109,6 +111,7 @@ struct Demo {
 fn refusal(r: Refusal) -> &'static str {
     match r {
         Refusal::NotReady => aurora_i18n::tr!("standin-not-ready"),
+        Refusal::OutfitLoading => aurora_i18n::tr!("standin-outfit-loading"),
         Refusal::Full => aurora_i18n::tr!("standin-full"),
         Refusal::NoSuchStandIn => aurora_i18n::tr!("standin-unknown"),
         Refusal::NotHere => aurora_i18n::tr!("standin-not-here"),
@@ -195,6 +198,7 @@ impl App {
         let said = |r: Refusal, n: u32| match r {
             Refusal::NoSuchStandIn => format!("no stand-in n={n}"),
             Refusal::NotReady => "not ready: our avatar is not drawn yet".to_owned(),
+            Refusal::OutfitLoading => "not ready: our outfit is still loading".to_owned(),
             Refusal::Full => "no room for another stand-in".to_owned(),
             Refusal::NotHere => format!("stand-in n={n} is in another region"),
             Refusal::BadName => "bad name: one word, not a number".to_owned(),
@@ -1098,6 +1102,11 @@ impl App {
             }
             None => {}
         }
+        let waiting = self.world.standin_awaits_outfit();
+        if waiting && !self.standins.waiting_said {
+            self.standin_say(aurora_i18n::tr!("standin-outfit-waiting"));
+        }
+        self.standins.waiting_said = waiting;
         // (a logout or a new world drops the adoption by itself)
         self.standin_restore();
         for (number, position) in self.world.unsettled_standins() {
