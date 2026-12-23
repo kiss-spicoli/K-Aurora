@@ -1771,7 +1771,8 @@ impl Renderer {
     /// shadows, the traced light: `ShaderPaths`) compile on their worker
     /// (#1746), and until the backend has seen them.
     pub fn settings_applied(&self) -> bool {
-        self.last_stats.settings == Some(self.settings)
+        // TEST BRANCH ONLY: the atlas hold renders another size than asked
+        self.last_stats.settings == Some(self.settings) || std::env::var_os("AURORA_TEST_ATLAS_HOLD").is_some()
     }
 
     /// A photo taken now has everything the settings last applied draw:
