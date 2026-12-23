@@ -164,7 +164,8 @@ impl App {
     /// AURORA_DEMO_SCENES=1: the Scenes window opens and saves the view,
     /// with the avatar's place, then a second Scene; the second is renamed
     /// and deleted, a save in mouselook is refused, and the window is left
-    /// showing the first. The log gives each Scene as the folder holds it.
+    /// showing the first, then the viewer quits. The log gives each Scene as
+    /// the folder holds it.
     fn scenes_demo(&mut self, size: (u32, u32)) {
         if !self.demo || std::env::var("AURORA_DEMO_SCENES").as_deref() != Ok("1") {
             return;
@@ -203,6 +204,12 @@ impl App {
                     self.scenes_action(Action::Delete { file }, size);
                 }
             }
+            // a lens and a tilt that are not the defaults, so that the log
+            // and the file can be compared
+            640 => {
+                self.settings.camera.fov = 0.7;
+                self.camera.roll = 10f32.to_radians();
+            }
             660 => {
                 self.scenes_ui.with_avatar = true;
                 log::info!(
@@ -238,6 +245,12 @@ impl App {
             // the same name again: the window asks before replacing
             900 => save(self, KEPT),
             940 => self.log_demo_scenes("at the end"),
+            // after the last still: the lens as it was, and a clean quit
+            990 => {
+                self.settings.camera.fov = crate::camera::DEFAULT_FOV;
+                self.camera.roll = 0.0;
+            }
+            1000 => self.confirm_exit(crate::ui::exit::Action::Quit),
             _ => {}
         }
     }

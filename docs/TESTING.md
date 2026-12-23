@@ -8613,6 +8613,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_EMOJI_TOGGLE=right-click\|arrow\|off` | What shows and hides the recent emojis' row for the run: a right-click on the emoji button, the arrow, or neither |
 | `AURORA_DEMO_FAVORITE_EMOJIS=<emojis>` | Favourite emojis: first in that row, the picker opening on their tab |
 | `AURORA_DEMO_CHAT_INPUT=1\|long\|ime\|os-ime` | Paragraph drafts, Japanese IME composition in chat inputs, or an empty field for a real input method |
+| `AURORA_DEMO_SCENES=1` | The Scenes window saves, renames and deletes views in demo, then quits |
 | `AURORA_DEMO_SPELLING=1\|menu\|replace` | Misspelled words underlined in the chat bar and Conversations; their suggestions; auto-replace while typing |
 | `AURORA_DEMO_CONV_EMOJI=1` | Messages of emoji alone in the friend's conversation, drawn large (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_PREVIEWS=1\|states\|videos\|clips\|services\|links\|net` | Picture, GIF and YouTube cards; `clips` shows video files and an animated WebP; `links[:gif\|image\|video]` isolates URL actions; `services[:gyazo,…]` shows service pages and social posts; `net` uses real sites |
@@ -11376,6 +11377,13 @@ Viewer's upload window.
   On the grid, send the message and a pasted chain of literal shortcodes;
   both should arrive converted. Unknown codes, words, times and URLs
   (including URLs containing emoji) must remain unchanged.
+- **`AURORA_DEMO_SCENES=1`** (`app/scenes.rs`), with `AURORA_DEMO`: the
+  Scenes window opens at frame 600. It saves "Demo view" (with the avatar's
+  place) and a second Scene, renames and deletes the second, has a save
+  refused in mouselook, and saves "Demo view" again so that the replace
+  question shows; the viewer quits at frame 1000. The log gives each saved
+  Scene. Stills: `AURORA_CAPTURE_FRAMES=730,770,880,960` (without
+  `AURORA_CAPTURE_EXIT`, so that the quit is the viewer's own).
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
   `ui/spelling.rs`): `1` puts "Helo, I will teleport to the sandbox with
   my frends" in the chat bar and "Teh avatar is waiting at the landng
