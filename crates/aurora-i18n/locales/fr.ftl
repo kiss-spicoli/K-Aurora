@@ -17759,7 +17759,7 @@ world-ban-wall-pass = Pass disponible
 ## Looks window
 looks-title = Rendus
 looks-menu = Rendus…
-looks-reference = Rendu de référence Aurora
+looks-reference = Référence d’étalonnage
 looks-reference-hint = Désactivez-le pour retrouver vos réglages. Les changements faits entre-temps sont perdus sauf s'ils sont enregistrés comme rendu.
 looks-balance = Équilibre de la lumière
 looks-sun-gain = Gain du soleil

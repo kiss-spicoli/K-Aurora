@@ -5201,7 +5201,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_ENV_EDITOR=<mode>` | Sky, water and day cycle editors |
 | `AURORA_DEMO_ENV_KEYS=u\|y\|n\|x\|j` | World › Environment shortcut pressed (Ctrl+Shift + the letter) |
 | `AURORA_DEMO_WEATHER_WINDOW=rain\|snow\|night` | Aurora Weather window open on a weather of its own |
-| `AURORA_DEMO_LOOKS=open\|reference` | The Looks window open; `reference`: with the Aurora reference look on |
+| `AURORA_DEMO_LOOKS=open\|reference` | The Looks window open; `reference`: with the Calibration Reference on |
 | `AURORA_DEMO_DOF=<f>:<m>[:debug]` | Depth of field at this aperture and focus distance |
 | `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
 | `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing (or frame generation) changed at these frames, as Preferences would |

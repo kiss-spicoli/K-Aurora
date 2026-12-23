@@ -319,7 +319,12 @@ pub fn save(s: &mut Settings, name: &str, sky: Option<String>) {
     if name.is_empty() {
         return;
     }
-    let values = if reference_on(s) { read(s) } else { read(&s.to_saved()) };
+    let mut values = if reference_on(s) { read(s) } else { read(&s.to_saved()) };
+    // the field of view is optional in a saved look: one left at the default
+    // is not stated, so applying the look keeps the field of view then shown
+    if values.get(LENS_FOV).and_then(Value::as_f64) == Some(f64::from(crate::camera::DEFAULT_FOV)) {
+        values.remove(LENS_FOV);
+    }
     s.looks.insert(name.to_owned(), SavedLook { values, sky });
 }
 
@@ -336,12 +341,14 @@ pub fn apply(s: &mut Settings, name: &str) {
     write(s, &look.values);
 }
 
-/// The reference look's own sky and water: a morning sun 30 degrees up, low
-/// enough to cast shadows that can be checked, on a sky with a reflection
-/// probe ambiance. Nothing in it moves with the clock: the clouds and both
-/// water waves have no scroll, so two pictures of the same view are equal.
+/// The Calibration Reference's own sky and water: a morning sun due east, 20
+/// degrees up, low enough to cast shadows that can be checked, on a sky with a
+/// reflection probe ambiance. Nothing in it moves with the clock: the clouds
+/// and both water waves have no scroll, so two pictures of the same view are
+/// equal.
 pub fn reference_environment() -> (SkyFrame, WaterFrame) {
-    let sun = glam::Vec3::new(0.75, -0.433, 0.5);
+    // x east, z up: cos 20, 0, sin 20
+    let sun = glam::Vec3::new(0.939_692_6, 0.0, 0.342_020_15);
     let sky = SkyFrame {
         probe_ambiance: 1.0,
         // a sky with a probe ambiance is not a classic one: left true, the
@@ -545,6 +552,27 @@ mod tests {
     fn a_look_saved_without_a_sky_loads() {
         let look: SavedLook = serde_json::from_str(r#"{"values":{}}"#).expect("an older look");
         assert_eq!(look.sky, None);
+    }
+
+    #[test]
+    fn the_reference_sun_is_east_and_20_degrees_up() {
+        let (sky, _) = reference_environment();
+        let sun = sky.sun_rotation * glam::Vec3::X;
+        assert!(sun.y.abs() < 1e-4 && sun.x > 0.0);
+        assert!((sun.z.asin().to_degrees() - 20.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_saved_look_states_the_field_of_view_only_when_changed() {
+        let mut s = Settings::default();
+        save(&mut s, "Plain", None);
+        s.camera.fov = 0.8;
+        save(&mut s, "Zoomed", None);
+        apply(&mut s, "Plain");
+        assert_eq!(s.camera.fov, 0.8);
+        s.camera.fov = 1.2;
+        apply(&mut s, "Zoomed");
+        assert_eq!(s.camera.fov, 0.8);
     }
 
     #[test]

@@ -17753,7 +17753,7 @@ world-ban-wall-pass = Pass available
 ## Looks window
 looks-title = Looks
 looks-menu = Looks…
-looks-reference = Aurora reference look
+looks-reference = Calibration Reference
 looks-reference-hint = Switch off to get your own settings back. Changes made while it is on are dropped unless saved as a look.
 looks-balance = Light balance
 looks-sun-gain = Sunlight gain

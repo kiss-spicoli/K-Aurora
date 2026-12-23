@@ -17536,7 +17536,7 @@ world-ban-wall-pass = 入場許可を販売中
 ## Looks window
 looks-title = ルック
 looks-menu = ルック…
-looks-reference = Aurora 基準ルック
+looks-reference = 校正基準
 looks-reference-hint = オフにすると自分の設定に戻ります。オンの間の変更は、ルックとして保存しない限り破棄されます。
 looks-balance = 光のバランス
 looks-sun-gain = 日光のゲイン
