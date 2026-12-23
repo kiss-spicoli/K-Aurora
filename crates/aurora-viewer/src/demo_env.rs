@@ -653,7 +653,12 @@ pub fn step(frame: u64) -> Option<Step> {
             "list" | "list-picked" | "search" | "search-none" | "search-back" | "order" | "order-az"
         ) =>
         {
-            Step::OpenList(SettingsKind::Sky)
+            // TEST BRANCH ONLY: the water list when a click is to be made in it
+            Step::OpenList(if std::env::var_os("AURORA_TEST_CLICK_SHARED").is_some() {
+                SettingsKind::Water
+            } else {
+                SettingsKind::Sky
+            })
         }
         2510 if scenario() == "search" => Step::Search(SettingsKind::Sky, "sunset"),
         2510 if scenario() == "search-none" => Step::Search(SettingsKind::Sky, "zzz no sky has a name as long as this one"),

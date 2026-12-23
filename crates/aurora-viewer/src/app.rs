@@ -6209,6 +6209,11 @@ impl App {
                     self.world.eep.request_local(asset, kind);
                 }
             }
+            // TEST BRANCH ONLY: AURORA_TEST_SHORTCUT sends it as Ctrl+Shift+J does
+            Step::Shared if std::env::var_os("AURORA_TEST_SHORTCUT").is_some() => {
+                log::info!("test hook: the shared environment shortcut");
+                self.env_shortcut(Action::EnvShared)
+            }
             Step::Shared => self.env_actions([crate::ui::environment::EnvAction::Shared]),
             Step::EditLighting => {
                 self.world.eep.edit_personal(crate::demo::env::edit_lighting);
