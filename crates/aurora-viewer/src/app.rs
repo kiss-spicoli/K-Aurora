@@ -6186,6 +6186,59 @@ impl App {
         }
     }
 
+    /// TEST BRANCH ONLY, never for a pull request.
+    /// `AURORA_TEST_POINTER=<frame>,<x>,<y>,<m|c>;...`: at that frame the
+    /// pointer moves to the pixel (`m`), or moves and clicks there (`c`).
+    /// `AURORA_TEST_RLV=<frame>:<command>`: an object says it to its owner.
+    fn test_hooks(&mut self, raw: &mut egui::RawInput) {
+        let ppp = self.egui_ctx.pixels_per_point();
+        let frame = self.frame_count;
+        for step in std::env::var("AURORA_TEST_POINTER").unwrap_or_default().split(';') {
+            let p: Vec<&str> = step.split(',').collect();
+            if p.len() != 4 {
+                continue;
+            }
+            let (Ok(at), Ok(x), Ok(y)) = (p[0].parse::<u64>(), p[1].parse::<f32>(), p[2].parse::<f32>()) else {
+                continue;
+            };
+            let pos = egui::pos2(x / ppp, y / ppp);
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            if frame == at {
+                log::info!("test hook: pointer {} at {x},{y}", p[3]);
+                raw.events.push(egui::Event::PointerMoved(pos));
+            }
+            if p[3] == "c" && frame == at + 3 {
+                raw.events.push(button(true));
+            }
+            if p[3] == "c" && frame == at + 6 {
+                raw.events.push(button(false));
+            }
+        }
+        if let Ok(v) = std::env::var("AURORA_TEST_RLV")
+            && let Some((at, text)) = v.split_once(':')
+            && at.parse() == Ok(frame)
+        {
+            self.world.rlva.configure(true);
+            let chat = aurora_net::ChatMessage {
+                from_name: "Test object".to_owned(),
+                source_id: uuid::Uuid::from_u128(0xc0_01),
+                owner_id: uuid::Uuid::from_u128(0xc0_03),
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: aurora_net::ChatType::OwnerSay,
+                region: None,
+                position: glam::Vec3::ZERO,
+                message: text.to_owned(),
+            };
+            let taken = self.world.rlva.receive_with(&chat, None);
+            log::info!("test hook: {text} taken={taken} setenv={}", self.world.rlva.has("setenv"));
+        }
+    }
+
     /// One scripted step of AURORA_DEMO_ENV_SELECT, through the same calls
     /// as the environment window.
     fn demo_env_step(&mut self, step: crate::demo::env::Step) {
@@ -15424,6 +15477,9 @@ impl App {
         raw.events.extend(self.alt_text.drain(..).map(egui::Event::Text));
         self.carry_own_input(&mut raw);
         self.demo_script_input(&mut raw);
+        if self.demo {
+            self.test_hooks(&mut raw);
+        }
         // Synthetic preedit uses the ordinary focused Conversations editor.
         if self.demo && self.frame_count == 710 && std::env::var("AURORA_DEMO_CHAT_INPUT").is_ok_and(|mode| mode == "ime") {
             raw.events.push(egui::Event::Ime(egui::ImeEvent::Preedit {
