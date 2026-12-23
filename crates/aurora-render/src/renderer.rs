@@ -11540,9 +11540,6 @@ impl Backend {
         }
     }
 
-    /// `rebuild_bind_groups` outside the render targets' remake, checked: it
-    /// remakes the TAA history, which a full video memory can refuse; then
-    /// the interface alone until the next try makes every target again.
     /// The reflection probes for `slots` (`Probes::new`), in an error scope.
     /// Refused by a full card, the set made before stays (valid, of its
     /// own slot count) and `slots` is asked again once an extra may be
@@ -11559,7 +11556,7 @@ impl Backend {
         let refused = error.is_some();
         let now = Instant::now();
         if refused && !self.lost.get() {
-            if self.oom.extra(true, now) {
+            if self.oom.probes(true, now) {
                 log::warn!(
                     "reflection probes: {slots} slot(s) refused by the video memory, the {} made before kept until they can be made",
                     self.probes.slots
@@ -11569,7 +11566,7 @@ impl Backend {
             return false;
         }
         if self.probes_wanted.take().is_some() {
-            self.oom.extra(false, now);
+            self.oom.probes(false, now);
             log::info!("reflection probes: {slots} slot(s) made after a refusal");
         }
         self.probes = probes;
@@ -11620,7 +11617,7 @@ impl Backend {
         let refused = error.is_some();
         let now = Instant::now();
         if refused && !self.lost.get() {
-            if self.oom.extra(true, now) {
+            if self.oom.shadow_atlas(true, now) {
                 log::warn!(
                     "shadow atlas: {width}x{height} refused by the video memory, the {}x{} made before kept until it can be made",
                     self.shadow_dims.0,
@@ -11631,7 +11628,7 @@ impl Backend {
             return false;
         }
         if std::mem::take(&mut self.shadows_refused) {
-            self.oom.extra(false, now);
+            self.oom.shadow_atlas(false, now);
             log::info!("shadow atlas: made after a refusal");
         }
         self.shadow_view = view;
@@ -11656,6 +11653,9 @@ impl Backend {
         true
     }
 
+    /// `rebuild_bind_groups` outside the render targets' remake, checked: it
+    /// remakes the TAA history, which a full video memory can refuse; then
+    /// the interface alone until the next try makes every target again.
     fn rebuild_bind_groups_checked(&mut self, what: &str) {
         let device = self.device.clone();
         let (_, refused) = crate::gpu_alloc::scoped(&device, || self.rebuild_bind_groups());
@@ -15355,7 +15355,7 @@ impl Backend {
             self.remake_refused(&packet.scene, packet.settings);
         }
         // a shadow atlas the memory refused, asked again (`make_shadows`)
-        if self.shadows_refused && !self.remake && self.oom.extras_ready(Instant::now()) {
+        if self.shadows_refused && !self.remake && self.oom.shadow_atlas_ready(Instant::now()) {
             let settings = self.settings;
             if self.make_shadows(&settings) {
                 if self.targets.soft.is_some() {
@@ -15368,7 +15368,7 @@ impl Backend {
         // probes the memory refused, asked again (`make_probes`)
         if let Some(slots) = self.probes_wanted
             && !self.remake
-            && self.oom.extras_ready(Instant::now())
+            && self.oom.probes_ready(Instant::now())
             && self.make_probes(slots)
         {
             self.rebuild_bind_groups_checked("TAA history after a shadow or probe change");
