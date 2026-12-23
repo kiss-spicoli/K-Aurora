@@ -8443,7 +8443,11 @@ impl Backend {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: SHADOW_FORMAT,
-            usage: crate::gpu_alloc::remake_usage(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING),
+            // TEST BRANCH ONLY: refused while the hold lasts
+            usage: crate::gpu_alloc::start_usage(
+                crate::gpu_alloc::remake_usage(wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING),
+                crate::gpu_alloc::test_atlas_hold().1,
+            ),
             view_formats: &[],
         });
         tex.create_view(&wgpu::TextureViewDescriptor::default())
@@ -15922,6 +15926,11 @@ impl Backend {
         // (and when a shader path is needed again or has gone unused,
         // `paths_wanted`)
         // (a test remake is due though no setting changed)
+        // TEST BRANCH ONLY
+        let mut settings = settings;
+        if crate::gpu_alloc::test_atlas_hold().0 {
+            settings.shadow_resolution = crate::gpu_alloc::test_atlas_size(settings.shadow_resolution);
+        }
         if settings != self.settings
             || crate::gpu_alloc::remake_due()
             || self.pipeline_build.is_some()
