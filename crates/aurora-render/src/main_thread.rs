@@ -1772,7 +1772,9 @@ impl Renderer {
     /// (#1746), and until the backend has seen them.
     pub fn settings_applied(&self) -> bool {
         // TEST BRANCH ONLY: the atlas hold renders another size than asked
-        self.last_stats.settings == Some(self.settings) || std::env::var_os("AURORA_TEST_ATLAS_HOLD").is_some()
+        self.last_stats.settings == Some(self.settings)
+            || std::env::var_os("AURORA_TEST_ATLAS_HOLD").is_some()
+            || std::env::var_os("AURORA_TEST_PROBE_HOLD").is_some()
     }
 
     /// A photo taken now has everything the settings last applied draw:

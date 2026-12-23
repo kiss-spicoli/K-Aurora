@@ -658,6 +658,21 @@ pub fn test_atlas_hold() -> (bool, bool) {
     (age >= from, age >= from && age < from + secs)
 }
 
+/// TEST BRANCH ONLY: `AURORA_TEST_PROBE_HOLD=<from>,<seconds>`, as the
+/// atlas hold, for the reflection probes. Returns (count changed, refused).
+pub fn test_probe_hold() -> (bool, bool) {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let age = START.get_or_init(Instant::now).elapsed().as_secs_f32();
+    let Ok(v) = std::env::var("AURORA_TEST_PROBE_HOLD") else {
+        return (false, false);
+    };
+    let mut n = v.split(',').filter_map(|x| x.trim().parse::<f32>().ok());
+    let (Some(from), Some(secs)) = (n.next(), n.next()) else {
+        return (false, false);
+    };
+    (age >= from, age >= from && age < from + secs)
+}
+
 /// The other atlas size the hold asks for.
 pub fn test_atlas_size(current: u32) -> u32 {
     remake_resolution(current)
