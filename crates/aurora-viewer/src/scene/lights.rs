@@ -73,6 +73,16 @@ pub struct LightView {
     /// Lights the frame keeps at most (Preferences › Graphics, "Maximum
     /// nearby lights": RenderLocalLightCount); 0, none.
     pub max_lights: usize,
+    /// The subject being observed (`Camera::focus_point`, else the point the
+    /// camera looks at), when "Put lights on the camera focus first" is on:
+    /// the list then keeps first the lights that light it most (`influence`),
+    /// then those nearest to it, whatever the camera sees (see `select`).
+    /// None keeps the Legacy Viewer's order.
+    pub aim: Option<Vec3>,
+    /// The object the aim was set on by an Alt-click
+    /// (`Camera::look_at_focus_object_id`): when it is a light, the list
+    /// keeps it first, however faint it looks beside its neighbours.
+    pub aimed: Option<Uuid>,
 }
 
 /// What a light of the frame shines from, for what is kept for it between
@@ -112,8 +122,12 @@ struct Candidate {
     worn: bool,
     /// Its sphere reaches the main view's frustum.
     in_view: bool,
-    /// From the camera to its sphere (calc_light_dist).
+    /// To its sphere (calc_light_dist): from the camera, or from the aim.
     dist: f32,
+    /// It is the object aimed at (`LightView::aimed`).
+    aimed: bool,
+    /// What it lights at the aim (`influence`); 0 with no aim.
+    influence: f32,
     key: LightKey,
     light: PointLight,
     /// A projector's texture, given a table slot once the light is kept.
@@ -124,6 +138,33 @@ struct Candidate {
 /// light's sphere, 0 inside it.
 fn light_dist(center: Vec3, radius: f32, eye: Vec3) -> f32 {
     (center.distance(eye) - radius).max(0.0)
+}
+
+/// What a light adds to a surface facing it at `aim`, as the shaders add it
+/// (`ll_light_atten` in common.wgsl: a window that falls to 0 at the light's
+/// reach, not an inverse square), weighted by the eye's sensitivity to its
+/// colour (Rec. 709 luminance of the linear colour times intensity). 0 beyond
+/// its reach, and for a projector whose beam does not hold the aim (its
+/// matrix, as `projector_at` tests it). The surface's normal is unknown, so
+/// no cosine: the aim receives from every side.
+fn influence(l: &PointLight, aim: Vec3) -> f32 {
+    let d = l.position.distance(aim);
+    if d >= l.radius {
+        return 0.0;
+    }
+    if let Some(p) = &l.projector {
+        let tc = p.matrix * aim.extend(1.0);
+        if tc.z < 0.0 || tc.w <= 0.0 {
+            return 0.0;
+        }
+        let (u, v) = (tc.x / tc.w, tc.y / tc.w);
+        if u <= 0.0 || u >= 1.0 || v <= 0.0 || v >= 1.0 {
+            return 0.0;
+        }
+    }
+    let f = l.falloff.max(0.0);
+    let x = 1.0 - ((d / l.radius + f) / (1.0 + f)).clamp(0.0, 1.0);
+    l.color.dot(Vec3::new(0.2126, 0.7152, 0.0722)) * x * x * 2.0
 }
 
 /// Whether a light gives any light: calc_light_dist leaves out an intensity
@@ -142,14 +183,27 @@ fn gives_light(color: [f32; 4], radius: f32) -> bool {
 /// list here keeps the lights in view first (#1032), so a small limit keeps
 /// the nearest that are seen rather than one behind the camera. Worn My
 /// Lights come before all of these.
-fn select(lights: &mut Vec<Candidate>, max: usize) {
+///
+/// `by_aim` (Preferences › Graphics › "Put lights on the camera focus
+/// first"): the light aimed at comes first (a blue lamp adds less to what the
+/// eye sees at its own place than the green one beside it), then the lights
+/// that light the aim most (`influence`); the
+/// others, which light it not at all, follow nearest to the aim first (their
+/// `dist` is measured from it). The camera has no part: filling the room left
+/// by nearness to the camera lit a second group of lights beside it, apart
+/// from the subject's.
+fn select(lights: &mut Vec<Candidate>, max: usize, by_aim: bool) {
     // (unstable: a stable sort allocates a buffer as long as the list)
     lights.sort_unstable_by(|a, b| {
-        b.worn
-            .cmp(&a.worn)
-            .then(b.in_view.cmp(&a.in_view))
-            .then(a.dist.total_cmp(&b.dist))
-            .then(a.key.cmp(&b.key))
+        let ranked = if by_aim {
+            b.aimed
+                .cmp(&a.aimed)
+                .then(b.influence.total_cmp(&a.influence))
+                .then(a.dist.total_cmp(&b.dist))
+        } else {
+            b.in_view.cmp(&a.in_view).then(a.dist.total_cmp(&b.dist))
+        };
+        b.worn.cmp(&a.worn).then(ranked).then(a.key.cmp(&b.key))
     });
     lights.truncate(max.min(MAX_LIGHTS));
 }
@@ -160,11 +214,11 @@ fn select(lights: &mut Vec<Candidate>, max: usize) {
 /// added), so that the window can dim the ones left out; then the prim
 /// lights in the room left. First in the list, they also come first for
 /// the traced shadows.
-fn select_with_mine(lights: &mut Vec<Candidate>, mine: &mut Vec<Candidate>, max: usize) {
+fn select_with_mine(lights: &mut Vec<Candidate>, mine: &mut Vec<Candidate>, max: usize, by_aim: bool) {
     let max = max.min(MAX_LIGHTS);
     mine.sort_unstable_by(|a, b| b.worn.cmp(&a.worn).then(a.key.cmp(&b.key)));
     mine.truncate(max.min(crate::world::my_lights::MAX_IN_FRAME));
-    select(lights, max - mine.len());
+    select(lights, max - mine.len(), by_aim);
     lights.splice(0..0, mine.drain(..));
 }
 
@@ -315,7 +369,7 @@ impl Scene {
         if view.max_lights > 0 && my_lights.master {
             self.my_light_candidates(world, view, now, &mut mine);
         }
-        select_with_mine(&mut lights, &mut mine, view.max_lights);
+        select_with_mine(&mut lights, &mut mine, view.max_lights, view.aim.is_some());
         // the lights that cast no shadow last, the others in their order:
         // the traced shadows are of the list's first lights
         // (rt_shadows.rs `traced_of`)
@@ -490,6 +544,9 @@ impl Scene {
                 worn: pose.follow.is_some(),
                 in_view: view.frustum.sphere_visible(position, radius),
                 dist,
+                // (My Lights bypass the ranking: `select_with_mine`)
+                aimed: false,
+                influence: 0.0,
                 key: LightKey::Mine(n as u16),
                 light: PointLight {
                     position,
@@ -542,6 +599,7 @@ impl Scene {
                 continue;
             }
             let dist = light_dist(center, l.radius, eye);
+            // (the draw distance is the camera's, whatever the ranking)
             if dist >= view.range {
                 continue;
             }
@@ -565,21 +623,24 @@ impl Scene {
             // setLinearColor; pipeline.cpp sends getLightLinearColor() as is),
             // times 3.25 for the PBR punctual intensity (multiPointLightF)
             let color = Vec3::new(l.color[0], l.color[1], l.color[2]) * l.color[3] * 3.25;
+            let light = PointLight {
+                position,
+                radius,
+                color,
+                falloff: l.falloff * 0.5,
+                projector,
+                source_radius: o.visual_scale().length() * 0.5,
+                source_id: u32::try_from(idx + 1).unwrap_or(0),
+                no_shadows: false,
+            };
             lights.push(Candidate {
                 worn: false,
                 in_view: view.frustum.sphere_visible(position, radius),
-                dist,
+                dist: view.aim.map_or(dist, |aim| light_dist(center, l.radius, aim)),
+                aimed: view.aimed == Some(o.full_id),
+                influence: view.aim.map_or(0.0, |aim| influence(&light, aim)),
                 key: LightKey::Object(idx),
-                light: PointLight {
-                    position,
-                    radius,
-                    color,
-                    falloff: l.falloff * 0.5,
-                    projector,
-                    source_radius: o.visual_scale().length() * 0.5,
-                    source_id: u32::try_from(idx + 1).unwrap_or(0),
-                    no_shadows: false,
-                },
+                light,
                 texture,
             });
         }
@@ -795,6 +856,8 @@ mod tests {
             projector_shadow_limit: 2,
             others_attached_lights: true,
             max_lights: MAX_LIGHTS,
+            aim: None,
+            aimed: None,
         }
     }
 
@@ -804,6 +867,8 @@ mod tests {
             in_view: view.frustum.sphere_visible(position, radius * 1.5),
             dist: light_dist(position, radius, view.eye),
             key: LightKey::Object(idx),
+            aimed: false,
+            influence: 0.0,
             light: PointLight {
                 position,
                 radius: radius * 1.5,
@@ -836,7 +901,7 @@ mod tests {
                 let p = view.eye + forward * (5.0 + i as f32 * 1.5) + side * (i as f32 - 5.0) * 0.5;
                 lights.push(candidate(&view, 100 + i, p, 3.0));
             }
-            select(&mut lights, MAX_LIGHTS);
+            select(&mut lights, MAX_LIGHTS, false);
             assert_eq!(lights.len(), MAX_LIGHTS);
             let kept: Vec<usize> = lights.iter().map(|c| object(c.key)).collect();
             assert_eq!(kept[..10], (100..110).collect::<Vec<_>>(), "looking along {forward}");
@@ -863,14 +928,14 @@ mod tests {
             lights
         };
         let mut lights = all();
-        select(&mut lights, 3);
+        select(&mut lights, 3, false);
         let kept: Vec<usize> = lights.iter().map(|c| object(c.key)).collect();
         assert_eq!(kept, [9, 8, 7], "the three nearest in view, not the one behind");
         let mut lights = all();
-        select(&mut lights, 0);
+        select(&mut lights, 0, false);
         assert!(lights.is_empty());
         let mut lights = all();
-        select(&mut lights, 1000);
+        select(&mut lights, 1000, false);
         assert_eq!(lights.len(), MAX_LIGHTS);
     }
 
@@ -893,7 +958,7 @@ mod tests {
                 .collect()
         };
         let (mut lights, mut my) = (crowd(), mine(3));
-        select_with_mine(&mut lights, &mut my, MAX_LIGHTS);
+        select_with_mine(&mut lights, &mut my, MAX_LIGHTS, false);
         assert_eq!(lights.len(), MAX_LIGHTS);
         assert_eq!(
             lights[..3].iter().map(|c| c.key).collect::<Vec<_>>(),
@@ -902,24 +967,161 @@ mod tests {
         assert!(my.is_empty());
         // more than the cap: the first eight of the window's order
         let (mut lights, mut my) = (crowd(), mine(12));
-        select_with_mine(&mut lights, &mut my, MAX_LIGHTS);
+        select_with_mine(&mut lights, &mut my, MAX_LIGHTS, false);
         let kept = lights.iter().filter(|c| matches!(c.key, LightKey::Mine(_))).count();
         assert_eq!(kept, crate::world::my_lights::MAX_IN_FRAME);
         assert_eq!(lights.len(), MAX_LIGHTS);
         // a small limit: My Lights first, then the prim lights
         let (mut lights, mut my) = (crowd(), mine(3));
-        select_with_mine(&mut lights, &mut my, 4);
+        select_with_mine(&mut lights, &mut my, 4, false);
         assert_eq!(lights.len(), 4);
         assert_eq!(lights[3].key, LightKey::Object(0));
         let (mut lights, mut my) = (crowd(), mine(3));
-        select_with_mine(&mut lights, &mut my, 0);
+        select_with_mine(&mut lights, &mut my, 0, false);
         assert!(lights.is_empty());
         // worn lights first: the farthest of twelve, out of view, still kept
         let (mut lights, mut my) = (crowd(), mine(12));
         my[11].worn = true;
         my[11].in_view = false;
-        select_with_mine(&mut lights, &mut my, MAX_LIGHTS);
+        select_with_mine(&mut lights, &mut my, MAX_LIGHTS, false);
         assert_eq!(lights[0].key, LightKey::Mine(11));
+    }
+
+    /// "Put lights on the camera focus first": the lights that light the
+    /// subject come first, however far the camera stands.
+    #[test]
+    fn by_the_aim_the_lights_on_the_subject_are_kept() {
+        // the camera 60 m from the subject, looking at it along +X
+        let eye = Vec3::new(128.0, 128.0, 25.0);
+        let aim = eye + Vec3::X * 60.0;
+        let view = LightView {
+            aim: Some(aim),
+            ..camera(eye, Vec3::X)
+        };
+        let lamp = |idx: usize, position: Vec3, radius: f32| {
+            let mut c = candidate(&view, idx, position, radius);
+            c.influence = influence(&c.light, aim);
+            c
+        };
+        // 20 lamps within 5 m of the subject (12 m of reach), and 10 nearer
+        // the camera, whose small reach does not touch the subject
+        let all = || -> Vec<Candidate> {
+            let mut lights: Vec<Candidate> = (0..20)
+                .map(|i| lamp(i, aim + Vec3::new(0.0, (i as f32 - 10.0) * 0.5, 0.0), 8.0))
+                .collect();
+            lights.extend((0..10).map(|i| lamp(100 + i, eye + Vec3::X * (5.0 + i as f32), 1.0)));
+            lights
+        };
+        let mut lights = all();
+        for c in &mut lights {
+            c.dist = light_dist(c.light.position, c.light.radius / 1.5, aim);
+        }
+        select(&mut lights, 20, true);
+        assert!(lights.iter().all(|c| object(c.key) < 20), "the subject's lights, not the camera's");
+        // from the camera, the order is the Legacy Viewer's: nearest first
+        let mut lights = all();
+        select(&mut lights, 10, false);
+        assert!(lights.iter().all(|c| object(c.key) >= 100));
+    }
+
+    #[test]
+    fn influence_follows_brightness_and_reach_not_distance_alone() {
+        let view = camera(Vec3::ZERO, Vec3::X);
+        let aim = Vec3::new(20.0, 0.0, 0.0);
+        let lamp = |position: Vec3, radius: f32, color: Vec3| {
+            let mut c = candidate(&view, 0, position, radius);
+            c.light.color = color;
+            influence(&c.light, aim)
+        };
+        // a faint lamp 1 m away (3 m of reach), a bright one 10 m away (30 m)
+        let near_faint = lamp(aim + Vec3::X, 2.0, Vec3::splat(0.1));
+        let far_bright = lamp(aim + Vec3::X * 10.0, 20.0, Vec3::splat(3.0));
+        assert!(far_bright > near_faint && near_faint > 0.0);
+        // none beyond its reach
+        assert_eq!(lamp(aim + Vec3::X * 31.0, 20.0, Vec3::splat(3.0)), 0.0);
+        // the colour counts as the eye sees it: green outweighs blue
+        assert!(lamp(aim, 5.0, Vec3::Y) > lamp(aim, 5.0, Vec3::Z));
+        // a light on the subject beats the same one farther off
+        assert!(lamp(aim, 5.0, Vec3::ONE) > lamp(aim + Vec3::X * 4.0, 5.0, Vec3::ONE));
+    }
+
+    /// A grid of 4 by 16 lamps 2 m apart seen from one end, as
+    /// AURORA_DEMO_LIGHT_GRID: with a low limit the lamps kept are one group
+    /// about the subject, none left lit beside the camera.
+    #[test]
+    fn by_the_aim_the_kept_lights_are_one_group_about_the_subject() {
+        let aim = Vec3::new(2.0, 16.0, 0.0);
+        let view = LightView {
+            aim: Some(aim),
+            ..camera(Vec3::new(3.0, -12.0, 16.0), Vec3::new(0.0, 1.0, -0.6).normalize())
+        };
+        for max in [1, 7, 16, 40] {
+            let mut lights: Vec<Candidate> = (0..64)
+                .map(|i| {
+                    let position = Vec3::new((i % 4) as f32 * 2.0, (i / 4) as f32 * 2.0, 0.0);
+                    let mut c = candidate(&view, i, position, 2.0);
+                    c.dist = light_dist(position, 2.0, aim);
+                    c.influence = influence(&c.light, aim);
+                    c
+                })
+                .collect();
+            select(&mut lights, max, true);
+            let farthest_kept = lights.iter().map(|c| c.light.position.distance(aim)).fold(0.0, f32::max);
+            // no lamp is left out that is well inside the group kept
+            let kept: Vec<usize> = lights.iter().map(|c| object(c.key)).collect();
+            for i in (0..64).filter(|i| !kept.contains(i)) {
+                let position = Vec3::new((i % 4) as f32 * 2.0, (i / 4) as f32 * 2.0, 0.0);
+                assert!(position.distance(aim) + 0.5 > farthest_kept, "{max}: lamp {i} left out");
+            }
+        }
+    }
+
+    /// With one light allowed, the lamp aimed at is the one lit, whatever its
+    /// colour: the demo grid's four, side by side.
+    #[test]
+    fn the_light_aimed_at_is_kept_whatever_its_colour() {
+        let colours = [Vec3::ONE, Vec3::X * 0.8, Vec3::Y * 0.8, Vec3::Z * 0.8];
+        let place = |i: usize| Vec3::new(i as f32 * 2.0, 0.0, 0.0);
+        for aimed in 0..4 {
+            let view = camera(Vec3::new(3.0, -12.0, 16.0), Vec3::new(0.0, 1.0, -0.6).normalize());
+            let mut lights: Vec<Candidate> = (0..4)
+                .map(|i| {
+                    let mut c = candidate(&view, i, place(i), 2.0);
+                    c.light.color = colours[i] * 3.25;
+                    c.light.falloff = 0.375;
+                    c.aimed = i == aimed;
+                    c.dist = light_dist(place(i), 2.0, place(aimed));
+                    c.influence = influence(&c.light, place(aimed));
+                    c
+                })
+                .collect();
+            select(&mut lights, 1, true);
+            assert_eq!(object(lights[0].key), aimed);
+        }
+    }
+
+    #[test]
+    fn lights_that_miss_the_aim_follow_by_distance_from_it() {
+        let aim = Vec3::new(500.0, 0.0, 0.0);
+        let view = LightView {
+            aim: Some(aim),
+            ..camera(Vec3::ZERO, Vec3::X)
+        };
+        let lamp = |idx: usize, position: Vec3| {
+            let mut c = candidate(&view, idx, position, 1.0);
+            c.dist = light_dist(position, 1.0, aim);
+            c
+        };
+        let mut lights = vec![
+            lamp(0, Vec3::new(-3.0, 0.0, 0.0)),
+            lamp(1, Vec3::new(30.0, 0.0, 0.0)),
+            lamp(2, Vec3::new(10.0, 0.0, 0.0)),
+            lamp(3, Vec3::new(-8.0, 0.0, 0.0)),
+        ];
+        // one far from the aim that does light it (a wide reach) comes first
+        lights[3].influence = 1.0;
+        select(&mut lights, 4, true);
+        assert_eq!(lights.iter().map(|c| object(c.key)).collect::<Vec<_>>(), [3, 1, 2, 0]);
     }
 
     #[test]

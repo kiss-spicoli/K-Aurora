@@ -6574,6 +6574,9 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
+| `AURORA_DEMO_LIGHT_GRID=1` | 64 lamps, 4 columns (white, red, green, blue) by 16 rows 2 m apart, on open ground at night: which lights the light limit keeps |
+| `AURORA_DEMO_LIGHT_AIM=<frame>:<column>,<row>[,<lights>];…` | With the grid, in a capture: focuses the camera on a lamp at each frame, with at most `lights` lamps from then on |
+| `AURORA_DEMO_LIGHT_BY_AIM=0\|1` | With the grid: "Put lights on the camera focus first" for this run, the settings untouched |
 | `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low`, `slats`, `ring`, `back` or `beam` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease; or a ring of lamps about the avatar's blended hair and clothes, or one lamp or projector behind them |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
 | `AURORA_DEMO_SNOW_TRACED=1` | A tilted mirror, a shed and a pale wall on a plate in the lying snow: the snow in a traced reflection and the light it bounces, on and off the screen, and none under a roof |
@@ -7472,6 +7475,19 @@ both open states and the selection count. Capture at frame 620.
   it; with `AURORA_RT_GI=1` the glow on the walls must go with the lamp.
   The viewer smooths an object's movement, so the lamp drawn is about
   two frames behind the place sent.
+- **`AURORA_DEMO_LIGHT_GRID=1`** (`demo_light_grid.rs`): cubes of 0.5 m,
+  80 % transparent, at least 0.2 m above the ground, each a light of 2 m
+  radius (3 m once extended), falloff 0.75, white at intensity 1, red, green
+  and blue at 0.8. Columns run east (0 to 3), rows north (0 to 15), from
+  region position (97, 56); the avatar starts beside the near end. Sun and
+  moon below the horizon, no ambient. In a capture the camera looks down the
+  grid from 20 m before its south end, and `AURORA_DEMO_LIGHT_AIM` moves the
+  focus as an Alt-click does (`AURORA_DEMO_LIGHT_AIM="620:1,8;740:1,8,16"`).
+  Run it with `AURORA_LOCAL_LIGHTS=64` and `AURORA_DEMO_LIGHT_BY_AIM=1`, so
+  that neither depends on the shared settings. With the option on, the lit
+  lamps are one group about the focused lamp whatever the limit; a second
+  group beside the camera is the fault. With a limit of 1 the lamp aimed at is the one lit, whatever its
+  colour.
 - **`AURORA_DEMO_LAMP_ROWS=1`** (`demo_lamp_rows.rs`): from 6 m to 16 m
   ahead of the start view, a pale plate level whatever the terrain, seven
   low walls (1.2 m high, 1 m apart) running away from the camera, and 64

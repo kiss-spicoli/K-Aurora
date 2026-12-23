@@ -15054,7 +15054,33 @@ impl App {
                     gfx.renderer.max_texture_dimension(),
                 ),
                 others_attached_lights: self.settings.others_attached_lights,
-                max_lights: self.settings.local_light_count as usize,
+                // (AURORA_DEMO_LIGHT_AIM sets the limit for a demo run)
+                max_lights: self
+                    .demo
+                    .then(|| crate::demo::light_grid::lights_at(self.frame_count))
+                    .flatten()
+                    .unwrap_or(self.settings.local_light_count as usize),
+                // the subject of the shot: the camera's focus (unless it is beyond
+                // the draw distance, an Alt-click on the sky), else what it looks at
+                aim: self
+                    .demo
+                    .then(crate::demo::light_grid::by_aim)
+                    .flatten()
+                    .unwrap_or(self.settings.light_priority_by_aim)
+                    .then(|| {
+                        let eye = self.camera.position;
+                        let range = self.settings.draw_distance;
+                        self.camera
+                            .focus_point()
+                            .filter(|p| p.is_finite() && p.distance(eye) <= range)
+                            .unwrap_or(self.camera.target)
+                    }),
+                // (only an Alt-click that set the aim names an object)
+                aimed: self
+                    .camera
+                    .focus_point()
+                    .filter(|p| p.is_finite() && p.distance(self.camera.position) <= self.settings.draw_distance)
+                    .and(self.camera.look_at_focus_object_id()),
             };
             self.scene.local_lights(&self.world, &mut gfx.renderer, &view)
         } else {
@@ -26061,8 +26087,8 @@ impl ApplicationHandler for App {
                 self.settings.sync_night_sky();
             }
             // AURORA_DEMO_CLOUDS: the region's fixed sky, not a time of day
-            // (the clouds' and the fog's scenarios show the region's sky)
-            if crate::demo::clouds::scenario().is_some() || crate::demo::fog::scenario().is_some() {
+            // (the clouds', the fog's and the light grid's scenarios show the region's sky)
+            if crate::demo::clouds::scenario().is_some() || crate::demo::fog::scenario().is_some() || crate::demo::light_grid::enabled() {
                 self.panels.time_of_day = 0;
             }
             // AURORA_DEMO_NIGHT_SKY_CLOCK: the real time at this longitude
@@ -30296,6 +30322,29 @@ impl App {
     /// stray press) did so in some runs, which then captured the avatar
     /// instead of the sky.
     fn hold_demo_sky_view(&mut self) {
+        // AURORA_DEMO_LIGHT_GRID, an automated run (every frame: the arrival's
+        // scripts run once): down the grid from its south end, set once (the
+        // aim then moves as an Alt-click's), and AURORA_DEMO_LIGHT_AIM's focus
+        // on a lamp
+        if self.capture.is_some() && self.camera.initialized() {
+            if self.frame_count == 560
+                && let Some((eye, target)) = crate::demo::light_grid::view()
+            {
+                self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+            }
+            if let Some(aim) = crate::demo::light_grid::aim_at(self.frame_count)
+                && let Some(idx) = self
+                    .world
+                    .objects
+                    .index_of_uuid(&crate::demo::light_grid::lamp_id(aim.column, aim.row))
+                && let Some(object) = crate::camera::pick_focus_object(&self.world, idx, Instant::now())
+            {
+                let point = object.1.position;
+                let ray = (self.camera.position, (point - self.camera.position).normalize_or_zero());
+                self.camera
+                    .alt_focus(point, Some(object), ray, &mut self.world.agent, &self.settings.camera);
+            }
+        }
         // AURORA_DEMO_HORIZON: level over the void sea, from the free camera
         // (the avatar's camera stays within reach of the avatar, and the
         // horizon is seen from up to 3 km), held until the capture
