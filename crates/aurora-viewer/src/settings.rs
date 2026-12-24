@@ -1875,12 +1875,12 @@ pub struct Settings {
     /// the reference; the ambient gain leaves it alone, it only scales the
     /// diffuse ambient.
     pub reflection_gain: f32,
-    /// The reference look's sky and water are drawn instead of the
+    /// The Calibration Reference's sky and water are drawn instead of the
     /// environment's (looks.rs).
     pub reference_sky: bool,
     /// The looks the user saved, by name.
     pub looks: std::collections::BTreeMap<String, crate::looks::SavedLook>,
-    /// The user's look while the reference look is on; never saved.
+    /// The user's look while the Calibration Reference is on; never saved.
     /// This session never writes settings.json (`demo_control`). As newer
     /// upstream's field of the same name, which dev/base does not have yet.
     #[serde(skip)]
@@ -4697,7 +4697,7 @@ impl Settings {
     /// the photo quality raises them, no user name unless remembered.
     pub(crate) fn to_saved(&self) -> Settings {
         let mut copy = self.clone();
-        // the reference look on: what is written is the user's own look,
+        // the Calibration Reference on: what is written is the user's own look,
         // put back after the holds below (they were taken over the reference)
         let look_held = copy.look_held.take();
         copy.remember_hover_account();

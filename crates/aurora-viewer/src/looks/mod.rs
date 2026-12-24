@@ -1,5 +1,5 @@
 //! Looks: named sets of the settings that decide how the 3D view is drawn,
-//! and the Aurora reference look, a complete one that is switched on over
+//! and the Calibration Reference, a complete one that is switched on over
 //! the user's values and off again (ui/looks_window.rs).
 //!
 //! A look holds every render setting but the particle ones, which it leaves
@@ -9,7 +9,7 @@ use crate::settings::Settings;
 use crate::world::eep::{SkyFrame, WaterFrame};
 use serde_json::{Map, Value};
 
-/// The reference look, every field of [`KEYS`].
+/// The Calibration Reference, every field of [`KEYS`].
 const REFERENCE: &str = include_str!("reference.json");
 
 /// A sun or ambient gain stays in this range.
@@ -220,12 +220,12 @@ fn reference() -> Map<String, Value> {
     serde_json::from_str(REFERENCE).unwrap_or_default()
 }
 
-/// Is the reference look on?
+/// Is the Calibration Reference on?
 pub fn reference_on(s: &Settings) -> bool {
     s.look_held.is_some()
 }
 
-/// Switch the reference look on (the user's look is kept aside) or off (it
+/// Switch the Calibration Reference on (the user's look is kept aside) or off (it
 /// comes back, and what was changed meanwhile is dropped).
 pub fn set_reference(s: &mut Settings, on: bool) {
     if on == reference_on(s) {
@@ -322,7 +322,13 @@ pub fn save(s: &mut Settings, name: &str, sky: Option<String>) {
     let mut values = if reference_on(s) { read(s) } else { read(&s.to_saved()) };
     // the field of view is optional in a saved look: one left at the default
     // is not stated, so applying the look keeps the field of view then shown
-    if values.get(LENS_FOV).and_then(Value::as_f64) == Some(f64::from(crate::camera::DEFAULT_FOV)) {
+    // (with room for the last bit of a zoom in and back out)
+    let default = f64::from(crate::camera::DEFAULT_FOV);
+    if values
+        .get(LENS_FOV)
+        .and_then(Value::as_f64)
+        .is_some_and(|v| (v - default).abs() < 1e-6)
+    {
         values.remove(LENS_FOV);
     }
     s.looks.insert(name.to_owned(), SavedLook { values, sky });
@@ -334,7 +340,13 @@ pub fn apply(s: &mut Settings, name: &str) {
         return;
     };
     keep_for_undo(s);
+    // read before the Reference goes: a look that states no field of view
+    // keeps the one shown, not the one the Reference held for the person
+    let shown_fov = s.camera.fov;
     set_reference(s, false);
+    if !look.values.contains_key(LENS_FOV) {
+        s.camera.fov = shown_fov;
+    }
     s.photo_held = None;
     s.draw_stepping = None;
     s.autotune_hold = None;
@@ -573,6 +585,12 @@ mod tests {
         s.camera.fov = 1.2;
         apply(&mut s, "Zoomed");
         assert_eq!(s.camera.fov, 0.8);
+        // with the Reference on, the field of view shown is the Reference's
+        s.camera.fov = 0.5;
+        set_reference(&mut s, true);
+        let shown = s.camera.fov;
+        apply(&mut s, "Plain");
+        assert_eq!(s.camera.fov, shown);
     }
 
     #[test]

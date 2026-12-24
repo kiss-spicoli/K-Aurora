@@ -41,7 +41,7 @@ pub enum Command {
 /// What a `look` line asks of the looks (`looks/mod.rs`).
 #[derive(Debug, PartialEq)]
 pub enum LookVerb {
-    /// The Reference look on or off (`set_reference`).
+    /// The Calibration Reference on or off (`set_reference`).
     Reference(bool),
     /// A saved look, by name (`apply`).
     Apply(String),

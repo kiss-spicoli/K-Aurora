@@ -5911,7 +5911,7 @@ both open states and the selection count. Capture at frame 620.
   (`set draw_distance 96`), cleaned as a loaded file is; `capture <file.png>`
   takes a picture 30 frames later; `quit` closes the viewer. Nothing is
   written to `settings.json` while it is on. `look reference on|off` switches
-  the Reference look, `look shared` loads the shared environment over it,
+  the Calibration Reference, `look shared` loads the shared environment over it,
   `look undo` puts back what the last load replaced (again: forward) and
   `look apply <name>` loads a saved look. `sky <field> <json>` sets one
   control of Personal Lighting on the shown sky, which becomes a fixed local

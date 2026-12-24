@@ -282,7 +282,7 @@ fn sky_frame(s: &Llsd) -> Option<SkyFrame> {
 }
 
 /// [`sky_frame`] with the values a sky lacks taken from `base` instead of
-/// the defaults (the shared environment loaded over the reference look).
+/// the defaults (the shared environment loaded over the Calibration Reference).
 /// The probe ambiance is not: a sky without one stays a classic sky, and a
 /// base with one must not light it the modern way.
 pub fn sky_frame_over(base: &SkyFrame, s: &Llsd) -> Option<SkyFrame> {

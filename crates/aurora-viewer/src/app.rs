@@ -2337,7 +2337,7 @@ impl App {
 
         let mut panels = Panels::from_settings(&settings);
         // AURORA_DEMO_LOOKS=open|reference: the Looks window open, with the
-        // reference look on for the second (docs/TESTING.md)
+        // Calibration Reference on for the second (docs/TESTING.md)
         if std::env::var("AURORA_DEMO").is_ok_and(|v| v == "1")
             && let Ok(mode) = std::env::var("AURORA_DEMO_LOOKS")
         {
@@ -3070,7 +3070,7 @@ impl App {
                     use crate::demo_control::Query;
                     #[allow(unused_mut)]
                     let (mut sky, mut water) = self.world.eep.current();
-                    // the sky and water drawn: the reference look's own while it is on
+                    // the sky and water drawn: the Calibration Reference's own while it is on
                     if self.settings.reference_sky && !self.rlva_environment_windows_locked() {
                         (sky, water) = crate::looks::reference_environment();
                     }
@@ -14435,7 +14435,7 @@ impl App {
         // with crossfades; the simulator sun only for regions without EEP
         self.world.eep.set_manual_transition(self.settings.env_manual_transition);
         let (mut sky_frame, mut water_frame) = self.world.environment_frames(&mut self.panels.time_of_day);
-        // the reference look's own sky and water; @setenv holds the
+        // the Calibration Reference's own sky and water; @setenv holds the
         // environment the script chose
         if self.settings.reference_sky && !self.rlva_environment_windows_locked() {
             (sky_frame, water_frame) = crate::looks::reference_environment();

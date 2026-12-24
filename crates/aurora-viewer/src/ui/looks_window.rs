@@ -1,4 +1,4 @@
-//! The Looks window: the Aurora reference look on or off, the balance of
+//! The Looks window: the Calibration Reference on or off, the balance of
 //! sunlight against ambient light, and the user's saved looks (looks.rs).
 
 use super::widgets;
