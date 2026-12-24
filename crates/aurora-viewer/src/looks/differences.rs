@@ -224,6 +224,14 @@ pub fn rows(base: &Map<String, Value>, left: &Side, right: Option<&Side>) -> Vec
     left_out.extend(right.iter().flat_map(|side| side.left_out.iter().cloned()));
     left_out.sort();
     left_out.dedup();
+    // under the Reference's own sky the time of day is not shown, and what
+    // the settings hold for it is whatever the panels last had
+    if [&left.look, &theirs]
+        .iter()
+        .all(|look| look.get("reference_sky") == Some(&Value::Bool(true)))
+    {
+        found.retain(|row| row.path != "time_of_day");
+    }
     // what a side leaves out has no value there to show
     found.retain(|row| {
         !left_out.iter().any(|path| {
@@ -373,6 +381,18 @@ mod tests {
             // an empty list of presets is not written out
             assert!(*path == "weather.saved" || at(&base, path).is_some(), "no {path}");
         }
+    }
+
+    #[test]
+    fn the_time_of_day_is_not_listed_under_the_references_own_sky() {
+        let base = super::super::base(super::super::REFERENCE_VERSION).unwrap();
+        let listed = |stated: Value| -> Vec<String> {
+            let look = side(&base, stated.as_object().unwrap());
+            rows(&base, &look, None).into_iter().map(|row| row.path).collect()
+        };
+        assert!(listed(serde_json::json!({"time_of_day": 0})).is_empty());
+        let shared = listed(serde_json::json!({"time_of_day": 0, "reference_sky": false}));
+        assert_eq!(shared, ["reference_sky", "time_of_day"]);
     }
 
     #[test]
