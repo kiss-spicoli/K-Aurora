@@ -52,6 +52,10 @@ pub(super) fn eligibility_reason_from(world: &World, id: Uuid, own_at: Option<Ve
     let Some(object) = world.objects.get(index) else {
         return Some("not-owned");
     };
+    // a local stand-in of yours: no consent and no distance, drawn only here
+    if world.is_standin(&id) {
+        return None;
+    }
     if object.is_avatar() {
         return (!world.poser_consent.can_pose(world, id)).then_some("no-consent");
     }
@@ -116,6 +120,9 @@ pub(super) fn subject_name(world: &World, names: &HashMap<Uuid, String>, id: Uui
     if id == world.agent_id {
         return aurora_i18n::tr!("poser-you").to_string();
     }
+    if let Some(name) = world.standin_number(&id).and_then(|n| world.standin_name(n)) {
+        return name;
+    }
     if let Some(object) = world.objects.index_of_uuid(&id).and_then(|i| world.objects.get(i))
         && !object.is_avatar()
     {
@@ -136,6 +143,9 @@ pub(super) fn subject_name(world: &World, names: &HashMap<Uuid, String>, id: Uui
 pub(super) fn subject_short_name(world: &World, names: &HashMap<Uuid, String>, id: Uuid) -> String {
     if id == world.agent_id {
         return world.own_name();
+    }
+    if let Some(name) = world.standin_number(&id).and_then(|n| world.standin_name(n)) {
+        return name;
     }
     let avatars = &world.social.avatar_names;
     avatars
@@ -166,6 +176,13 @@ impl Editor {
             return Default::default();
         }
         self.poser.sessions.retain(|id, _| allowed(world, *id));
+        self.poser.holding.retain(|id, _| self.poser.sessions.contains_key(id));
+        // opened while a stand-in is adopted: it is the one posed
+        if self.poser.subject.is_nil()
+            && let Some(id) = world.adopted_standin().and_then(|n| world.standin_id(n))
+        {
+            self.poser.subject = id;
+        }
         if !allowed(world, self.poser.subject) {
             self.poser.subject = world.agent_id;
             self.selected = None;
@@ -175,7 +192,21 @@ impl Editor {
             self.refresh = true;
         }
         self.keep_export_shown(&world.avatar_lib.rig);
-        if !self.poser.sessions.contains_key(&self.poser.subject)
+        let subject = self.poser.subject;
+        if world.is_standin(&subject) {
+            // on what it holds, once its skeleton is known
+            if !self.poser.sessions.contains_key(&subject)
+                && let Some(base) = base_for(subject)
+            {
+                let held = world.standin_held(&subject);
+                let shown = Frame::subject(world, subject).and_then(|f| SubjectPose::capture(&world.avatar_lib.rig, &f));
+                if let Some(session) = held::session(&world.avatar_lib.rig, base, held.as_deref(), shown) {
+                    // selecting alone gives it nothing to hold
+                    self.poser.holding.insert(subject, Some(session.pose.clone()));
+                    self.poser.sessions.insert(subject, session);
+                }
+            }
+        } else if !self.poser.sessions.contains_key(&subject)
             && let Some(frame) = Frame::subject(world, self.poser.subject)
             && let Some(pose) = SubjectPose::capture(&world.avatar_lib.rig, &frame)
         {
@@ -186,12 +217,60 @@ impl Editor {
                 session.rebase(base);
             }
         }
+        self.give_held(world);
         self.poser
             .sessions
             .iter()
-            .filter(|(_, s)| s.enabled && s.pose.valid(&world.avatar_lib.rig))
+            .filter(|(id, s)| s.enabled && s.pose.valid(&world.avatar_lib.rig) && !world.standin_moving(id))
             .map(|(id, s)| (*id, s.pose.clone()))
             .collect()
+    }
+    /// What the stand-ins posed here are to hold: from the first change on,
+    /// as it changes; nothing once posing is stopped for one.
+    fn give_held(&mut self, world: &World) {
+        let rig = &world.avatar_lib.rig;
+        for (id, session) in &self.poser.sessions {
+            if !world.is_standin(id) {
+                continue;
+            }
+            if !session.enabled {
+                if self.poser.holding.remove(id).is_some() {
+                    self.poser.held_out.push((*id, None));
+                }
+                continue;
+            }
+            let given = self.poser.holding.entry(*id).or_default();
+            if given.as_ref().is_some_and(|p| Arc::ptr_eq(p, &session.pose)) {
+                continue;
+            }
+            let model = Frame::subject(world, *id).map_or(Mat4::IDENTITY, |f| f.model);
+            if let Some(kept) = held::keep(rig, &session.pose, model, &session.rest) {
+                *given = Some(session.pose.clone());
+                self.poser.held_out.push((*id, Some(kept)));
+            }
+        }
+    }
+    /// What the stand-ins are to hold since the last call.
+    pub(crate) fn take_held_poses(&mut self) -> Vec<(Uuid, Option<crate::world::standins::held::HeldPose>)> {
+        std::mem::take(&mut self.poser.held_out)
+    }
+    /// A stand-in's held pose was taken away from outside the window: the
+    /// poser stops posing it too.
+    pub(crate) fn stop_pose_session(&mut self, id: Uuid) {
+        if let Some(session) = self.poser.sessions.get_mut(&id) {
+            session.enabled = false;
+        }
+        self.poser.holding.remove(&id);
+        self.poser.held_out.retain(|(other, _)| *other != id);
+        self.refresh = true;
+    }
+    /// A stand-in's pose was set from outside the window: its session starts
+    /// again from that.
+    pub(crate) fn forget_pose_session(&mut self, id: Uuid) {
+        self.poser.sessions.remove(&id);
+        self.poser.holding.remove(&id);
+        self.poser.held_out.retain(|(other, _)| *other != id);
+        self.refresh = true;
     }
     /// Who else a click can pose: those already posed, and the nearby
     /// avatars who accepted, before they are chosen once in the menu.
@@ -689,6 +768,24 @@ impl Editor {
                     self.poser.subject_skip_logged.insert(id, Instant::now());
                 }
                 Some(_) => {}
+            }
+        }
+        let standins: Vec<(Uuid, String)> = world
+            .standin_list()
+            .into_iter()
+            .filter_map(|(number, ..)| Some((world.standin_id(number)?, world.standin_name(number)?)))
+            .filter(|(id, _)| allowed(world, *id) && has_frame(world, *id))
+            .collect();
+        if !standins.is_empty() {
+            ui.add_space(4.0);
+            menu::section(ui, p, aurora_i18n::text("poser-standins-section"));
+        }
+        for (id, name) in standins {
+            let count = aurora_i18n::tr!("poser-edited-count", count = edited(self, id)).to_string();
+            let count = Detail { text: count, end: None };
+            let current = self.poser.subject == id;
+            if person_row(ui, p, id, Avatar::Icon("accessible-filled"), &name, &count, current, None).0 {
+                pick = Some(id);
             }
         }
         ui.add_space(4.0);

@@ -529,7 +529,7 @@ impl App {
     pub(super) fn play_preview_animation(&mut self, asset: Uuid, local: bool, start: bool) {
         // (one that plays already starts over)
         if let Some(play) = plays::take(&mut self.inventory_ui.plays, asset).filter(|play| !start || !play.over) {
-            if play.local || self.demo {
+            if (play.local && !self.world.standin_act(asset, false)) || self.demo {
                 self.world.preview_animation(asset, false);
             }
             if !play.local {
@@ -538,7 +538,8 @@ impl App {
         }
         if start {
             self.record_library_asset(asset, 20);
-            if local || self.demo {
+            // a local play goes to the stand-in that has the controls
+            if (local && !self.standin_play(asset)) || self.demo {
                 self.world.preview_animation(asset, true);
             }
             if !local {

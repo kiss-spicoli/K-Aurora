@@ -13482,12 +13482,15 @@ impl App {
                 .ik_editor
                 .pose_layers_with_base(&self.world, |id| self.scene.skeleton_base(&id));
             self.scene.poser = poser;
+            self.standin_poses_from_poser();
             self.outfit_portrait_pose();
             self.ik_editor.tick_pose_storage(&self.scene.jobs, &self.egui_ctx, &self.world);
             if !self.scene.poser.is_empty() {
                 self.scene.ik_edit = Default::default();
                 self.scene.ik_edit_others.clear();
             }
+            // after that: a stand-in's held pose does not stop animation editing
+            self.standin_pose_layers();
             if self.demo && crate::demo::animation_edit_demo() && matches!(self.frame_count, 420 | 630 | 750 | 930) {
                 log::info!("demo animation edit: {} frozen skeletons", self.scene.paused_skeletons.len());
             }

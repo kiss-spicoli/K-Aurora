@@ -85,7 +85,7 @@ pub fn distance(world: &World, peer: Uuid) -> Option<f32> {
     Some(a.0.distance(b.0))
 }
 pub fn nearby(world: &World, peer: Uuid) -> bool {
-    present(world, peer) && distance(world, peer).is_some_and(|d| d <= 50.0)
+    !world.is_standin(&peer) && present(world, peer) && distance(world, peer).is_some_and(|d| d <= 50.0)
 }
 pub fn name(world: &World, peer: Uuid) -> String {
     world

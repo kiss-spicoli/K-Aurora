@@ -52,8 +52,10 @@ impl Editor {
         self.poser.edited_total = self
             .poser
             .sessions
-            .values()
-            .map(|s| (0..rig.len()).filter(|b| s.edited(*b)).count())
+            .iter()
+            // a stand-in keeps its pose when the window closes
+            .filter(|(id, _)| !world.is_standin(id))
+            .map(|(_, s)| (0..rig.len()).filter(|b| s.edited(*b)).count())
             .sum();
         let mut open = self.open;
         if self.compact_mode() {

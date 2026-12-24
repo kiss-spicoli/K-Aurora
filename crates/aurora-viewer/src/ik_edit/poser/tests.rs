@@ -4538,3 +4538,147 @@ fn the_poser_fields_read_a_comma_as_a_decimal_separator_too() {
     assert_eq!(controls::typed_number("abc"), None);
     assert_eq!(controls::typed_number(""), None);
 }
+
+/// A skeleton whose pelvis and head differ from the rig's own, as a shape's.
+fn shaped(rig: &Rig) -> Arc<crate::scene::anim::SkeletonBase> {
+    let mut base = crate::scene::anim::SkeletonBase {
+        local_pos: rig.local_pos.clone(),
+        scale: rig.scale.clone(),
+    };
+    base.local_pos[rig.pelvis] += Vec3::new(0.0, 0.0, 0.05);
+    base.scale[rig.names["mHead"]] *= 1.1;
+    Arc::new(base)
+}
+
+/// What a stand-in shows: a turned elbow and the pelvis lowered.
+fn showing(rig: &Rig, base: &crate::scene::anim::SkeletonBase) -> SubjectPose {
+    let mut shown = SubjectPose {
+        rotations: rig.local_rot.clone(),
+        positions: base.local_pos.clone(),
+        scales: base.scale.clone(),
+        locks: HashMap::new(),
+        origin: rig.local_rot.clone(),
+        hold_rotation: vec![false; rig.len()],
+    };
+    let elbow = rig.names["mElbowLeft"];
+    shown.rotations[elbow] = (rig.local_rot[elbow] * Quat::from_rotation_z(0.6)).normalize();
+    shown.origin.clone_from(&shown.rotations);
+    shown.positions[rig.pelvis] -= Vec3::new(0.0, 0.0, 0.3);
+    shown
+}
+
+fn assert_same_pose(rig: &Rig, a: &SubjectPose, b: &SubjectPose) {
+    for bone in 0..rig.len() {
+        assert!(a.rotations[bone].dot(b.rotations[bone]).abs() > 0.99999, "rotation {bone}");
+        assert!(a.positions[bone].abs_diff_eq(b.positions[bone], 1e-4), "position {bone}");
+        assert!(a.scales[bone].abs_diff_eq(b.scales[bone], 1e-4), "scale {bone}");
+    }
+}
+
+#[test]
+fn a_held_pose_keeps_every_joint_and_follows_the_skeleton() {
+    let lib = AvatarLibrary::load();
+    let rig = &lib.rig;
+    let base = shaped(rig);
+    let shown = showing(rig, &base);
+    let kept = held::keep(rig, &shown, Mat4::IDENTITY, &base).unwrap();
+    let text = serde_json::to_string(&kept).unwrap();
+    let back = held::drawn(rig, &serde_json::from_str(&text).unwrap(), &base).unwrap();
+    assert_same_pose(rig, &back, &shown);
+    // on another shape, the pelvis keeps its own offset from that shape
+    let other = crate::scene::anim::SkeletonBase {
+        local_pos: rig.local_pos.clone(),
+        scale: rig.scale.clone(),
+    };
+    let moved = held::drawn(rig, &kept, &other).unwrap();
+    let offset = moved.positions[rig.pelvis] - other.local_pos[rig.pelvis];
+    assert!(offset.abs_diff_eq(Vec3::new(0.0, 0.0, -0.3), 1e-4), "{offset}");
+}
+
+#[test]
+fn a_held_pose_saved_by_the_poser_loads_the_same_on_another_pose() {
+    let lib = AvatarLibrary::load();
+    let rig = &lib.rig;
+    let base = shaped(rig);
+    let shown = showing(rig, &base);
+    let session = held::session(rig, base.clone(), None, Some(shown.clone())).unwrap();
+    let document = document::Document::capture(rig, &session, "Held".into(), 4);
+    // a destination standing differently
+    let mut other = showing(rig, &base);
+    let (elbow, knee) = (rig.names["mElbowLeft"], rig.names["mKneeRight"]);
+    other.rotations[elbow] = rig.local_rot[elbow];
+    other.rotations[knee] = Quat::from_rotation_y(0.9);
+    other.positions[rig.pelvis] = base.local_pos[rig.pelvis];
+    let mut destination = held::session(rig, base.clone(), None, Some(other)).unwrap();
+    assert!(held::apply_on_shown(rig, &mut destination, |session| {
+        document.apply(rig, session, document::LoadMode::All, Mat4::IDENTITY)
+    }));
+    assert_same_pose(rig, &destination.pose, &shown);
+    assert!(destination.history(false), "one step back");
+}
+
+/// As the scene would: a posed skeleton, so that the stand-in has a frame.
+fn give_frame(world: &mut World, id: Uuid) {
+    let rig = world.avatar_lib.rig.clone();
+    let pose = rig
+        .world_with(&rig.local_rot, Vec3::ZERO, &rig.local_pos, &rig.scale)
+        .iter()
+        .zip(&rig.default_world_inv)
+        .map(|(p, i)| *p * *i)
+        .collect();
+    world.avatar_poses.insert(id, pose);
+}
+
+#[test]
+fn the_poser_holds_on_a_standin_only_what_was_edited() {
+    let (mut world, _) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    world.movement_complete = true;
+    world.agent = crate::agent::AgentState::standing_at(Vec3::new(128.0, 128.0, 25.0), 0.0);
+    let number = world.new_standin(false).expect("made");
+    let id = world.standin_id(number).expect("listed");
+    give_frame(&mut world, id);
+    assert!(!crate::world::poser_consent::nearby(&world, id), "never asked for consent");
+    world.adopt_standin(number).expect("adopted");
+    let base = shaped(&rig);
+    let layers = |editor: &mut Editor, world: &World| editor.pose_layers_with_base(world, |_| Some(base.clone()));
+
+    let mut editor = Editor::default();
+    editor.open_poser();
+    assert!(layers(&mut editor, &world).contains_key(&id), "the adopted one is posed");
+    assert_eq!(editor.poser.subject, id);
+    assert!(editor.take_held_poses().is_empty(), "selecting alone holds nothing");
+
+    let head = rig.names["mHead"];
+    let turned = Quat::from_rotation_z(0.4);
+    Arc::make_mut(&mut editor.poser.sessions.get_mut(&id).unwrap().pose).rotations[head] = turned;
+    layers(&mut editor, &world);
+    layers(&mut editor, &world);
+    let mut held = editor.take_held_poses();
+    assert_eq!(held.len(), 1, "once for one edit");
+    let (on, pose) = held.remove(0);
+    assert_eq!(on, id);
+    world.set_standin_held(&id, pose);
+
+    let mut again = Editor::default();
+    again.open_poser();
+    layers(&mut again, &world);
+    assert!(again.poser.sessions[&id].pose.rotations[head].dot(turned).abs() > 0.99999);
+    assert!(again.take_held_poses().is_empty());
+
+    again.stop_pose_session(id);
+    assert!(!layers(&mut again, &world).contains_key(&id));
+    assert!(again.take_held_poses().is_empty(), "cleared stays cleared");
+
+    let forward = crate::agent::MoveInput {
+        forward: true,
+        ..Default::default()
+    };
+    for _ in 0..30 {
+        world.drive_standin(&forward, false, None, 0.033, true);
+        world.update_standins(0.033);
+    }
+    give_frame(&mut world, id);
+    assert!(world.standin_moving(&id));
+    assert!(!layers(&mut editor, &world).contains_key(&id), "waits while it walks");
+}

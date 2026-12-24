@@ -29,6 +29,7 @@ use super::{PlayingAnimation, RegionHandle, World};
 use crate::agent::{AgentState, MoveInput};
 use crate::own_motion::{ANIM_FLY, ANIM_HOVER, ANIM_RUN, ANIM_STAND, ANIM_WALK};
 
+pub mod held;
 pub mod outfits;
 pub mod store;
 use store::{Saved, SavedStandIn};
@@ -105,6 +106,10 @@ pub struct StandIn {
     hidden: bool,
     drawn: bool,
     playing: Vec<PlayingAnimation>,
+    /// The pose it holds in place of its animations.
+    held: Option<Arc<held::HeldPose>>,
+    /// An animation it was asked to play while it stands.
+    acting: Option<Uuid>,
     /// Where it was from us when we left, to arrive the same way.
     offset: Option<Vec3>,
     /// The camera view last had on it.
@@ -650,7 +655,11 @@ impl World {
         if outfit.is_none() && !self.own_outfit_whole() {
             return Err(Refusal::OutfitLoading);
         }
+        let held = self.standins.list[index].held.clone();
         let new = self.insert_standin(slot, copy, follows, false, outfit)?;
+        if let Some(copy) = self.standins.list.last_mut() {
+            copy.held = held;
+        }
         if let Some(name) = name {
             // "Rose-2", "Rose-3"…, cut so that the whole stays a name
             let stem: String = name.chars().take(MAX_NAME - 4).collect();
@@ -722,6 +731,8 @@ impl World {
             offset: None,
             view: None,
             sim: None,
+            held: None,
+            acting: None,
         });
         self.standins.last_number = number;
         let index = self.standins.list.len() - 1;
@@ -803,6 +814,7 @@ impl World {
                 driven.velocity = Vec3::ZERO;
                 driven.reset_motion();
                 self.standins.list[index].agent = driven;
+                self.standins.list[index].acting = None;
                 self.set_standin_animation(index, ANIM_STAND);
                 self.place_standin(index);
                 if self.standins.list[index].hidden {
@@ -854,10 +866,62 @@ impl World {
         self.set_standin_animation(index, animation);
     }
 
+    pub fn standin_held(&self, id: &Uuid) -> Option<Arc<held::HeldPose>> {
+        self.standins.by_id(id)?.held.clone()
+    }
+
+    /// Give a stand-in a pose to hold, or take it away.
+    pub fn set_standin_held(&mut self, id: &Uuid, pose: Option<held::HeldPose>) {
+        if let Some(s) = self.standins.list.iter_mut().find(|s| s.id == *id)
+            && s.held.as_deref() != pose.as_ref()
+        {
+            s.held = pose.map(Arc::new);
+        }
+    }
+
+    /// The drawn stand-ins that hold a pose.
+    pub fn held_standins(&self) -> Vec<(Uuid, Arc<held::HeldPose>)> {
+        self.standins
+            .list
+            .iter()
+            .filter(|s| s.drawn)
+            .filter_map(|s| Some((s.id, s.held.clone()?)))
+            .collect()
+    }
+
+    /// Walking, running or flying along: a held pose waits for it to stop.
+    pub fn standin_moving(&self, id: &Uuid) -> bool {
+        self.standins
+            .by_id(id)
+            .and_then(|s| s.playing.first())
+            .is_some_and(|a| [ANIM_WALK, ANIM_RUN, ANIM_FLY].contains(&a.id))
+    }
+
+    /// The adopted stand-in plays `animation` while it stands, or stops. False
+    /// when none is adopted, or it was not playing what is stopped.
+    pub fn standin_act(&mut self, animation: Uuid, start: bool) -> bool {
+        let Some(index) = self.standins.adopted.and_then(|n| self.standins.position_of(n)) else {
+            return false;
+        };
+        if !start && self.standins.list[index].acting != Some(animation) {
+            return false;
+        }
+        self.standins.list[index].acting = start.then_some(animation);
+        if self.standins.list[index].playing.first().is_some_and(|a| a.id == ANIM_STAND) {
+            self.set_standin_animation(index, ANIM_STAND);
+        }
+        true
+    }
+
     fn set_standin_animation(&mut self, index: usize, animation: Uuid) {
+        // over the stand, which keeps the joints it leaves alone
+        let acting = self.standins.list[index].acting.filter(|_| animation == ANIM_STAND);
+        let wanted = || std::iter::once(animation).chain(acting);
         let playing = &mut self.standins.list[index].playing;
-        if playing.first().is_none_or(|a| a.id != animation) {
-            *playing = vec![PlayingAnimation::from_signal(animation, 1, Instant::now(), None)];
+        if !playing.iter().map(|a| a.id).eq(wanted()) {
+            *playing = wanted()
+                .map(|id| PlayingAnimation::from_signal(id, 1, Instant::now(), None))
+                .collect();
         }
     }
 
@@ -954,6 +1018,8 @@ impl World {
                 offset,
                 view: kept.view.filter(|v| v.iter().all(|x| x.is_finite())),
                 sim: kept.sim,
+                held: kept.held.map(Arc::new),
+                acting: None,
             });
             self.standins.last_number = self.standins.last_number.max(kept.number);
             if let Some(name) = kept.name {
@@ -989,6 +1055,7 @@ impl World {
                     &s.agent
                 };
                 SavedStandIn {
+                    held: s.held.as_deref().cloned(),
                     number: s.number,
                     name: s.name.clone(),
                     hidden: s.hidden,
@@ -1429,6 +1496,8 @@ mod tests {
                 offset: None,
                 view: None,
                 sim: None,
+                held: None,
+                acting: None,
             })
             .collect();
         assert_eq!(w.new_standin(false), Err(Refusal::Full));
@@ -1956,5 +2025,64 @@ mod tests {
         let mut w = world();
         w.movement_complete = false;
         assert_eq!(w.new_standin(false), Err(Refusal::NotReady));
+    }
+
+    fn a_pose() -> held::HeldPose {
+        held::HeldPose {
+            joints: vec![held::HeldJoint {
+                name: "mHead".into(),
+                rotation: [0.0, 0.0, 0.0, 1.0],
+                offset: [0.0; 3],
+                scale: [1.0; 3],
+            }],
+        }
+    }
+
+    #[test]
+    fn a_held_pose_is_copied_and_kept_with_the_standin() {
+        let mut w = world();
+        let n = w.new_standin(false).expect("made");
+        let id = w.standins.list[0].id;
+        w.set_standin_held(&id, Some(a_pose()));
+        let copy = w.duplicate_standin(n).expect("copied");
+        let copy = w.standin_id(copy).expect("listed");
+        assert_eq!(w.standin_held(&copy).as_deref(), Some(&a_pose()));
+        let text = serde_json::to_string(&w.saved_standins()).expect("written");
+        let mut next = world();
+        next.restore_standins(serde_json::from_str(&text).expect("read back"), |_| None);
+        assert_eq!(next.standin_held(&id).as_deref(), Some(&a_pose()));
+        next.set_standin_held(&id, None);
+        assert_eq!(next.standin_held(&id), None);
+    }
+
+    #[test]
+    fn a_held_pose_waits_while_the_standin_walks() {
+        let mut w = world();
+        let n = w.new_standin(false).expect("made");
+        let id = w.standins.list[0].id;
+        w.set_standin_held(&id, Some(a_pose()));
+        w.adopt_standin(n).expect("adopted");
+        for _ in 0..30 {
+            w.drive_standin(&walk(), false, None, 0.033, true);
+            w.update_standins(0.033);
+        }
+        assert!(w.standin_moving(&id));
+        w.release_standin();
+        assert!(!w.standin_moving(&id));
+    }
+
+    #[test]
+    fn the_adopted_standin_plays_an_animation_while_it_stands() {
+        let mut w = world();
+        let dance = Uuid::from_u128(77);
+        assert!(!w.standin_act(dance, true), "none adopted");
+        let n = w.new_standin(false).expect("made");
+        w.adopt_standin(n).expect("adopted");
+        let playing = |w: &World| w.standins.list[0].playing.iter().map(|a| a.id).collect::<Vec<_>>();
+        assert!(w.standin_act(dance, true));
+        assert_eq!(playing(&w), [ANIM_STAND, dance]);
+        assert!(!w.standin_act(Uuid::from_u128(78), false));
+        assert!(w.standin_act(dance, false));
+        assert_eq!(playing(&w), [ANIM_STAND]);
     }
 }

@@ -55,6 +55,10 @@ enum MenuAction {
     Hide(bool),
     Follow(bool),
     Hover,
+    Poser,
+    LoadPose,
+    HoldPose,
+    ClearPose,
     Delete,
 }
 
@@ -96,6 +100,8 @@ pub(super) struct StandInSession {
     /// that none goes on driving the other avatar.
     wait_keys: bool,
     demo: Demo,
+    /// Poses loaded onto them, and what their held ones draw.
+    poses: crate::ik_edit::poser::StandInPoses,
 }
 
 #[derive(Default)]
@@ -640,12 +646,102 @@ impl App {
                 self.standins.hover = Some(number);
                 Ok(())
             }
+            MenuAction::Poser => {
+                self.standin_open_poser(number);
+                Ok(())
+            }
+            MenuAction::LoadPose => {
+                if let Some(id) = self.world.standin_id(number) {
+                    self.standins.poses.choose_file(id);
+                }
+                Ok(())
+            }
+            MenuAction::HoldPose => {
+                self.standin_hold_pose(number);
+                Ok(())
+            }
+            MenuAction::ClearPose => {
+                if let Some(id) = self.world.standin_id(number) {
+                    self.ik_editor.stop_pose_session(id);
+                    self.world.set_standin_held(&id, None);
+                }
+                Ok(())
+            }
             MenuAction::Delete => self.delete_standin(number),
         };
         if let Err(r) = result {
             self.standin_say(refusal(r));
         }
         self.standin_save();
+    }
+
+    fn standin_open_poser(&mut self, number: u32) {
+        let Some(id) = self.world.standin_id(number) else {
+            return;
+        };
+        self.ik_editor.open_poser();
+        self.ik_editor.select_pose_subject(&self.world, id);
+        let window = self.ik_editor.poser_window(&self.settings.poser);
+        crate::ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);
+    }
+
+    /// Freeze what the stand-in shows now.
+    fn standin_hold_pose(&mut self, number: u32) {
+        let Some(id) = self.world.standin_id(number) else {
+            return;
+        };
+        let pose = self
+            .scene
+            .skeleton_base(&id)
+            .and_then(|base| crate::ik_edit::poser::StandInPoses::hold(&self.world, id, &base));
+        if pose.is_some() {
+            self.ik_editor.forget_pose_session(id);
+            self.world.set_standin_held(&id, pose);
+        } else {
+            self.standin_say(refusal(Refusal::NotReady));
+        }
+    }
+
+    /// A local play of an animation preview: the adopted stand-in plays it.
+    pub(super) fn standin_play(&mut self, asset: Uuid) -> bool {
+        let Some(number) = self.world.adopted_standin() else {
+            return false;
+        };
+        let done = self.world.standin_act(asset, true);
+        if done
+            && self
+                .world
+                .standin_id(number)
+                .is_some_and(|id| self.world.standin_held(&id).is_some())
+        {
+            self.standin_say(aurora_i18n::tr!("standin-pose-hides"));
+        }
+        done
+    }
+
+    /// What the Poser changed, and what a chosen file brought.
+    pub(super) fn standin_poses_from_poser(&mut self) {
+        for (id, pose) in self.ik_editor.take_held_poses() {
+            self.world.set_standin_held(&id, pose);
+        }
+        let (loaded, said) = self
+            .standins
+            .poses
+            .tick(&self.scene.jobs, &self.egui_ctx, &self.world, |id| self.scene.skeleton_base(&id));
+        for (id, pose) in loaded {
+            self.ik_editor.forget_pose_session(id);
+            self.world.set_standin_held(&id, Some(pose));
+        }
+        if let Some(said) = said {
+            self.standin_say(said);
+        }
+    }
+
+    /// Draw the held poses, under a pose the Poser is showing.
+    pub(super) fn standin_pose_layers(&mut self) {
+        for (id, pose) in self.standins.poses.layers(&self.world, |id| self.scene.skeleton_base(&id)) {
+            self.scene.poser.entry(id).or_insert(pose);
+        }
     }
 
     fn standin_rename(&mut self, number: u32, name: &str) -> bool {
@@ -681,6 +777,9 @@ impl App {
         let adoptable = !adopted && self.world.can_adopt(number).is_ok();
         let hidden = self.world.standin_hidden(number);
         let follows = self.world.standin_follows(number);
+        let id = self.world.standin_id(number);
+        let held = id.is_some_and(|id| self.world.standin_held(&id).is_some());
+        let here = !hidden && id.is_some_and(|id| self.world.objects.index_of_uuid(&id).is_some());
         let pos = egui::pos2(at.0, at.1) / ctx.pixels_per_point();
         let mut open = true;
         let mut chosen = None;
@@ -711,6 +810,26 @@ impl App {
             if menu::item(ui, p, "arrows-down-up", aurora_i18n::tr!("standin-menu-hover")) {
                 chosen = Some(MenuAction::Hover);
             }
+            menu::separator(ui, p);
+            if menu::item_if(ui, p, "accessible-filled", aurora_i18n::tr!("standin-menu-poser"), here) {
+                chosen = Some(MenuAction::Poser);
+            }
+            if menu::item_if(ui, p, "accessible-filled", aurora_i18n::tr!("standin-menu-load-pose"), here) {
+                chosen = Some(MenuAction::LoadPose);
+            }
+            if menu::item_if(
+                ui,
+                p,
+                "accessible-filled",
+                aurora_i18n::tr!("standin-menu-hold-pose"),
+                here && !held,
+            ) {
+                chosen = Some(MenuAction::HoldPose);
+            }
+            if menu::item_if(ui, p, "x", aurora_i18n::tr!("standin-menu-clear-pose"), held) {
+                chosen = Some(MenuAction::ClearPose);
+            }
+            menu::separator(ui, p);
             if menu::item(ui, p, "trash-filled", aurora_i18n::tr!("standin-menu-delete")) {
                 chosen = Some(MenuAction::Delete);
             }
@@ -1251,6 +1370,24 @@ impl App {
                 self.demo_check(ok && self.net.held(), "adopted, network held");
                 self.standins.demo.from = self.standin_position(1).unwrap_or_default();
             }
+            31 => {
+                self.standin_menu_do(1, MenuAction::HoldPose);
+                let held = self.standin_demo_holds(1);
+                self.demo_check(held.0, "pose held");
+            }
+            100 => {
+                let held = self.standin_demo_holds(1);
+                self.demo_check(held == (true, false), "a held pose waits while it walks");
+            }
+            210 => {
+                let held = self.standin_demo_holds(1);
+                self.demo_check(held == (true, true), "shown again once it stops");
+            }
+            220 => self.standin_menu_do(1, MenuAction::ClearPose),
+            225 => {
+                let held = self.standin_demo_holds(1);
+                self.demo_check(held == (false, false), "pose cleared");
+            }
             190 => {
                 let moved = self.standin_position(1).map_or(0.0, |p| p.distance(self.standins.demo.from));
                 self.demo_check(moved > 2.0, &format!("the stand-in walked {moved:.1} m"));
@@ -1362,6 +1499,13 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// Whether a stand-in holds a pose, and whether the last frame drew it.
+    fn standin_demo_holds(&self, number: u32) -> (bool, bool) {
+        self.world.standin_id(number).map_or((false, false), |id| {
+            (self.world.standin_held(&id).is_some(), self.scene.poser.contains_key(&id))
+        })
     }
 
     fn standin_demo_stress(&mut self, step: u64) {

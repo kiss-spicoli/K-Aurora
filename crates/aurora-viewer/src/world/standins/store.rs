@@ -5,9 +5,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// 2: each entry names its outfit (a build that knows only 1 leaves the
-/// file as it is).
-pub const VERSION: u32 = 2;
+/// 2: each entry names its outfit. 3: each may hold a pose. A build that knows
+/// only an earlier version leaves the file as it is.
+pub const VERSION: u32 = 3;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
@@ -41,6 +41,9 @@ pub struct SavedStandIn {
     /// A hover height of its own (m).
     #[serde(default)]
     pub hover: Option<f32>,
+    /// The pose it holds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub held: Option<super::held::HeldPose>,
 }
 
 pub enum Loaded {
