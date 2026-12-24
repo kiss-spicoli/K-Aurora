@@ -936,9 +936,14 @@ impl World {
         let wanted = || std::iter::once(animation).chain(acting);
         let playing = &mut self.standins.list[index].playing;
         if !playing.iter().map(|a| a.id).eq(wanted()) {
-            *playing = wanted()
-                .map(|id| PlayingAnimation::from_signal(id, 1, Instant::now(), None))
+            // one that carries on keeps its place
+            let next = wanted()
+                .map(|id| match playing.iter().find(|a| a.id == id) {
+                    Some(on) => *on,
+                    None => PlayingAnimation::from_signal(id, 1, Instant::now(), None),
+                })
                 .collect();
+            *playing = next;
         }
     }
 

@@ -4750,6 +4750,17 @@ fn the_poser_holds_on_a_standin_only_what_was_edited() {
     assert_eq!(editor.poser.subject, id);
     assert!(editor.take_held_poses().is_empty(), "selecting alone holds nothing");
 
+    // a step that changes nothing, then Stop and Start
+    let session = editor.poser.sessions.get_mut(&id).unwrap();
+    session.checkpoint();
+    let _ = Arc::make_mut(&mut session.pose);
+    layers(&mut editor, &world);
+    for enabled in [false, true] {
+        editor.poser.sessions.get_mut(&id).unwrap().enabled = enabled;
+        layers(&mut editor, &world);
+    }
+    assert!(editor.take_held_poses().is_empty(), "nothing was edited");
+
     // the shape or a worn mesh changes: no edit
     let mut taller = (*base).clone();
     taller.local_pos[rig.pelvis].z += 0.1;
@@ -4798,6 +4809,10 @@ fn the_poser_holds_on_a_standin_only_what_was_edited() {
     give_frame(&mut world, id);
     assert!(world.standin_moving(&id));
     assert!(!layers(&mut editor, &world).contains_key(&id), "waits while it walks");
+    let mut walking = Editor::default();
+    walking.open_poser();
+    layers(&mut walking, &world);
+    assert!(!walking.poser.sessions.contains_key(&id), "nothing captured in mid-stride");
 }
 
 #[test]

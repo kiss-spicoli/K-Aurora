@@ -204,7 +204,9 @@ impl Editor {
         let subject = self.poser.subject;
         if world.is_standin(&subject) {
             // on what it holds, once its skeleton is known
+            // nor in mid-stride: that would be shown once it stops
             if !self.poser.sessions.contains_key(&subject)
+                && !world.standin_moving(&subject)
                 && let Some(base) = base_for(subject)
             {
                 let held = world.standin_held(&subject);
@@ -254,7 +256,9 @@ impl Editor {
                 continue;
             }
             if !session.enabled {
-                if self.poser.holding.remove(id).is_some() {
+                // one that holds nothing keeps what was given: stopping and
+                // starting again is no change
+                if world.standin_held(id).is_some() && self.poser.holding.remove(id).is_some() {
                     self.poser.held_out.push((*id, None));
                 }
                 continue;
@@ -264,6 +268,7 @@ impl Editor {
                 .as_ref()
                 .is_some_and(|p| Arc::ptr_eq(p, &session.pose) || **p == *session.pose)
             {
+                *given = Some(session.pose.clone());
                 continue;
             }
             let model = Frame::subject(world, *id).map_or(Mat4::IDENTITY, |f| f.model);
