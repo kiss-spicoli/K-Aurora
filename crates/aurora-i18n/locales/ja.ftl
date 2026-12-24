@@ -18141,7 +18141,12 @@ import-li-reason-physics = 物理の重さで決まっています：衝突形�
 import-li-levels-head = ダウンロードの重さの内訳
 
 scenes-title = シーン
-scenes-hint = 現在の視点をシーンとして保存します。シーンに戻る機能はまだありません。
+scenes-hint = 視点をシーンとして保存し、同じリージョンで復元できます。復元した視点は Esc キーで終了します。
+scenes-restore = 復元
+scenes-leave = 復元した視点を終了
+scenes-restore-elsewhere = このシーンは { $region } にあります。そこへ移動してから復元してください。
+scenes-restore-held = カメラが制限されている間はシーンを復元できません。
+scenes-restore-hidden = 場所が非表示の間はシーンを復元できません。
 scenes-name = シーン名
 scenes-with-avatar = アバターの位置も保存する
 scenes-save = この視点を保存

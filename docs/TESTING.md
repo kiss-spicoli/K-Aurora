@@ -8614,6 +8614,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_FAVORITE_EMOJIS=<emojis>` | Favourite emojis: first in that row, the picker opening on their tab |
 | `AURORA_DEMO_CHAT_INPUT=1\|long\|ime\|os-ime` | Paragraph drafts, Japanese IME composition in chat inputs, or an empty field for a real input method |
 | `AURORA_DEMO_SCENES=1` | The Scenes window saves, renames and deletes views in demo, then quits |
+| `AURORA_DEMO_SCENES=restore` | A later launch restores the saved "Demo view" from its file, leaves it, then quits |
 | `AURORA_DEMO_SPELLING=1\|menu\|replace` | Misspelled words underlined in the chat bar and Conversations; their suggestions; auto-replace while typing |
 | `AURORA_DEMO_CONV_EMOJI=1` | Messages of emoji alone in the friend's conversation, drawn large (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_PREVIEWS=1\|states\|videos\|clips\|services\|links\|net` | Picture, GIF and YouTube cards; `clips` shows video files and an animated WebP; `links[:gif\|image\|video]` isolates URL actions; `services[:gyazo,…]` shows service pages and social posts; `net` uses real sites |
@@ -11384,6 +11385,11 @@ Viewer's upload window.
   question shows; the viewer quits at frame 1000. The log gives each saved
   Scene. Stills: `AURORA_CAPTURE_FRAMES=730,770,880,960` (without
   `AURORA_CAPTURE_EXIT`, so that the quit is the viewer's own).
+- **`AURORA_DEMO_SCENES=restore`** (`app/scenes.rs`), a launch after `=1`
+  with the same demo folder: at frame 700 "Demo view", read from its file,
+  is restored under a draw distance setting of 128 m, at 840 it is left, and
+  the viewer quits at 970. The log gives the file and the view before,
+  restored and left. Stills: `AURORA_CAPTURE_FRAMES=690,820,950`.
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
   `ui/spelling.rs`): `1` puts "Helo, I will teleport to the sandbox with
   my frends" in the chat bar and "Teh avatar is waiting at the landng

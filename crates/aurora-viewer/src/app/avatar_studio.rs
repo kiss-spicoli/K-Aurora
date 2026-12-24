@@ -200,9 +200,10 @@ impl App {
     }
 
     pub(super) fn studio_agent_controls(&self) -> aurora_net::AgentControls {
+        let far = self.camera.held_draw_distance(self.settings.draw_distance);
         self.studio_photo_session.as_ref().map_or_else(
-            || self.world.agent.controls(&self.input, &self.camera, self.settings.draw_distance),
-            |session| session.controls(&self.world.agent, &self.input, self.settings.draw_distance),
+            || self.world.agent.controls(&self.input, &self.camera, far),
+            |session| session.controls(&self.world.agent, &self.input, far),
         )
     }
 

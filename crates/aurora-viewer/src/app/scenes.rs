@@ -1,8 +1,9 @@
 //! Scenes in the app (`crate::scenes`, K-Aurora#14): what a Scene takes from
-//! the view when it is saved, when saving is refused, and the window's
-//! actions. Aurora's own.
+//! the view when it is saved, how a saved one is restored, when either is
+//! refused, and the window's actions. Aurora's own.
 
 use super::App;
+use crate::camera::free::HeldLens;
 use crate::scenes::{
     self, AvatarLocation, CameraLocation, CameraSpecification, FORMAT, Invalid, LocalOnlyContent, Refused, Request, Scene,
 };
@@ -25,9 +26,10 @@ impl App {
         }
         let mut open = self.panels.scenes && self.in_world();
         let world = &self.world;
-        let action = self
-            .scenes_ui
-            .show(ctx, p, &mut open, self.scene_store.entries(), &|sim| world.rlva_hides_region(sim));
+        let held = self.camera.held().is_some();
+        let action = self.scenes_ui.show(ctx, p, &mut open, self.scene_store.entries(), held, &|sim| {
+            world.rlva_hides_region(sim)
+        });
         if self.in_world() {
             self.panels.scenes = open;
         }
@@ -37,7 +39,7 @@ impl App {
     }
 
     fn scenes_action(&mut self, action: Action, size: (u32, u32)) {
-        if matches!(action, Action::Save { .. }) {
+        if matches!(action, Action::Save { .. } | Action::Restore { .. }) {
             self.scenes_ui.refusal = None;
         }
         let request = match action {
@@ -55,12 +57,77 @@ impl App {
                 }
             },
             Action::Replace(scene) => Request::Save { scene, replace: true },
+            Action::Restore { file } => {
+                if let Err(why) = self.restore_scene(&file) {
+                    log::info!("scenes: not restored: {why}");
+                    self.scenes_ui.refusal = Some(why.clone());
+                    self.scene_message(why);
+                }
+                return;
+            }
+            Action::Leave => {
+                self.camera.release_hold();
+                self.photo_free_camera();
+                return;
+            }
             Action::Rename { file, name } => Request::Rename { file, name },
             Action::Delete { file } => Request::Delete { file },
         };
         if let Err(e) = self.scene_store.ask(request) {
             self.scene_message(tr!("scenes-failed", error = e.to_string()));
         }
+    }
+
+    /// The camera, lens and draw distance of a saved Scene, held by the free
+    /// camera. Only where the Scene's region is connected: nothing travels
+    /// yet. Err: the notice that says why not.
+    fn restore_scene(&mut self, file: &str) -> Result<(), String> {
+        let scene = self
+            .scene_store
+            .entries()
+            .iter()
+            .find(|e| e.file == file)
+            .map(|e| e.scene.clone())
+            .ok_or_else(|| tr!("scenes-gone").to_owned())?;
+        if self.world.rlva.camera_view_held() {
+            return Err(tr!("scenes-restore-held").to_owned());
+        }
+        let spec = &scene.camera_specification;
+        let at = &spec.camera_location;
+        let here = self
+            .world
+            .regions
+            .values()
+            .filter(|r| r.name.to_lowercase() == at.sim.to_lowercase())
+            .find(|r| {
+                let grid = self.world.grid_of(r.handle);
+                scenes::grid_id(&self.settings.grid, &self.settings.custom_login_uri, grid.as_deref()).as_ref() == Some(&at.grid)
+            })
+            .map(|r| r.handle);
+        let Some(offset) = here.and_then(|handle| self.world.region_offset(handle)) else {
+            return Err(tr!("scenes-restore-elsewhere", region = at.sim.as_str()));
+        };
+        if self.world.rlva_hides_region(&at.sim) {
+            return Err(tr!("scenes-restore-hidden").to_owned());
+        }
+        let o = spec.camera_orientation;
+        let mouselook = self.camera.mouselook();
+        self.camera.hold_view(
+            &mut self.world.agent,
+            &self.settings.camera,
+            offset + Vec3::new(at.x as f32, at.y as f32, at.z as f32),
+            ((o.yaw as f32).to_radians(), (o.pitch as f32).to_radians()),
+            HeldLens {
+                roll: (o.roll as f32).to_radians(),
+                fov: (spec.camera_field_of_view as f32).to_radians(),
+                draw_distance: spec.frustum_draw_distance as f32,
+            },
+        );
+        if mouselook {
+            self.set_mouselook_grab(false);
+        }
+        log::info!("scenes: restored {file}");
+        Ok(())
     }
 
     fn scenes_replies(&mut self) {
@@ -133,7 +200,7 @@ impl App {
                 camera_orientation: scenes::orientation(view.transform_vector3(Vec3::NEG_Z), view.transform_vector3(Vec3::Y)),
                 camera_field_of_view: f64::from(self.camera.fov_y.to_degrees()),
                 frustum_aspect_ratio: scenes::aspect(width, height),
-                frustum_draw_distance: f64::from(self.settings.draw_distance),
+                frustum_draw_distance: f64::from(self.camera.held_draw_distance(self.settings.draw_distance)),
             },
             local_only_content: LocalOnlyContent { me_avatar },
         };
@@ -171,8 +238,13 @@ impl App {
     /// showing the first, then the viewer quits. The log gives each Scene as
     /// the folder holds it.
     fn scenes_demo(&mut self, size: (u32, u32)) {
-        if !self.demo || std::env::var("AURORA_DEMO_SCENES").as_deref() != Ok("1") {
+        if !self.demo {
             return;
+        }
+        match std::env::var("AURORA_DEMO_SCENES").as_deref() {
+            Ok("1") => {}
+            Ok("restore") => return self.scenes_restore_demo(size),
+            _ => return,
         }
         const KEPT: &str = "Demo view";
         const PASSING: &str = "Second view";
@@ -260,6 +332,70 @@ impl App {
             }
             _ => {}
         }
+    }
+
+    /// AURORA_DEMO_SCENES=restore, a launch after =1: "Demo view" is read
+    /// from its file and restored under another draw distance setting, then
+    /// left, then the viewer quits. The log gives the view each time.
+    fn scenes_restore_demo(&mut self, size: (u32, u32)) {
+        // a setting that differs from the Scene's, in memory only
+        const OWN: f32 = 128.0;
+        match self.frame_count {
+            600 => {
+                crate::ui::widgets::place_floater(
+                    &self.egui_ctx,
+                    crate::ui::scenes::WINDOW,
+                    egui::pos2(340.0, 120.0),
+                    egui::vec2(crate::ui::scenes::WIDTH, 200.0),
+                );
+                self.panels.scenes = true;
+            }
+            640 => {
+                self.demo_own_draw_distance = Some(self.settings.draw_distance);
+                self.settings.draw_distance = OWN;
+            }
+            700 => {
+                self.log_demo_view("before", size);
+                let found = self.scene_store.entries().iter().find(|e| e.scene.name == "Demo view");
+                match found.map(|e| (e.file.clone(), serde_json::to_string(&e.scene).unwrap_or_default())) {
+                    Some((file, json)) => {
+                        log::info!("demo scenes: file {file} {json}");
+                        self.scenes_action(Action::Restore { file }, size);
+                    }
+                    None => log::warn!("demo scenes: Demo view is missing"),
+                }
+            }
+            800 => self.log_demo_view("restored", size),
+            840 => self.scenes_action(Action::Leave, size),
+            940 => self.log_demo_view("left", size),
+            960 => {
+                if let Some(own) = self.demo_own_draw_distance.take() {
+                    self.settings.draw_distance = own;
+                }
+            }
+            970 => {
+                log::info!("demo scenes: quitting");
+                self.confirm_exit(crate::ui::exit::Action::Quit);
+            }
+            _ => {}
+        }
+    }
+
+    fn log_demo_view(&self, when: &str, size: (u32, u32)) {
+        let view = self.camera.view().inverse();
+        let eye = view.transform_point3(Vec3::ZERO);
+        let o = scenes::orientation(view.transform_vector3(Vec3::NEG_Z), view.transform_vector3(Vec3::Y));
+        log::info!(
+            "demo scenes: {when}: eye {eye:?} yaw {:.3} pitch {:.3} roll {:.3} fov {:.3} window {size:?} drawn {} setting {} free {} held {}",
+            o.yaw,
+            o.pitch,
+            o.roll,
+            self.camera.fov_y.to_degrees(),
+            self.scene.draw_distance,
+            self.settings.draw_distance,
+            self.camera.free().is_some(),
+            self.camera.held().is_some()
+        );
     }
 
     fn log_demo_scenes(&self, when: &str) {

@@ -68,6 +68,19 @@ pub struct FreeCamera {
     pub yaw: f32,
     /// Radians, positive looking up.
     pub pitch: f32,
+    /// What a restored Scene holds on top of the pose (K-Aurora#14). It goes
+    /// with the free camera, however that ends.
+    pub held: Option<HeldLens>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeldLens {
+    /// Radians, about the view direction.
+    pub roll: f32,
+    /// Vertical, radians.
+    pub fov: f32,
+    /// Metres, in place of the setting, which is not written.
+    pub draw_distance: f32,
 }
 
 /// What moves the free camera this frame: each axis from -1 to 1 (keys at
@@ -95,7 +108,16 @@ impl FreeCamera {
             position,
             yaw: d.y.atan2(d.x),
             pitch: d.z.clamp(-1.0, 1.0).asin().clamp(-PITCH_LIMIT, PITCH_LIMIT),
+            held: None,
         }
+    }
+
+    /// Upwards in the picture before any roll, from the heading: defined at
+    /// every pitch.
+    pub fn level_up(&self) -> Vec3 {
+        let (sy, cy) = self.yaw.sin_cos();
+        let (sp, cp) = self.pitch.sin_cos();
+        Vec3::new(-cy * sp, -sy * sp, cp)
     }
 
     pub fn forward(&self) -> Vec3 {

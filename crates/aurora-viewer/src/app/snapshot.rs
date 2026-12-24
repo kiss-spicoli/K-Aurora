@@ -3280,6 +3280,7 @@ LUT_3D_SIZE {n}
                 return false;
             }
             self.snapshots.ui.free.on = false;
+            self.camera.release_hold();
             self.photo_free_camera();
             return true;
         }
@@ -3307,9 +3308,12 @@ LUT_3D_SIZE {n}
         if self.world.rlva.camera_view_held() {
             self.snapshots.ui.free.on = false;
             self.director.free = false;
+            self.camera.release_hold();
         }
+        // (a restored Scene holds it too, without the Controls window)
         // (the Director's window has the same switch, `director.free`)
-        let want = ((self.panels.snapshot && self.snapshots.ui.free.on) || self.director.free) && self.in_world();
+        let asked = (self.panels.snapshot && self.snapshots.ui.free.on) || self.director.free || self.camera.held().is_some();
+        let want = asked && self.in_world();
         if want && !flying {
             let mouselook = self.camera.mouselook();
             self.camera.start_free(&mut self.world.agent, &self.settings.camera);

@@ -141,6 +141,7 @@ impl App {
             ControlAction::FreeCollisions(on) => self.snapshots.ui.free.no_collisions = on,
             ControlAction::FreeExit => {
                 self.snapshots.ui.free.on = false;
+                self.camera.release_hold();
                 self.photo_free_camera();
             }
             ControlAction::Preset(preset) => self.switch_camera_view(preset),

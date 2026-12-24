@@ -1206,6 +1206,8 @@ pub struct App {
     debug_settings_ui: ui::debug_settings::DebugSettingsUi,
     camera_position_ui: ui::camera_position::CameraPositionUi,
     scenes_ui: ui::scenes::ScenesUi,
+    /// AURORA_DEMO_SCENES=restore: the draw distance to put back.
+    demo_own_draw_distance: Option<f32>,
     scene_store: crate::scenes::Store,
     debug_settings_demo_done: bool,
     /// Phototools (the toolbar's `phototools`).
@@ -2781,6 +2783,7 @@ impl App {
             debug_settings_ui: Default::default(),
             camera_position_ui: Default::default(),
             scenes_ui: Default::default(),
+            demo_own_draw_distance: None,
             scene_store: Default::default(),
             debug_settings_demo_done: false,
             phototools_ui: Default::default(),
@@ -13421,7 +13424,7 @@ impl App {
                 eye_midpoint: None,
                 follow_joint_offset: None,
                 head_offset: self.scene.head_offset(&self.world, &self.world.agent_id),
-                draw_distance: self.settings.draw_distance,
+                draw_distance: self.camera.held_draw_distance(self.settings.draw_distance),
                 region_width: self.world.main().map_or(256.0, |r| r.heightmap.size_x as f32),
             };
             if poser_auto_moves
@@ -13741,12 +13744,13 @@ impl App {
         if in_world {
             self.step_draw_distance();
             let wanted = self.settings.draw_stepping.map_or(self.settings.draw_distance, |s| s.user);
-            self.world.set_reach_for_draw_distance(wanted);
+            self.world.set_reach_for_draw_distance(self.camera.held_draw_distance(wanted));
             self.scene.edge_fade.on = crate::scene::edge_fade::on(self.settings.object_fade);
+            let drawn = self.camera.held_draw_distance(self.settings.draw_distance);
             self.scene.draw_distance = if self.demo {
-                crate::demo::edge_fade::distance(self.settings.draw_distance)
+                crate::demo::edge_fade::distance(drawn)
             } else {
-                self.settings.draw_distance
+                drawn
             };
             self.scene.synchronize_animations = self.settings.synchronize_animations;
             self.scene.ground_avatar_feet = crate::settings::ground_feet_override().unwrap_or(self.settings.ground_avatar_feet);
@@ -14800,11 +14804,16 @@ impl App {
             self.world.cloud_scroll.x.rem_euclid(1024.0),
             self.world.cloud_scroll.y.rem_euclid(1024.0),
         );
-        let mut env = Environment::from_eep(&sky_frame, &water_frame, self.world.cloud_scroll, self.settings.draw_distance)
-            .with_colored_ambient(
-                &sky_frame,
-                crate::world::env::colored_ambient_now(self.settings.colored_sky_ambient),
-            );
+        let mut env = Environment::from_eep(
+            &sky_frame,
+            &water_frame,
+            self.world.cloud_scroll,
+            self.camera.held_draw_distance(self.settings.draw_distance),
+        )
+        .with_colored_ambient(
+            &sky_frame,
+            crate::world::env::colored_ambient_now(self.settings.colored_sky_ambient),
+        );
         if studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio {
             env = Environment::from_eep(
                 &crate::world::eep::SkyFrame::with_sun(
@@ -14970,7 +14979,7 @@ impl App {
                     .map(|job| (job.eye, crate::scene::particles::pixel_meter_ratio(job.size[1] as f32, job.fov_y))),
                 pixel_meter_ratio,
                 max_particles,
-                self.settings.draw_distance,
+                self.camera.held_draw_distance(self.settings.draw_distance),
                 self.settings.attached_particles,
                 &self.settings.particle_filters,
                 &mut out,
@@ -14998,7 +15007,7 @@ impl App {
                     Instant::now(),
                     self.camera.position,
                     self.world.main_water_height(),
-                    self.settings.draw_distance,
+                    self.camera.held_draw_distance(self.settings.draw_distance),
                     &mut self.scene.lists.particles,
                 );
             }
@@ -15010,7 +15019,7 @@ impl App {
                 forward: self.camera.forward(),
                 // the frame's own view, even when the culling is frozen
                 frustum: CullView::new(vp, self.camera.position, lod_height as f32, self.camera.fov_y),
-                range: self.settings.draw_distance,
+                range: self.camera.held_draw_distance(self.settings.draw_distance),
                 dt,
                 projector_shadows: self.settings.projector_shadows && self.photo_shadow_quality() > 0,
                 projector_shadow_limit: aurora_render::projector_shadows::effective_limit(
@@ -15033,7 +15042,10 @@ impl App {
                 self.probes.level = self.settings.reflection_probes.min(3);
                 self.probes.reset();
             }
-            self.probes.range = self.settings.probe_range.min(self.settings.draw_distance);
+            self.probes.range = self
+                .settings
+                .probe_range
+                .min(self.camera.held_draw_distance(self.settings.draw_distance));
             if self.probes.hdr != self.settings.hdr_emissive {
                 self.probes.hdr = self.settings.hdr_emissive;
                 self.probes.refresh();
@@ -15247,7 +15259,7 @@ impl App {
             } else {
                 self.camera.near
             },
-            far: self.settings.draw_distance,
+            far: self.camera.held_draw_distance(self.settings.draw_distance),
             fov_y: render_fov,
             time: if self.demo {
                 crate::demo::water::inspection_time(world_clock())
@@ -23209,7 +23221,7 @@ impl App {
                         pos: self.camera.position,
                         dir: self.camera.target - self.camera.position,
                         hfov: 2.0 * ((self.camera.fov_y * 0.5).tan() * aspect).atan(),
-                        far: self.settings.draw_distance,
+                        far: self.camera.held_draw_distance(self.settings.draw_distance),
                         detached: self.camera.away_from_avatar(),
                     }
                 };

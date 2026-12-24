@@ -1,5 +1,5 @@
 //! The Scenes window (K-Aurora#14): save the view as a Scene, and list,
-//! rename and delete the Scenes saved. Aurora's own.
+//! restore, rename and delete the Scenes saved. Aurora's own.
 
 use super::widgets::{self, Floater};
 use crate::scenes::{Entry, NAME_LIMIT, Scene};
@@ -22,7 +22,7 @@ pub struct ScenesUi {
     pub renaming: Option<(String, String)>,
     /// The file whose deletion waits for a yes.
     pub deleting: Option<String>,
-    /// Why the last save was refused, until the next one.
+    /// Why the last save or restore was refused, until the next one.
     pub refusal: Option<String>,
 }
 
@@ -30,6 +30,8 @@ pub struct ScenesUi {
 pub enum Action {
     Save { name: String },
     Replace(Box<Scene>),
+    Restore { file: String },
+    Leave,
     Rename { file: String, name: String },
     Delete { file: String },
 }
@@ -42,6 +44,7 @@ impl ScenesUi {
         p: &Palette,
         open: &mut bool,
         entries: &[Entry],
+        held: bool,
         hidden: &dyn Fn(&str) -> bool,
     ) -> Option<Action> {
         if !*open {
@@ -56,14 +59,17 @@ impl ScenesUi {
             .auto_height()
             .show(ctx, p, open, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                action = self.body(ui, p, entries, hidden);
+                action = self.body(ui, p, entries, held, hidden);
             });
         action
     }
 
-    fn body(&mut self, ui: &mut egui::Ui, p: &Palette, entries: &[Entry], hidden: &dyn Fn(&str) -> bool) -> Option<Action> {
+    fn body(&mut self, ui: &mut egui::Ui, p: &Palette, entries: &[Entry], held: bool, hidden: &dyn Fn(&str) -> bool) -> Option<Action> {
         let mut action = None;
         ui.label(RichText::new(tr!("scenes-hint")).size(11.5).color(p.muted));
+        if held && ui.button(tr!("scenes-leave")).clicked() {
+            action = Some(Action::Leave);
+        }
         let enter = ui
             .add(
                 egui::TextEdit::singleline(&mut self.name)
@@ -150,6 +156,11 @@ impl ScenesUi {
                     self.deleting = None;
                 }
             } else {
+                if ui.button(tr!("scenes-restore")).clicked() {
+                    action = Some(Action::Restore { file: entry.file.clone() });
+                    self.renaming = None;
+                    self.deleting = None;
+                }
                 if ui.button(tr!("common-rename")).clicked() {
                     self.renaming = Some((entry.file.clone(), entry.scene.name.clone()));
                     self.deleting = None;
