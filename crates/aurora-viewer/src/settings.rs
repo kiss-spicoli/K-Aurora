@@ -1935,10 +1935,6 @@ pub struct Settings {
     /// The looks the user saved, by name.
     pub looks: std::collections::BTreeMap<String, crate::looks::SavedLook>,
     /// The user's look while the Calibration Reference is on; never saved.
-    /// This session never writes settings.json (`demo_control`). As newer
-    /// upstream's field of the same name, which dev/base does not have yet.
-    #[serde(skip)]
-    pub(crate) save_blocked: bool,
     #[serde(skip)]
     pub look_held: Option<Box<serde_json::Map<String, serde_json::Value>>>,
     /// What the last look load replaced, for one undo; never saved.
@@ -2514,6 +2510,7 @@ pub struct Settings {
     /// settings.json was there but could not be read at the start (another
     /// program held it): this session runs on the defaults and never writes
     /// over the player's file, rather than taking it for a first launch.
+    /// Set for a controlled demo run too (`demo_control`).
     #[serde(skip)]
     pub(crate) save_blocked: bool,
     /// The keyboard's defaults were placed for a layout that may only stand
@@ -3432,7 +3429,6 @@ impl Default for Settings {
             reference_sky: false,
             looks: Default::default(),
             look_held: None,
-            save_blocked: false,
             look_undo: None,
             classic_about_land: false,
             classic_search: false,
@@ -4851,6 +4847,7 @@ impl Settings {
             save_blocked: old.save_blocked,
             // Named profiles are user content, like separate preset files.
             graphics_saved: old.graphics_saved,
+            looks: old.looks,
             // Reset this avatar's hover and transcript folder options while keeping other accounts.
             hover_height_accounts: old.hover_height_accounts,
             hover_height_account: old.hover_height_account,
@@ -4941,6 +4938,7 @@ impl Settings {
         self.photo_held = old.photo_held.clone();
         self.look_held = old.look_held.clone();
         self.look_undo = old.look_undo.clone();
+        self.test_hold = old.test_hold.clone();
         self.chat_log_account = old.chat_log_account.clone();
         self.newer_file = old.newer_file.clone();
         self.new_profile = old.new_profile;
@@ -4969,14 +4967,14 @@ impl Settings {
         if let Some(hold) = hold {
             copy.cache_location = hold.saved(&copy.cache_location).to_owned();
         }
+        if let Some(mine) = look_held {
+            crate::looks::write(&mut copy, &mine);
+        }
         // the values the test variables hold: the user's (last, the others
         // above giving back what they found, a variable's too)
         copy.test_hold = None;
         if let Some(hold) = &self.test_hold {
             hold.restore(&mut copy);
-        }
-        if let Some(mine) = look_held {
-            crate::looks::write(&mut copy, &mine);
         }
         if !copy.remember_username {
             copy.username.clear();
@@ -4988,7 +4986,7 @@ impl Settings {
     /// The values the viewer holds for a while (a photo's quality, the draw
     /// distance steps, Autotune) given back, and the holds let go of: for a
     /// copy.
-    fn end_passing_holds(&mut self) {
+    pub(crate) fn end_passing_holds(&mut self) {
         if let Some(mut held) = self.photo_held.take() {
             // a setting changed since the last frame is the user's too
             held.sync(self);
@@ -5080,7 +5078,7 @@ impl Settings {
         if self.save_blocked {
             static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::warn!("settings not saved: settings.json was unreadable at start");
+                log::warn!("settings not saved: settings.json was unreadable at start, or a controlled demo run");
             }
             return None;
         }

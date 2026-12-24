@@ -270,6 +270,10 @@ impl Settings {
         self.interface_account = current.interface_account.clone();
         self.chat_log_account = current.chat_log_account.clone();
         self.photo_held = current.photo_held.clone();
+        // (the Calibration Reference's: without it, its values would become
+        // the user's and be saved)
+        self.look_held = current.look_held.clone();
+        self.look_undo = current.look_undo.clone();
         self.draw_stepping = current.draw_stepping;
         // (Autotune's hold: without it, the tuned values would become the
         // user's and be saved)

@@ -668,6 +668,8 @@ pub struct App {
     force_agent_update: bool,
     scene: Scene,
     probes: crate::scene::probes::ProbeManager,
+    /// The Calibration Reference's sky was drawn at the last frame.
+    reference_sky_shown: bool,
     /// Throttle of the "sky frame" log line.
     sky_log: crate::world::env::SkyLog,
     camera: Camera,
@@ -2520,6 +2522,7 @@ impl App {
             force_agent_update: false,
             scene,
             probes: Default::default(),
+            reference_sky_shown: false,
             sky_log: Default::default(),
             camera: Camera::default(),
             avatar_studio: Default::default(),
@@ -15045,11 +15048,15 @@ impl App {
         // replaces, and the local ones wait out its crossfade (noted even
         // while the Avatar Studio draws instead of the world: they catch up
         // once the world is drawn again)
-        if self.world.eep.take_sky_change() {
+        // (under the Reference's sky, the environment's changes are not on screen)
+        let reference_sky = self.settings.reference_sky && !self.rlva_environment_windows_locked();
+        let changed = self.world.eep.take_sky_change();
+        if reference_sky != self.reference_sky_shown || (changed && !reference_sky) {
             log::info!("reflection probes: the sky changed, drawn again");
             self.probes.sky_changed();
+            self.reference_sky_shown = reference_sky;
         }
-        self.probes.set_crossfading(self.world.eep.crossfading());
+        self.probes.set_crossfading(!reference_sky && self.world.eep.crossfading());
         self.world.sky_directions = (sky_frame.sun_direction(), sky_frame.moon_direction());
         self.world.sky_bodies = crate::world::SkyBodies {
             sun: sky_frame.sun_id,
