@@ -760,7 +760,7 @@ mod tests {
         };
         assert_eq!(sky_to_keep(&classic, Some(0)), None);
 
-        let mut s = Settings::default();
+        let s = Settings::default();
         save(&s, &mut store, "Sky", sky_to_keep(&sky, Some(0)));
         let back = kept_sky(&s, &store, "Sky").expect("the stored sky");
         assert_eq!((back.probe_ambiance, back.can_auto_adjust), (sky.probe_ambiance, false));
