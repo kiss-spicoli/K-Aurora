@@ -38,6 +38,9 @@ impl App {
     }
 
     fn scenes_action(&mut self, action: Action, size: (u32, u32)) {
+        if matches!(action, Action::Save { .. }) {
+            self.scenes_ui.refusal = None;
+        }
         let request = match action {
             Action::Save { name } => match self.capture_scene(name, self.scenes_ui.with_avatar, size) {
                 Ok(scene) => Request::Save {
@@ -46,6 +49,8 @@ impl App {
                 },
                 Err(why) => {
                     log::info!("scenes: not saved: {why}");
+                    // kept in the window too: mouselook starts no toast
+                    self.scenes_ui.refusal = Some(why.clone());
                     self.scene_message(why);
                     return;
                 }
@@ -250,7 +255,10 @@ impl App {
                 self.settings.camera.fov = crate::camera::DEFAULT_FOV;
                 self.camera.roll = 0.0;
             }
-            1000 => self.confirm_exit(crate::ui::exit::Action::Quit),
+            1000 => {
+                log::info!("demo scenes: quitting");
+                self.confirm_exit(crate::ui::exit::Action::Quit);
+            }
             _ => {}
         }
     }

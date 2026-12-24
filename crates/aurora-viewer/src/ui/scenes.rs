@@ -22,6 +22,8 @@ pub struct ScenesUi {
     pub renaming: Option<(String, String)>,
     /// The file whose deletion waits for a yes.
     pub deleting: Option<String>,
+    /// Why the last save was refused, until the next one.
+    pub refusal: Option<String>,
 }
 
 #[derive(Debug)]
@@ -46,6 +48,7 @@ impl ScenesUi {
             self.replace = None;
             self.renaming = None;
             self.deleting = None;
+            self.refusal = None;
             return None;
         }
         let mut action = None;
@@ -76,6 +79,9 @@ impl ScenesUi {
         if (clicked || enter) && !name.is_empty() {
             self.replace = None;
             action = Some(Action::Save { name });
+        }
+        if let Some(why) = &self.refusal {
+            ui.label(RichText::new(why).color(p.warn));
         }
         if let Some(scene) = &self.replace {
             ui.label(tr!("scenes-replace-question", name = scene.name.as_str()));
