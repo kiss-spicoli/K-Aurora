@@ -8,7 +8,6 @@ use crate::scenes::{
 };
 use crate::theme::Palette;
 use crate::ui::scenes::Action;
-use crate::world::notifications::{Data, Kind};
 use aurora_i18n::tr;
 use glam::Vec3;
 
@@ -162,7 +161,7 @@ impl App {
             let now = self.egui_ctx.input(|i| i.time);
             self.snapshots.vf.say(text, true, now);
         } else {
-            self.world.notifications.push(Kind::Info, tr!("scenes-title"), text, Data::None);
+            self.world.notify_to_history(tr!("scenes-title").to_string(), text);
         }
     }
 

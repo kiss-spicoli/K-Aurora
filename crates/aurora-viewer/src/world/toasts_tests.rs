@@ -486,3 +486,14 @@ fn an_offer_is_told_to_the_system_as_one_and_an_alert_notice_or_answer_as_a_noti
         assert_eq!(causes, [cause], "dialog {dialog}");
     }
 }
+
+#[test]
+fn a_notice_for_the_history_toasts_and_never_waits_in_to_do() {
+    let mut w = world();
+    w.notify_to_history("Scenes".into(), "Not saved".into());
+    assert!(w.notifications.list.iter().all(|n| n.transient));
+    assert_eq!((w.notifications.listed().count(), w.notifications.unread()), (0, 0));
+    w.record_notification_history();
+    let kept: Vec<_> = w.notification_history.entries().map(|e| e.body.as_str()).collect();
+    assert_eq!(kept, ["Not saved"]);
+}

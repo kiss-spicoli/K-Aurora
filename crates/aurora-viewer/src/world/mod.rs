@@ -7264,6 +7264,20 @@ impl World {
         }
     }
 
+    /// A notice that asks nothing of the user: its toast, and a place in the
+    /// history at once, never in the "To do" list.
+    pub fn notify_to_history(&mut self, title: String, text: String) {
+        use notifications::{Data, Kind};
+        let id = self.notifications.push(Kind::Info, title, text, Data::None);
+        if let Some(n) = self.notifications.list.iter_mut().find(|n| n.id == id) {
+            n.transient = true;
+            let mut entry = n.history_entry(notification_history::Outcome::Read);
+            // never listed, so nothing to put back
+            entry.follow = notification_history::Follow::None;
+            self.notification_history.add(entry);
+        }
+    }
+
     /// The message entries whose conversation has been read leave the bell.
     pub fn acknowledge_read_messages(&mut self) {
         let ims = &self.social.ims;
