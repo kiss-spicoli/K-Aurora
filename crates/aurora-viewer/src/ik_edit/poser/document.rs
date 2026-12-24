@@ -31,16 +31,16 @@ pub(super) enum LoadMode {
 #[serde(deny_unknown_fields)]
 pub(super) struct Joint {
     pub name: String,
-    rotation: [f32; 4],
-    translation: [f32; 3],
-    scale: [f32; 3],
+    pub(super) rotation: [f32; 4],
+    pub(super) translation: [f32; 3],
+    pub(super) scale: [f32; 3],
     locked: bool,
     /// `rotation` is a change to apply on the destination's own origin, like
     /// the Legacy Viewer's diff. Both false and absent remain absolute
     /// for older readers. An explicit false also keeps a neutral key for
     /// a deliberate T-pose; absence keeps older files sparse on upload.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    change: Option<bool>,
+    pub(super) change: Option<bool>,
 }
 impl Joint {
     pub fn new(name: String, rotation: Quat, translation: Vec3, scale: Vec3, locked: bool, change: bool) -> Self {
@@ -94,7 +94,7 @@ impl Channels {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Document {
-    version: u8,
+    pub(super) version: u8,
     pub name: String,
     pub priority: i32,
     pub joints: Vec<Joint>,

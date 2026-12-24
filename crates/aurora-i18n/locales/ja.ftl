@@ -17573,6 +17573,7 @@ standin-menu-load-pose = ポーズを読み込む…
 standin-menu-hold-pose = このポーズを保つ
 standin-menu-clear-pose = 保ったポーズを解除
 standin-pose-hides = このスタンドインはポーズを保っています。アニメーションを見るには解除してください。
+standin-pose-failed = このポーズはスタンドインに適用できませんでした。
 poser-standins-section = スタンドイン
 standin-menu-delete = 削除
 standin-duplicated = 代役 { $number }（{ $name }）を作成しました。

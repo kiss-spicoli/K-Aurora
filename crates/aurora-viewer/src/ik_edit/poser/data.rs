@@ -225,7 +225,7 @@ impl Pose {
 }
 
 /// Two rotations that differ, whichever sign their quaternions carry.
-fn apart(a: Quat, b: Quat) -> bool {
+pub(super) fn apart(a: Quat, b: Quat) -> bool {
     (a - b).length_squared().min((a + b).length_squared()) > 1e-10
 }
 /// The pose the values of Rotation and Position count from: every joint on

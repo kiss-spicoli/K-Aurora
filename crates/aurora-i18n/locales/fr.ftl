@@ -17796,6 +17796,7 @@ standin-menu-load-pose = Charger une pose…
 standin-menu-hold-pose = Garder cette pose
 standin-menu-clear-pose = Retirer la pose gardée
 standin-pose-hides = Cette doublure garde une pose : retirez-la pour voir l’animation.
+standin-pose-failed = Cette pose n’a pas pu être appliquée à la doublure.
 poser-standins-section = Doublures
 standin-menu-delete = Supprimer
 standin-duplicated = La doublure { $number } ({ $name }) est créée.

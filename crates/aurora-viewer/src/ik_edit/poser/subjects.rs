@@ -176,6 +176,15 @@ impl Editor {
             return Default::default();
         }
         self.poser.sessions.retain(|id, _| allowed(world, *id));
+        // a cleared stand-in posed again starts from what it shows by then
+        let (sessions, cleared) = (&mut self.poser.sessions, &mut self.poser.cleared);
+        cleared.retain(|id| match sessions.get(id) {
+            Some(session) if session.enabled => {
+                sessions.remove(id);
+                false
+            }
+            session => session.is_some(),
+        });
         self.poser.holding.retain(|id, _| self.poser.sessions.contains_key(id));
         // opened while a stand-in is adopted: it is the one posed
         if self.poser.subject.is_nil()
@@ -199,7 +208,7 @@ impl Editor {
                 && let Some(base) = base_for(subject)
             {
                 let held = world.standin_held(&subject);
-                let shown = Frame::subject(world, subject).and_then(|f| SubjectPose::capture(&world.avatar_lib.rig, &f));
+                let shown = held::shown(world, subject);
                 if let Some(session) = held::session(&world.avatar_lib.rig, base, held.as_deref(), shown) {
                     // selecting alone gives it nothing to hold
                     self.poser.holding.insert(subject, Some(session.pose.clone()));
@@ -214,7 +223,18 @@ impl Editor {
         }
         for (id, session) in &mut self.poser.sessions {
             if let Some(base) = base_for(*id) {
+                // a change of shape is no edit: what the stand-in holds
+                // follows it by itself
+                let unchanged = self
+                    .poser
+                    .holding
+                    .get(id)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|p| Arc::ptr_eq(p, &session.pose));
                 session.rebase(base);
+                if unchanged {
+                    self.poser.holding.insert(*id, Some(session.pose.clone()));
+                }
             }
         }
         self.give_held(world);
@@ -240,11 +260,14 @@ impl Editor {
                 continue;
             }
             let given = self.poser.holding.entry(*id).or_default();
-            if given.as_ref().is_some_and(|p| Arc::ptr_eq(p, &session.pose)) {
+            if given
+                .as_ref()
+                .is_some_and(|p| Arc::ptr_eq(p, &session.pose) || **p == *session.pose)
+            {
                 continue;
             }
             let model = Frame::subject(world, *id).map_or(Mat4::IDENTITY, |f| f.model);
-            if let Some(kept) = held::keep(rig, &session.pose, model, &session.rest) {
+            if let Some(kept) = held::keep(rig, session, model) {
                 *given = Some(session.pose.clone());
                 self.poser.held_out.push((*id, Some(kept)));
             }
@@ -259,6 +282,7 @@ impl Editor {
     pub(crate) fn stop_pose_session(&mut self, id: Uuid) {
         if let Some(session) = self.poser.sessions.get_mut(&id) {
             session.enabled = false;
+            self.poser.cleared.insert(id);
         }
         self.poser.holding.remove(&id);
         self.poser.held_out.retain(|(other, _)| *other != id);
@@ -268,6 +292,7 @@ impl Editor {
     /// again from that.
     pub(crate) fn forget_pose_session(&mut self, id: Uuid) {
         self.poser.sessions.remove(&id);
+        self.poser.cleared.remove(&id);
         self.poser.holding.remove(&id);
         self.poser.held_out.retain(|(other, _)| *other != id);
         self.refresh = true;
@@ -287,6 +312,10 @@ impl Editor {
         ids.dedup();
         ids.retain(|id| *id != self.poser.subject);
         ids
+    }
+    /// Whether the poser can show `id` (`pick_subject` passes over the others).
+    pub(crate) fn can_pose(world: &World, id: Uuid) -> bool {
+        allowed(world, id) && has_frame(world, id)
     }
     pub(super) fn pick_subject(&mut self, world: &World, id: Uuid) {
         // without a frame the poser window shows nothing (`show_poser`)

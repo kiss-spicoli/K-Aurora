@@ -7664,6 +7664,11 @@ impl Scene {
                 let stopped = motions.sync_avatar(signals, male, pose_now, |id| anims.get(id));
                 if owner == world.agent_id {
                     completed.extend(stopped);
+                } else {
+                    // a stand-in's: nothing to tell the simulator
+                    for id in stopped {
+                        world.standin_stopped(&owner, id);
+                    }
                 }
             }
             // an impostor keeps its last pose until its picture is nearly

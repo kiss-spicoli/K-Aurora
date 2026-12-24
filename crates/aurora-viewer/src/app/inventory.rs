@@ -529,9 +529,7 @@ impl App {
     pub(super) fn play_preview_animation(&mut self, asset: Uuid, local: bool, start: bool) {
         // (one that plays already starts over)
         if let Some(play) = plays::take(&mut self.inventory_ui.plays, asset).filter(|play| !start || !play.over) {
-            if (play.local && !self.world.standin_act(asset, false)) || self.demo {
-                self.world.preview_animation(asset, false);
-            }
+            self.stop_preview_play(play);
             if !play.local {
                 self.send(NetCommand::AgentAnimation { anim: asset, start: false });
             }
@@ -539,20 +537,34 @@ impl App {
         if start {
             self.record_library_asset(asset, 20);
             // a local play goes to the stand-in that has the controls
-            if (local && !self.standin_play(asset)) || self.demo {
+            let standin = if local { self.standin_play(asset) } else { None };
+            if standin.is_none() && (local || self.demo) {
                 self.world.preview_animation(asset, true);
             }
             if !local {
                 self.send(NetCommand::AgentAnimation { anim: asset, start: true });
             }
-            self.inventory_ui.plays.push(plays::PreviewPlay::new(asset, local));
+            let mut play = plays::PreviewPlay::new(asset, local);
+            play.standin = standin;
+            self.inventory_ui.plays.push(play);
+        }
+    }
+
+    /// Stop what `play` plays here, on our avatar or on its stand-in.
+    fn stop_preview_play(&mut self, play: plays::PreviewPlay) {
+        match play.standin {
+            Some(id) => self.world.standin_stopped(&id, play.asset),
+            None if play.local || self.demo => self.world.preview_animation(play.asset, false),
+            None => {}
         }
     }
 
     /// A motion of ours played to its end: its preview's Play buttons come
     /// back (LLPreviewAnim::draw, cleanup).
     pub(super) fn preview_animation_finished(&mut self, asset: Uuid) {
-        plays::take(&mut self.inventory_ui.plays, asset);
+        if self.inventory_ui.plays.iter().any(|p| p.asset == asset && p.standin.is_none()) {
+            plays::take(&mut self.inventory_ui.plays, asset);
+        }
         self.world.preview_finished(asset);
     }
 
@@ -564,7 +576,11 @@ impl App {
             return;
         }
         let motions = self.world.animations.get(&self.world.agent_id).map_or(&[][..], Vec::as_slice);
-        plays::follow(&mut self.inventory_ui.plays, |asset| motions.iter().any(|m| m.id == asset));
+        let world = &self.world;
+        plays::follow(&mut self.inventory_ui.plays, |play| match play.standin {
+            Some(id) => world.standin_acting(&id) == Some(play.asset),
+            None => motions.iter().any(|m| m.id == play.asset),
+        });
     }
 
     /// "Stop animations" ends the local previews too. Deliberate difference:
@@ -572,7 +588,7 @@ impl App {
     /// (mPlayingAnimations), and leaves a local preview playing.
     pub(super) fn stop_preview_animations(&mut self) {
         for play in std::mem::take(&mut self.inventory_ui.plays) {
-            self.world.preview_animation(play.asset, false);
+            self.stop_preview_play(play);
         }
     }
 

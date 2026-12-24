@@ -203,6 +203,8 @@ pub(super) struct State {
     settings_loaded: bool,
     subject: Uuid,
     sessions: HashMap<Uuid, data::Session>,
+    /// Stand-ins whose held pose was cleared from their menu.
+    cleared: std::collections::HashSet<Uuid>,
     /// The sessions on stand-ins, with the pose last given to each (at first,
     /// the pose it opened on, so that selecting alone holds nothing).
     holding: HashMap<Uuid, Option<Arc<SubjectPose>>>,
@@ -754,11 +756,7 @@ impl Editor {
                 named = apply_loaded(rig, session, loaded, model);
                 named.is_some()
             };
-            let done = if world.is_standin(&subject) {
-                held::apply_on_shown(rig, session, load)
-            } else {
-                load(session)
-            };
+            let done = load(session);
             if let Some((name, priority)) = named.flatten().filter(|_| done) {
                 self.poser.name = name;
                 self.poser.priority = priority;

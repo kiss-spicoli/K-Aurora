@@ -913,6 +913,23 @@ impl World {
         true
     }
 
+    /// The animation a stand-in was asked to play over its stand.
+    pub fn standin_acting(&self, id: &Uuid) -> Option<Uuid> {
+        self.standins.by_id(id).and_then(|s| s.acting)
+    }
+
+    /// The stand-in `id` is done with `animation`, played to its end or
+    /// stopped, whether it is still the adopted one or not.
+    pub fn standin_stopped(&mut self, id: &Uuid, animation: Uuid) {
+        let Some(index) = self.standins.list.iter().position(|s| s.id == *id && s.acting == Some(animation)) else {
+            return;
+        };
+        self.standins.list[index].acting = None;
+        if self.standins.list[index].playing.first().is_some_and(|a| a.id == ANIM_STAND) {
+            self.set_standin_animation(index, ANIM_STAND);
+        }
+    }
+
     fn set_standin_animation(&mut self, index: usize, animation: Uuid) {
         // over the stand, which keeps the joints it leaves alone
         let acting = self.standins.list[index].acting.filter(|_| animation == ANIM_STAND);
@@ -2030,6 +2047,7 @@ mod tests {
     fn a_pose() -> held::HeldPose {
         held::HeldPose {
             joints: vec![held::HeldJoint {
+                from: None,
                 name: "mHead".into(),
                 rotation: [0.0, 0.0, 0.0, 1.0],
                 offset: [0.0; 3],
@@ -2084,5 +2102,50 @@ mod tests {
         assert!(!w.standin_act(Uuid::from_u128(78), false));
         assert!(w.standin_act(dance, false));
         assert_eq!(playing(&w), [ANIM_STAND]);
+        // played to its end or stopped by its preview, adopted or not
+        assert!(w.standin_act(dance, true));
+        let id = w.standin_id(n).expect("listed");
+        assert_eq!(w.standin_acting(&id), Some(dance));
+        w.standin_stopped(&id, Uuid::from_u128(78));
+        assert_eq!(w.standin_acting(&id), Some(dance));
+        w.standin_stopped(&id, dance);
+        assert_eq!(w.standin_acting(&id), None);
+        assert_eq!(playing(&w), [ANIM_STAND]);
+    }
+
+    /// Timing only: what each save costs with a full set of held poses.
+    #[test]
+    #[ignore = "measurement"]
+    fn the_cost_of_saving_forty_held_poses() {
+        let mut w = world();
+        let rig = w.avatar_lib.rig.clone();
+        for _ in 0..40 {
+            let n = w.new_standin(false).expect("made");
+            let id = w.standin_id(n).expect("listed");
+            let joints = rig
+                .canonical_names
+                .iter()
+                .map(|name| held::HeldJoint {
+                    name: name.clone(),
+                    rotation: [0.123_456_7, 0.234_567_8, 0.345_678_9, 0.901_234_5],
+                    offset: [0.001_234_567, -0.002_345_678, 0.000_345_678],
+                    scale: [1.000_123, 0.999_876, 1.000_456],
+                    from: None,
+                })
+                .collect();
+            w.set_standin_held(&id, Some(held::HeldPose { joints }));
+        }
+        for _ in 0..5 {
+            let start = Instant::now();
+            let saved = w.saved_standins();
+            let cloned = start.elapsed();
+            let text = serde_json::to_string_pretty(&saved).expect("json");
+            println!(
+                "clone {cloned:?}, print {:?}, {} bytes, {} joints each",
+                start.elapsed() - cloned,
+                text.len(),
+                rig.len()
+            );
+        }
     }
 }

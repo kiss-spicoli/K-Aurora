@@ -5,121 +5,153 @@
 use super::*;
 use crate::{
     scene::anim::SkeletonBase,
-    world::standins::held::{HeldJoint, HeldPose},
+    world::standins::held::{HeldFrom, HeldJoint, HeldPose},
 };
 
 /// Below this a skeleton scale axis is flat (a shape slider at its zero), and a
 /// ratio to it means nothing.
 const FLAT: f32 = 1e-5;
 
-/// What to keep of `pose`, drawn at `model` on the skeleton `base`.
-pub(super) fn keep(rig: &Rig, pose: &SubjectPose, model: Mat4, base: &SkeletonBase) -> Option<HeldPose> {
-    let pose = pose.snapshot(rig, model)?;
-    if base.local_pos.len() < rig.len() || base.scale.len() < rig.len() {
+/// What to keep of a stand-in's session, drawn at `model`. Each joint the
+/// user posed or loaded is kept with what it showed before, so that a session
+/// made from it again exports the user's changes and nothing of the captured
+/// animation.
+pub(super) fn keep(rig: &Rig, session: &data::Session, model: Mat4) -> Option<HeldPose> {
+    let pose = session.pose.snapshot(rig, model)?;
+    let (from, base) = (&session.base, &session.rest);
+    if base.local_pos.len() < rig.len() || base.scale.len() < rig.len() || !from.valid(rig) {
         return None;
     }
+    let offset = |p: &SubjectPose, bone: usize| p.positions[bone] - base.local_pos[bone];
+    let ratio = |p: &SubjectPose, bone: usize| {
+        let rest = base.scale[bone];
+        Vec3::select(rest.abs().cmpge(Vec3::splat(FLAT)), p.scales[bone] / rest, Vec3::ONE)
+    };
     let joints = rig
         .canonical_names
         .iter()
         .enumerate()
         .map(|(bone, name)| {
-            let (now, rest) = (pose.scales[bone], base.scale[bone]);
-            let ratio = Vec3::select(rest.abs().cmpge(Vec3::splat(FLAT)), now / rest, Vec3::ONE);
+            let (rotation, origin) = (pose.rotations[bone], pose.origin[bone]);
+            let posed = pose.hold_rotation[bone]
+                || data::apart(rotation, from.rotations[bone])
+                || data::apart(origin, from.rotations[bone])
+                || pose.positions[bone].distance_squared(from.positions[bone]) > 1e-10
+                || pose.scales[bone].distance_squared(from.scales[bone]) > 1e-10;
             HeldJoint {
                 name: name.clone(),
-                rotation: pose.rotations[bone].to_array(),
-                offset: (pose.positions[bone] - base.local_pos[bone]).to_array(),
-                scale: ratio.to_array(),
+                rotation: rotation.to_array(),
+                offset: offset(&pose, bone).to_array(),
+                scale: ratio(&pose, bone).to_array(),
+                from: posed.then(|| HeldFrom {
+                    rotation: from.rotations[bone].to_array(),
+                    offset: offset(from, bone).to_array(),
+                    scale: ratio(from, bone).to_array(),
+                    origin: origin.to_array(),
+                    hold: pose.hold_rotation[bone],
+                }),
             }
         })
         .collect();
     Some(HeldPose { joints })
 }
 
-/// The held pose on the skeleton `base`, every joint authored in full, so that
-/// the poser's Save writes all of it. A joint the file lacks, or holds badly,
-/// takes the skeleton's rest.
-pub(super) fn drawn(rig: &Rig, held: &HeldPose, base: &SkeletonBase) -> Option<SubjectPose> {
+/// A scale the poser keeps, as `rebase_pose` holds one: a shape slider can
+/// flatten a skeleton axis to zero (#1249), which would refuse the whole pose.
+fn held_scale(scale: Vec3) -> Vec3 {
+    scale.signum() * scale.abs().clamp(Vec3::splat(1e-5), Vec3::splat(100.0))
+}
+
+fn rotation(value: [f32; 4]) -> Option<Quat> {
+    let q = Quat::from_array(value);
+    (q.is_finite() && (0.99..=1.01).contains(&q.length_squared())).then_some(q)
+}
+
+/// The held pose on the skeleton `base`: what it shows, and what it showed
+/// when captured. A joint the file lacks, or holds badly, takes the
+/// skeleton's rest.
+fn restore(rig: &Rig, held: &HeldPose, base: &SkeletonBase) -> Option<(SubjectPose, SubjectPose)> {
     if base.local_pos.len() < rig.len() || base.scale.len() < rig.len() {
         return None;
     }
     let mut pose = SubjectPose {
         rotations: rig.local_rot.clone(),
         positions: base.local_pos[..rig.len()].to_vec(),
-        scales: base.scale[..rig.len()].to_vec(),
+        scales: base.scale[..rig.len()].iter().map(|s| held_scale(*s)).collect(),
         locks: HashMap::new(),
         origin: rig.local_rot.clone(),
-        hold_rotation: vec![true; rig.len()],
+        hold_rotation: vec![false; rig.len()],
+    };
+    let mut from = pose.clone();
+    let place = |into: &mut SubjectPose, bone: usize, turn: [f32; 4], offset: [f32; 3], scale: [f32; 3]| {
+        if let Some(turn) = rotation(turn) {
+            into.rotations[bone] = turn;
+            into.origin[bone] = turn;
+        }
+        let offset = Vec3::from_array(offset);
+        if offset.is_finite() && offset.abs().max_element() <= 50.0 {
+            into.positions[bone] = base.local_pos[bone] + offset;
+        }
+        let scale = base.scale[bone] * Vec3::from_array(scale);
+        if scale.is_finite() {
+            into.scales[bone] = held_scale(scale);
+        }
     };
     for joint in &held.joints {
         let Some(&bone) = rig.names.get(&joint.name) else { continue };
-        let rotation = Quat::from_array(joint.rotation);
-        if rotation.is_finite() && (0.99..=1.01).contains(&rotation.length_squared()) {
-            pose.rotations[bone] = rotation;
-        }
-        let offset = Vec3::from_array(joint.offset);
-        if offset.is_finite() && offset.abs().max_element() <= 50.0 {
-            pose.positions[bone] += offset;
-        }
-        let scale = base.scale[bone] * Vec3::from_array(joint.scale);
-        if data::scale_valid(scale) {
-            pose.scales[bone] = scale;
+        place(&mut pose, bone, joint.rotation, joint.offset, joint.scale);
+        match &joint.from {
+            Some(was) => {
+                place(&mut from, bone, was.rotation, was.offset, was.scale);
+                if let Some(origin) = rotation(was.origin) {
+                    pose.origin[bone] = origin;
+                }
+                pose.hold_rotation[bone] = was.hold;
+            }
+            None => place(&mut from, bone, joint.rotation, joint.offset, joint.scale),
         }
     }
-    pose.valid(rig).then_some(pose)
+    (pose.valid(rig) && from.valid(rig)).then_some((pose, from))
+}
+
+/// The held pose as drawn on the skeleton `base`.
+pub(super) fn drawn(rig: &Rig, held: &HeldPose, base: &SkeletonBase) -> Option<SubjectPose> {
+    restore(rig, held, base).map(|(pose, _)| pose)
+}
+
+/// What a stand-in shows, captured in its own space: far from the region's
+/// origin, world places cost the last digits, and every joint would differ
+/// from what it was.
+pub(super) fn shown(world: &World, id: Uuid) -> Option<SubjectPose> {
+    let rig = &world.avatar_lib.rig;
+    let mut frame = Frame::subject(world, id)?;
+    frame.joints = world
+        .avatar_poses
+        .get(&id)?
+        .iter()
+        .zip(&rig.default_world_inv)
+        .map(|(p, inverse)| *p * inverse.inverse())
+        .collect();
+    frame.model = Mat4::IDENTITY;
+    SubjectPose::capture(rig, &frame)
 }
 
 /// The poser's session on a stand-in: on what it holds, else on what it shows
-/// (`shown`). Its positions and scales count from the skeleton, so that a
-/// saved pose carries the pelvis's own offset.
+/// (`shown`). As on ourselves, an export writes the changes made since the
+/// capture, never the animation captured.
 pub(super) fn session(rig: &Rig, base: Arc<SkeletonBase>, held: Option<&HeldPose>, shown: Option<SubjectPose>) -> Option<data::Session> {
-    let pose = match held {
-        Some(held) => drawn(rig, held, &base)?,
+    let (pose, from) = match held {
+        Some(held) => restore(rig, held, &base)?,
         None => {
-            let mut pose = shown?;
-            whole(rig, &mut pose);
-            pose
+            let pose = shown?;
+            (pose.clone(), pose)
         }
     };
-    if base.local_pos.len() < rig.len() || base.scale.len() < rig.len() {
-        return None;
-    }
-    let mut from = pose.clone();
-    from.positions = base.local_pos[..rig.len()].to_vec();
-    from.scales = base.scale[..rig.len()].to_vec();
     let mut session = data::Session::new(pose);
     session.base = Arc::new(from);
     session.rest = base;
     session.rest_initialized = true;
     Some(session)
-}
-
-/// Every joint authored in full from the rest rotation.
-fn whole(rig: &Rig, pose: &mut SubjectPose) {
-    pose.origin.clone_from(&rig.local_rot);
-    pose.hold_rotation = vec![true; rig.len()];
-}
-
-/// A file or an animation loaded onto a stand-in: its changes apply on the pose
-/// it shows, and the result is held whole again.
-pub(super) fn apply_on_shown(rig: &Rig, session: &mut data::Session, load: impl FnOnce(&mut data::Session) -> bool) -> bool {
-    let before = session.pose.clone();
-    {
-        let pose = Arc::make_mut(&mut session.pose);
-        pose.origin.clone_from(&pose.rotations);
-        pose.hold_rotation = vec![false; rig.len()];
-    }
-    let done = load(session);
-    if done {
-        // the undo step is the pose as it was
-        if let Some(step) = session.undo.last_mut() {
-            *step = before;
-        }
-        whole(rig, Arc::make_mut(&mut session.pose));
-    } else {
-        session.pose = before;
-    }
-    done
 }
 
 /// Loads poses onto stand-ins from their menu, with the poser closed or open,
@@ -156,10 +188,10 @@ impl StandInPoses {
     }
 
     /// What `id` shows now, to hold. None while it is not drawn.
-    pub fn hold(world: &World, id: Uuid, base: &SkeletonBase) -> Option<HeldPose> {
-        let frame = Frame::subject(world, id)?;
-        let pose = SubjectPose::capture(&world.avatar_lib.rig, &frame)?;
-        keep(&world.avatar_lib.rig, &pose, frame.model, base)
+    pub fn hold(world: &World, id: Uuid, base: Arc<SkeletonBase>) -> Option<HeldPose> {
+        let rig = &world.avatar_lib.rig;
+        let session = session(rig, base, None, shown(world, id))?;
+        keep(rig, &session, Mat4::IDENTITY)
     }
 
     /// Ask for a file (a saved pose, a classic one, an animation) for `id`.
@@ -188,24 +220,31 @@ impl StandInPoses {
             world.avatar_lib.rig.clone(),
             world.avatar_lib.skeleton.as_ref(),
         );
-        let rig = &world.avatar_lib.rig;
         let mut held = Vec::new();
+        let mut failed = false;
         for (id, loaded) in loaded {
-            let (Some(frame), Some(base)) = (Frame::subject(world, id), base_for(id)) else {
-                continue;
-            };
-            let now = world.standin_held(&id);
-            let shown = SubjectPose::capture(rig, &frame);
-            let Some(mut session) = session(rig, base.clone(), now.as_deref(), shown) else {
-                continue;
-            };
-            if apply_on_shown(rig, &mut session, |session| {
-                apply_loaded(rig, session, loaded, frame.model).is_some()
-            }) && let Some(kept) = keep(rig, &session.pose, frame.model, &base)
-            {
-                held.push((id, kept));
+            match base_for(id).and_then(|base| loaded_onto(world, id, loaded, base)) {
+                Some(kept) => held.push((id, kept)),
+                None => failed = true,
             }
         }
-        (held, self.storage.message.take())
+        let said = self.storage.message.take();
+        let said = if failed {
+            Some(aurora_i18n::tr!("standin-pose-failed").to_string())
+        } else {
+            said
+        };
+        (held, said)
     }
+}
+
+/// A file or an animation loaded onto what `id` holds or shows: what it is
+/// then to hold. None when it cannot be.
+pub(super) fn loaded_onto(world: &World, id: Uuid, loaded: storage::Loaded, base: Arc<SkeletonBase>) -> Option<HeldPose> {
+    let rig = &world.avatar_lib.rig;
+    let model = Frame::subject(world, id)?.model;
+    let now = world.standin_held(&id);
+    let mut session = session(rig, base, now.as_deref(), shown(world, id))?;
+    apply_loaded(rig, &mut session, loaded, model)?;
+    keep(rig, &session, model)
 }

@@ -679,6 +679,11 @@ impl App {
         let Some(id) = self.world.standin_id(number) else {
             return;
         };
+        // else the window would open on whoever it showed last: ourselves
+        if !crate::ik_edit::Editor::can_pose(&self.world, id) {
+            self.standin_say(refusal(Refusal::NotReady));
+            return;
+        }
         self.ik_editor.open_poser();
         self.ik_editor.select_pose_subject(&self.world, id);
         let window = self.ik_editor.poser_window(&self.settings.poser);
@@ -690,10 +695,15 @@ impl App {
         let Some(id) = self.world.standin_id(number) else {
             return;
         };
+        // what it holds is what it shows: taken again, the user's own changes
+        // would count as captured, and no export would write them
+        if self.world.standin_held(&id).is_some() && !self.world.standin_moving(&id) {
+            return;
+        }
         let pose = self
             .scene
             .skeleton_base(&id)
-            .and_then(|base| crate::ik_edit::poser::StandInPoses::hold(&self.world, id, &base));
+            .and_then(|base| crate::ik_edit::poser::StandInPoses::hold(&self.world, id, base));
         if pose.is_some() {
             self.ik_editor.forget_pose_session(id);
             self.world.set_standin_held(&id, pose);
@@ -703,20 +713,15 @@ impl App {
     }
 
     /// A local play of an animation preview: the adopted stand-in plays it.
-    pub(super) fn standin_play(&mut self, asset: Uuid) -> bool {
-        let Some(number) = self.world.adopted_standin() else {
-            return false;
-        };
-        let done = self.world.standin_act(asset, true);
-        if done
-            && self
-                .world
-                .standin_id(number)
-                .is_some_and(|id| self.world.standin_held(&id).is_some())
-        {
+    pub(super) fn standin_play(&mut self, asset: Uuid) -> Option<Uuid> {
+        let id = self.world.standin_id(self.world.adopted_standin()?)?;
+        if !self.world.standin_act(asset, true) {
+            return None;
+        }
+        if self.world.standin_held(&id).is_some() {
             self.standin_say(aurora_i18n::tr!("standin-pose-hides"));
         }
-        done
+        Some(id)
     }
 
     /// What the Poser changed, and what a chosen file brought.

@@ -17790,6 +17790,7 @@ standin-menu-load-pose = Load a pose…
 standin-menu-hold-pose = Hold this pose
 standin-menu-clear-pose = Clear the held pose
 standin-pose-hides = This stand-in holds a pose: clear it to see the animation.
+standin-pose-failed = This pose could not be applied to the stand-in.
 poser-standins-section = Stand-ins
 standin-menu-delete = Delete
 standin-duplicated = Stand-in { $number } ({ $name }) is made.

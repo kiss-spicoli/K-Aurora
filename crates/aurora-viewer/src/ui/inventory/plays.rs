@@ -22,6 +22,8 @@ pub struct PreviewPlay {
     pub asset: Uuid,
     /// Played on this viewer only, not for everyone.
     pub local: bool,
+    /// The stand-in it plays on, rather than our avatar.
+    pub standin: Option<Uuid>,
     /// Seen among our avatar's motions (mDidStart).
     started: bool,
     /// Started, and no longer among them: the Play buttons are back, and
@@ -34,6 +36,7 @@ impl PreviewPlay {
         Self {
             asset,
             local,
+            standin: None,
             started: false,
             over: false,
         }
@@ -53,9 +56,9 @@ pub fn take(plays: &mut Vec<PreviewPlay>, asset: Uuid) -> Option<PreviewPlay> {
 
 /// LLPreviewAnim::draw: note the plays that started, then stopped. One the
 /// simulator lists again (a teleport's first list lacked it) plays again.
-pub fn follow(plays: &mut [PreviewPlay], active: impl Fn(Uuid) -> bool) {
+pub fn follow(plays: &mut [PreviewPlay], active: impl Fn(&PreviewPlay) -> bool) {
     for play in plays {
-        let active = active(play.asset);
+        let active = active(play);
         play.started |= active;
         play.over = play.started && !active;
     }
