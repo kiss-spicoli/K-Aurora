@@ -3,11 +3,22 @@
 //! the user's values and off again (ui/looks_window.rs).
 //!
 //! A look holds every render setting but the particle ones, which it leaves
-//! as they are.
+//! as they are. It is saved as its differences from a version of the
+//! Reference (`differences`), in a file of its own (`store`).
+
+mod differences;
+pub mod store;
 
 use crate::settings::Settings;
 use crate::world::eep::{SkyFrame, WaterFrame};
 use serde_json::{Map, Value};
+use store::{LookFile, Store};
+
+/// The version of the Reference a look saved now is a difference from: these
+/// values and [`reference_environment`]. A change to what either shows is a
+/// new version, and [`base`] goes on giving the older ones; a setting added
+/// at the value it had all along is not.
+const REFERENCE_VERSION: u32 = 1;
 
 /// The Calibration Reference, every field of [`KEYS`].
 const REFERENCE: &str = include_str!("reference.json");
@@ -44,6 +55,23 @@ macro_rules! look_fields {
                 }
             )*
             write_lens(s, look);
+        }
+
+        /// Whether this build reads `value` as the look field `key`.
+        fn accepts(key: &str, value: &Value) -> bool {
+            $(
+                if key == stringify!($field) {
+                    let mut probe = Settings::default();
+                    return match serde_json::from_value(value.clone()) {
+                        Ok(v) => {
+                            probe.$field = v;
+                            true
+                        }
+                        Err(_) => false,
+                    };
+                }
+            )*
+            key == LENS_FOV && value.as_f64().is_some_and(f64::is_finite)
         }
     };
 }
@@ -129,6 +157,12 @@ look_fields!(
     max_complexity,
     max_attachment_area,
     max_texture_resolution,
+    adaptive_texture_loading,
+    prioritize_world_textures,
+    pbr_enabled,
+    avatar_loading_mode,
+    light_priority_by_aim,
+    metalfx_fg,
     texture_budget_auto,
     texture_budget_mb,
     blend_order,
@@ -210,10 +244,23 @@ pub fn sky_to_keep(sky: &SkyFrame, flags: Option<u32>) -> Option<String> {
 }
 
 /// The sky stored in the saved look `name`.
-pub fn kept_sky(s: &Settings, name: &str) -> Option<SkyFrame> {
-    let text = s.looks.get(name)?.sky.as_ref()?;
+pub fn kept_sky(s: &Settings, store: &Store, name: &str) -> Option<SkyFrame> {
+    let text = match store.get(name) {
+        Some(look) => look.sky.as_ref()?,
+        None => s.looks.get(name)?.sky.as_ref()?,
+    };
     let map = aurora_llsd::from_notation(text.as_bytes()).ok()?;
     crate::world::eep::sky_frame_over(&SkyFrame::default(), &map)
+}
+
+/// The values of the Reference's version `version`, as a look reads them.
+/// None: a version this build does not have.
+fn base(version: u32) -> Option<Map<String, Value>> {
+    (version == REFERENCE_VERSION).then(|| {
+        let mut s = Settings::default();
+        write(&mut s, &reference());
+        read(&s)
+    })
 }
 
 fn reference() -> Map<String, Value> {
@@ -322,45 +369,92 @@ pub fn load_shared(s: &mut Settings) {
     s.weather.enabled = false;
 }
 
-/// Keep the look shown as `name` (a known name is replaced).
-pub fn save(s: &mut Settings, name: &str, sky: Option<String>) {
-    let name = name.trim();
-    if name.is_empty() {
-        return;
-    }
-    let mut values = if reference_on(s) { read(s) } else { read(&s.to_saved()) };
-    // the field of view is optional in a saved look: one left at the default
-    // is not stated (`apply` says what is then shown)
-    // (with room for the last bit of a zoom in and back out)
-    let default = f64::from(crate::camera::DEFAULT_FOV);
-    if values
-        .get(LENS_FOV)
-        .and_then(Value::as_f64)
-        .is_some_and(|v| (v - default).abs() < 1e-6)
-    {
-        values.remove(LENS_FOV);
-    }
-    s.looks.insert(name.to_owned(), SavedLook { values, sky });
+/// The saved looks' names: those in files, and those still in settings.json.
+pub fn names(s: &Settings, store: &Store) -> Vec<String> {
+    let mut names: std::collections::BTreeSet<&str> = s.looks.keys().map(String::as_str).collect();
+    names.extend(store.names());
+    names.into_iter().map(str::to_owned).collect()
 }
 
-/// Make the saved look `name` the user's own values.
-pub fn apply(s: &mut Settings, name: &str) {
-    let Some(look) = s.looks.get(name).cloned() else {
-        return;
+/// Keep the look shown as `name` (a known name is replaced): in its file, and
+/// no longer in settings.json. Where the file cannot be written, nothing
+/// changes.
+pub fn save(s: &mut Settings, store: &mut Store, name: &str, sky: Option<String>) -> std::io::Result<()> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Ok(());
+    }
+    let values = if reference_on(s) { at_rest(s) } else { read(&s.to_saved()) };
+    let Some(base) = base(REFERENCE_VERSION) else {
+        return Ok(());
+    };
+    store.put(LookFile {
+        format: store::FORMAT,
+        name: name.to_owned(),
+        base: REFERENCE_VERSION,
+        differences: differences::between(&base, &values),
+        sky,
+    })?;
+    s.looks.remove(name);
+    Ok(())
+}
+
+/// Forget the saved look `name`.
+pub fn delete(s: &mut Settings, store: &mut Store, name: &str) -> std::io::Result<()> {
+    store.remove(name)?;
+    s.looks.remove(name);
+    Ok(())
+}
+
+/// Why a saved look was not loaded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotLoaded {
+    Unknown,
+    /// It differs from a version of the Reference this build does not have.
+    Base(u32),
+}
+
+/// Make the saved look `name` the user's own values. Returns what it states
+/// that was left out: settings this build does not know, or that no look
+/// sets.
+pub fn apply(s: &mut Settings, store: &Store, name: &str) -> Result<Vec<String>, NotLoaded> {
+    // a file's look, else one of the older ones that state every value
+    let file = store.get(name);
+    let older = if file.is_none() { s.looks.get(name).cloned() } else { None };
+    let base = match file {
+        Some(look) => Some(base(look.base).ok_or(NotLoaded::Base(look.base))?),
+        None if older.is_some() => None,
+        None => return Err(NotLoaded::Unknown),
     };
     keep_for_undo(s);
-    // a look that states no field of view leaves the person's own, unless they
-    // zoomed away from the Reference's while it was on: then that one stays
-    let shown_fov = s.camera.fov;
-    set_reference(s, false);
-    let stated = look.values.get(LENS_FOV).and_then(Value::as_f64).is_some();
-    if !stated && (shown_fov - crate::camera::DEFAULT_FOV).abs() >= 1e-6 {
-        s.camera.fov = shown_fov;
-    }
-    s.photo_held = None;
-    s.draw_stepping = None;
-    s.autotune_hold = None;
-    write(s, &look.values);
+    let shown = at_rest(s);
+    let mut skipped = Vec::new();
+    // what is written is the user's choice, also where a test variable had
+    // set that very value
+    s.choose(|s| {
+        set_reference(s, false);
+        s.photo_held = None;
+        s.draw_stepping = None;
+        s.autotune_hold = None;
+        if let (Some(look), Some(base)) = (file, &base) {
+            let (values, left_out) = differences::over(base, &read(s), &shown, &look.differences);
+            skipped = left_out;
+            write(s, &values);
+        } else if let Some(look) = &older {
+            // a look that states no field of view leaves the person's own,
+            // unless they zoomed away from the Reference's while it was on:
+            // then that one stays
+            let stated = look.values.get(LENS_FOV).and_then(Value::as_f64).is_some();
+            if !stated
+                && let Some(fov) = shown.get(LENS_FOV).and_then(Value::as_f64)
+                && (fov - f64::from(crate::camera::DEFAULT_FOV)).abs() >= 1e-6
+            {
+                s.camera.fov = fov as f32;
+            }
+            write(s, &look.values);
+        }
+    });
+    Ok(skipped)
 }
 
 /// The Calibration Reference's own sky and water: a morning sun due east, 20
@@ -397,6 +491,19 @@ pub fn contrast_stops(sun: f32, ambient: f32) -> Option<f32> {
 mod tests {
     use super::*;
 
+    /// A store that keeps its looks in memory.
+    fn memory() -> Store {
+        Store::default()
+    }
+
+    /// A look as builds before the files saved it: every value.
+    fn older_look(s: &Settings) -> SavedLook {
+        SavedLook {
+            values: read(s),
+            sky: None,
+        }
+    }
+
     #[test]
     fn the_reference_is_complete_and_valid() {
         let reference = reference();
@@ -428,13 +535,14 @@ mod tests {
 
     #[test]
     fn a_test_variables_value_is_never_written() {
+        let mut store = memory();
         let mut s = Settings::default();
         let users = s.shadows;
         s.hold_over(|s| s.shadows = !users);
         set_reference(&mut s, true);
         crate::settings::registry::set(&mut s, "max_particles", 123.into()).unwrap();
         assert_eq!(s.to_saved().shadows, users);
-        save(&mut s, "Mine", None);
+        save(&mut s, &mut store, "Mine", None).unwrap();
         set_reference(&mut s, false);
         assert_eq!(s.to_saved().shadows, users);
     }
@@ -459,20 +567,21 @@ mod tests {
     #[test]
     fn a_reset_keeps_the_saved_looks() {
         let mut s = Settings::default();
-        save(&mut s, "Mine", None);
+        s.looks.insert("Mine".to_owned(), older_look(&s));
         s.reset_keeping_account_holding(None);
         assert!(s.looks.contains_key("Mine"));
     }
 
     #[test]
     fn a_saved_look_keeps_what_was_changed_over_the_reference() {
+        let mut store = memory();
         let mut s = Settings::default();
         set_reference(&mut s, true);
         s.sun_gain = 1.5;
-        save(&mut s, " Harder sun ", None);
+        save(&mut s, &mut store, " Harder sun ", None).unwrap();
         set_reference(&mut s, false);
         assert_eq!(s.sun_gain, 1.0);
-        apply(&mut s, "Harder sun");
+        apply(&mut s, &store, "Harder sun").unwrap();
         assert_eq!((s.sun_gain, s.reference_sky), (1.5, true));
         assert!(!reference_on(&s));
     }
@@ -550,14 +659,15 @@ mod tests {
 
     #[test]
     fn a_load_over_the_reference_undoes_to_the_reference_and_its_tuning() {
+        let mut store = memory();
         let mut s = Settings {
             exposure: 0.7,
             ..Default::default()
         };
         set_reference(&mut s, true);
         s.sun_gain = 2.0;
-        save(&mut s, "Mine", None);
-        apply(&mut s, "Mine");
+        save(&mut s, &mut store, "Mine", None).unwrap();
+        apply(&mut s, &store, "Mine").unwrap();
         assert!(!reference_on(&s));
         assert!(undo_load(&mut s));
         assert!(reference_on(&s));
@@ -568,12 +678,13 @@ mod tests {
 
     #[test]
     fn a_second_load_replaces_the_kept_look() {
+        let mut store = memory();
         let mut s = Settings {
             sun_gain: 1.2,
             ..Default::default()
         };
-        apply_named(&mut s, "A", 1.4);
-        apply_named(&mut s, "B", 1.6);
+        apply_named(&mut s, &mut store, "A", 1.4);
+        apply_named(&mut s, &mut store, "B", 1.6);
         // the look before the second load (A's own 1.4 was tuned to 1.6 first)
         assert!(undo_load(&mut s));
         assert_eq!(s.sun_gain, 1.6);
@@ -581,14 +692,15 @@ mod tests {
         assert_eq!(s.sun_gain, 1.6);
     }
 
-    fn apply_named(s: &mut Settings, name: &str, sun: f32) {
+    fn apply_named(s: &mut Settings, store: &mut Store, name: &str, sun: f32) {
         s.sun_gain = sun;
-        save(s, name, None);
-        apply(s, name);
+        save(s, store, name, None).unwrap();
+        apply(s, store, name).unwrap();
     }
 
     #[test]
     fn a_sky_is_kept_only_with_full_rights_and_an_ambiance() {
+        let mut store = memory();
         use crate::world::env_edit::{FLAG_NOCOPY, FLAG_NOMOD, FLAG_NOSAVE, FLAG_NOTRANS};
         let (sky, _) = reference_environment();
         for flags in [FLAG_NOCOPY, FLAG_NOMOD, FLAG_NOTRANS, FLAG_NOSAVE] {
@@ -602,8 +714,8 @@ mod tests {
         assert_eq!(sky_to_keep(&classic, Some(0)), None);
 
         let mut s = Settings::default();
-        save(&mut s, "Sky", sky_to_keep(&sky, Some(0)));
-        let back = kept_sky(&s, "Sky").expect("the stored sky");
+        save(&mut s, &mut store, "Sky", sky_to_keep(&sky, Some(0))).unwrap();
+        let back = kept_sky(&s, &store, "Sky").expect("the stored sky");
         assert_eq!((back.probe_ambiance, back.can_auto_adjust), (sky.probe_ambiance, false));
         assert_eq!(back.cloud_scroll_rate, sky.cloud_scroll_rate);
     }
@@ -624,23 +736,24 @@ mod tests {
 
     #[test]
     fn a_saved_look_states_the_field_of_view_only_when_changed() {
+        let mut store = memory();
         let mut s = Settings::default();
-        save(&mut s, "Plain", None);
+        save(&mut s, &mut store, "Plain", None).unwrap();
         s.camera.fov = 0.8;
-        save(&mut s, "Zoomed", None);
-        apply(&mut s, "Plain");
+        save(&mut s, &mut store, "Zoomed", None).unwrap();
+        apply(&mut s, &store, "Plain").unwrap();
         assert_eq!(s.camera.fov, 0.8);
         s.camera.fov = 1.2;
-        apply(&mut s, "Zoomed");
+        apply(&mut s, &store, "Zoomed").unwrap();
         assert_eq!(s.camera.fov, 0.8);
         // over the Reference: the person's own stays, unless they zoomed
         s.camera.fov = 0.5;
         set_reference(&mut s, true);
-        apply(&mut s, "Plain");
+        apply(&mut s, &store, "Plain").unwrap();
         assert_eq!(s.camera.fov, 0.5);
         set_reference(&mut s, true);
         s.camera.fov = 0.7;
-        apply(&mut s, "Plain");
+        apply(&mut s, &store, "Plain").unwrap();
         assert_eq!(s.camera.fov, 0.7);
     }
 
@@ -687,12 +800,128 @@ mod tests {
 
     #[test]
     fn a_saved_look_keeps_the_field_of_view() {
+        let mut store = memory();
         let mut s = Settings::default();
         s.camera.fov = 0.8;
-        save(&mut s, "Tele", None);
+        save(&mut s, &mut store, "Tele", None).unwrap();
         s.camera.fov = 1.0;
-        apply(&mut s, "Tele");
+        apply(&mut s, &store, "Tele").unwrap();
         assert_eq!(s.camera.fov, 0.8);
+    }
+
+    #[test]
+    fn a_look_without_differences_is_the_reference() {
+        let (mut s, mut store) = (Settings::default(), memory());
+        set_reference(&mut s, true);
+        save(&mut s, &mut store, "Plain", None).unwrap();
+        assert!(store.get("Plain").unwrap().differences.is_empty());
+        set_reference(&mut s, false);
+        s.exposure = 0.7;
+        s.draw_distance = 96.0;
+        assert_eq!(apply(&mut s, &store, "Plain"), Ok(Vec::new()));
+        let mut expected = base(1).unwrap();
+        // the two optional ones stay the person's own
+        expected.insert("draw_distance".to_owned(), serde_json::to_value(96.0_f32).unwrap());
+        assert_eq!(read(&s), expected);
+    }
+
+    #[test]
+    fn a_look_states_only_what_differs() {
+        let (mut s, mut store) = (Settings::default(), memory());
+        set_reference(&mut s, true);
+        s.weather.fog_density = 0.9;
+        s.exposure = 1.5;
+        save(&mut s, &mut store, "Fog", None).unwrap();
+        let look = store.get("Fog").unwrap();
+        let stated: Vec<&str> = look.differences.keys().map(String::as_str).collect();
+        assert_eq!(stated, ["exposure", "weather.fog_density"]);
+        set_reference(&mut s, false);
+        assert_eq!(apply(&mut s, &store, "Fog"), Ok(Vec::new()));
+        assert_eq!((s.weather.fog_density, s.exposure), (0.9, 1.5));
+    }
+
+    #[test]
+    fn moving_and_private_values_are_not_saved_and_the_private_ones_stay() {
+        let (mut s, mut store) = (Settings::default(), memory());
+        s.weather.precipitation_on = true;
+        s.weather.wind_on = true;
+        s.motion_blur.enabled = true;
+        s.water_effects.enabled = true;
+        s.weather.debris_pictures_paper = vec!["C:/mine.png".into()];
+        save(&mut s, &mut store, "Still", None).unwrap();
+        let stated = &store.get("Still").unwrap().differences;
+        for path in ["weather.precipitation_on", "weather.wind_on", "motion_blur", "water_effects"] {
+            assert!(stated.keys().all(|k| !k.starts_with(path)), "{path} saved: {stated:?}");
+        }
+        assert!(!serde_json::to_string(stated).unwrap().contains("mine.png"));
+        apply(&mut s, &store, "Still").unwrap();
+        assert!(!s.weather.precipitation_on && !s.motion_blur.enabled);
+        assert_eq!(s.weather.debris_pictures_paper, [std::path::PathBuf::from("C:/mine.png")]);
+    }
+
+    #[test]
+    fn what_a_look_cannot_set_is_left_out_and_named() {
+        let (mut s, mut store) = (Settings::default(), memory());
+        let differences = serde_json::json!({
+            "exposure": 1.5,
+            "from_a_newer_build": true,
+            "weather.from_a_newer_build": 1,
+            "sun_gain": "bright",
+            "weather.precipitation_on": true,
+        });
+        let look = LookFile {
+            format: store::FORMAT,
+            name: "New".to_owned(),
+            base: 1,
+            differences: differences.as_object().unwrap().clone(),
+            sky: None,
+        };
+        store.put(look.clone()).unwrap();
+        let mut skipped = apply(&mut s, &store, "New").unwrap();
+        skipped.sort();
+        assert_eq!(
+            skipped,
+            [
+                "from_a_newer_build",
+                "sun_gain",
+                "weather.from_a_newer_build",
+                "weather.precipitation_on"
+            ]
+        );
+        assert_eq!((s.exposure, s.sun_gain, s.weather.precipitation_on), (1.5, 1.0, false));
+        store.put(LookFile { base: 2, ..look }).unwrap();
+        s.exposure = 0.7;
+        assert_eq!(apply(&mut s, &store, "New"), Err(NotLoaded::Base(2)));
+        assert_eq!(s.exposure, 0.7);
+    }
+
+    #[test]
+    fn an_older_look_applies_as_before_until_saved_again() {
+        let (mut s, mut store) = (Settings::default(), memory());
+        s.exposure = 1.5;
+        s.looks.insert("Old".to_owned(), older_look(&s));
+        s.exposure = 0.7;
+        assert_eq!(apply(&mut s, &store, "Old"), Ok(Vec::new()));
+        assert_eq!(s.exposure, 1.5);
+        save(&mut s, &mut store, "Old", None).unwrap();
+        assert!(!s.looks.contains_key("Old") && store.get("Old").is_some());
+        assert_eq!(names(&s, &store), ["Old"]);
+        delete(&mut s, &mut store, "Old").unwrap();
+        assert_eq!(apply(&mut s, &store, "Old"), Err(NotLoaded::Unknown));
+    }
+
+    #[test]
+    fn a_saved_look_states_the_draw_distance_only_when_changed() {
+        let (mut s, mut store) = (Settings::default(), memory());
+        s.draw_distance = 128.0;
+        save(&mut s, &mut store, "Plain", None).unwrap();
+        s.draw_distance = 64.0;
+        save(&mut s, &mut store, "Near", None).unwrap();
+        apply(&mut s, &store, "Plain").unwrap();
+        assert_eq!(s.draw_distance, 64.0);
+        s.draw_distance = 256.0;
+        apply(&mut s, &store, "Near").unwrap();
+        assert_eq!(s.draw_distance, 64.0);
     }
 
     #[test]

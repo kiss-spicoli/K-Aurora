@@ -2,6 +2,7 @@
 //! plus the sky, which needs the world (and the one-deep undo of both).
 
 use super::App;
+use crate::looks::NotLoaded;
 use crate::world::env_select::SettingsKind;
 
 impl App {
@@ -17,18 +18,36 @@ impl App {
             }
             left_out = sky.is_none();
         }
-        crate::looks::save(&mut self.settings, name, sky);
-        self.panels.looks_state.sky_not_kept = left_out;
+        let failed = crate::looks::save(&mut self.settings, &mut self.looks_store, name, sky).err();
+        if let Some(e) = &failed {
+            log::warn!("look not saved: {e}");
+        }
+        self.panels.looks_state.sky_not_kept = left_out && failed.is_none();
+        self.panels.looks_state.notice = failed.map(|e| aurora_i18n::tr!("looks-not-saved", error = e.to_string()));
     }
 
-    /// Load the saved look `name`. False: no such look.
-    pub(super) fn apply_look(&mut self, name: &str) -> bool {
-        if !self.settings.looks.contains_key(name) {
-            return false;
+    /// Forget the saved look `name`.
+    pub(super) fn delete_look(&mut self, name: &str) {
+        let failed = crate::looks::delete(&mut self.settings, &mut self.looks_store, name).err();
+        if let Some(e) = &failed {
+            log::warn!("look not deleted: {e}");
         }
+        self.panels.looks_state.notice = failed.map(|e| aurora_i18n::tr!("looks-not-deleted", error = e.to_string()));
+    }
+
+    /// Load the saved look `name`. False: not loaded.
+    pub(super) fn apply_look(&mut self, name: &str) -> bool {
         let before = self.world.eep.aside();
-        let sky = crate::looks::kept_sky(&self.settings, name);
-        crate::looks::apply(&mut self.settings, name);
+        let sky = crate::looks::kept_sky(&self.settings, &self.looks_store, name);
+        let skipped = match crate::looks::apply(&mut self.settings, &self.looks_store, name) {
+            Ok(skipped) => skipped,
+            Err(NotLoaded::Unknown) => return false,
+            Err(NotLoaded::Base(version)) => {
+                self.panels.looks_state.notice = Some(aurora_i18n::tr!("looks-unknown-reference", version = version.to_string()));
+                return false;
+            }
+        };
+        self.panels.looks_state.notice = (!skipped.is_empty()).then(|| aurora_i18n::tr!("looks-left-out", settings = skipped.join(", ")));
         let held = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
         if let Some(sky) = sky
             && !held

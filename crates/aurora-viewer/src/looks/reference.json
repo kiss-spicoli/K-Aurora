@@ -1,4 +1,10 @@
 {
+  "adaptive_texture_loading": 0,
+  "prioritize_world_textures": false,
+  "pbr_enabled": true,
+  "avatar_loading_mode": 0,
+  "light_priority_by_aim": false,
+  "metalfx_fg": false,
   "ambient_gain": 1.0,
   "reflection_gain": 1.0,
   "anisotropy": 8,

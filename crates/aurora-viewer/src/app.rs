@@ -1545,6 +1545,8 @@ pub struct App {
     env_scan: bool,
     /// The local environment the last look load replaced, for its undo.
     look_env: Option<Box<crate::world::eep_env::LocalAside>>,
+    /// The saved looks' files.
+    looks_store: crate::looks::store::Store,
     /// "Personal lighting" was open last frame (captures on opening).
     lighting_was_open: bool,
     /// Personal Lighting changed the night sky's place: saved once the
@@ -2343,6 +2345,9 @@ impl App {
             .then(crate::demo_control::Control::from_env)
             .flatten();
         settings.save_blocked |= demo_control.is_some();
+        // a controlled demo run, like a settings file that cannot be read,
+        // writes no look either
+        let looks_store = crate::looks::store::Store::load(crate::settings::config_dir().join("looks"), !settings.save_blocked);
         crate::language_file::select(&settings.language, settings.custom_language);
         // Preferences' link table, read by their first opening
         crate::ui::options::prepare_setting_links();
@@ -3016,6 +3021,7 @@ impl App {
             env_ui: Default::default(),
             env_scan: false,
             look_env: None,
+            looks_store,
             lighting_was_open: false,
             night_sky_unsaved: false,
             env_editor: Default::default(),
@@ -25438,14 +25444,24 @@ impl App {
                     self.env_ui.refresh(&ctx, &self.world.inventory);
                 }
                 let time_of_day = self.settings.time_of_day;
-                let looks = ui::looks_window::show(&ctx, &p, &mut self.settings, &mut self.panels.looks_state, &mut self.panels.looks);
+                let looks = ui::looks_window::show(
+                    &ctx,
+                    &p,
+                    &mut self.settings,
+                    &self.looks_store,
+                    &mut self.panels.looks_state,
+                    &mut self.panels.looks,
+                );
                 if let Some(name) = &looks.save {
                     self.save_look(name);
                 }
                 if let Some(name) = &looks.apply {
                     self.apply_look(name);
                 }
-                if looks.changed || looks.save.is_some() || looks.apply.is_some() {
+                if let Some(name) = &looks.delete {
+                    self.delete_look(name);
+                }
+                if looks.changed || looks.save.is_some() || looks.apply.is_some() || looks.delete.is_some() {
                     self.folders.settings_changed = true;
                 }
                 // a look's time of day goes to the panels, which are written
