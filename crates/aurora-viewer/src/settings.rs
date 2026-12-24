@@ -4967,14 +4967,14 @@ impl Settings {
         if let Some(hold) = hold {
             copy.cache_location = hold.saved(&copy.cache_location).to_owned();
         }
-        if let Some(mine) = look_held {
-            crate::looks::write(&mut copy, &mine);
-        }
         // the values the test variables hold: the user's (last, the others
         // above giving back what they found, a variable's too)
         copy.test_hold = None;
         if let Some(hold) = &self.test_hold {
             hold.restore(&mut copy);
+        }
+        if let Some(mine) = look_held {
+            crate::looks::write(&mut copy, &mine);
         }
         if !copy.remember_username {
             copy.username.clear();

@@ -225,9 +225,9 @@ pub fn reference_on(s: &Settings) -> bool {
     s.look_held.is_some()
 }
 
-/// The look's values without what the photo quality, the draw distance
-/// stepping or Autotune hold over them; a test variable's value is one shown.
-fn at_rest(s: &Settings) -> Map<String, Value> {
+/// The look's values on screen, without what the photo quality, the draw
+/// distance stepping or Autotune hold over them.
+pub(crate) fn at_rest(s: &Settings) -> Map<String, Value> {
     let mut copy = s.clone();
     copy.end_passing_holds();
     read(&copy)
@@ -239,9 +239,10 @@ pub fn set_reference(s: &mut Settings, on: bool) {
     if on == reference_on(s) {
         return;
     }
-    // what is written to the file for a test variable's value is still the
-    // user's own (`Settings::to_saved`)
-    let held = if on { Some(at_rest(s)) } else { None };
+    // the user's own values, without what the photo quality, the draw
+    // distance stepping, Autotune or a test variable hold over them: what is
+    // kept here may be written to the file, so a variable's value never is
+    let held = if on { Some(read(&s.to_saved())) } else { None };
     let restore = s.look_held.take();
     s.photo_held = None;
     s.draw_stepping = None;
@@ -270,10 +271,11 @@ pub struct LookUndo {
 /// The look shown now, without what the photo quality, the draw distance
 /// stepping or Autotune hold over it; a Reference's tuning stays.
 fn shown(s: &Settings) -> LookUndo {
-    LookUndo {
-        values: at_rest(s),
-        held: s.look_held.clone(),
-    }
+    let mut copy = s.clone();
+    copy.look_undo = None;
+    let held = copy.look_held.take();
+    let values = read(&copy.to_saved());
+    LookUndo { values, held }
 }
 
 /// Keep what is shown, before a load replaces it.
@@ -326,7 +328,7 @@ pub fn save(s: &mut Settings, name: &str, sky: Option<String>) {
     if name.is_empty() {
         return;
     }
-    let mut values = if reference_on(s) { read(s) } else { at_rest(s) };
+    let mut values = if reference_on(s) { read(s) } else { read(&s.to_saved()) };
     // the field of view is optional in a saved look: one left at the default
     // is not stated (`apply` says what is then shown)
     // (with room for the last bit of a zoom in and back out)
@@ -425,14 +427,15 @@ mod tests {
     }
 
     #[test]
-    fn a_test_variables_value_stays_shown_and_is_not_written() {
+    fn a_test_variables_value_is_never_written() {
         let mut s = Settings::default();
         let users = s.shadows;
-        s.for_this_launch(|s| s.shadows = !users);
+        s.hold_over(|s| s.shadows = !users);
         set_reference(&mut s, true);
+        crate::settings::registry::set(&mut s, "max_particles", 123.into()).unwrap();
         assert_eq!(s.to_saved().shadows, users);
+        save(&mut s, "Mine", None);
         set_reference(&mut s, false);
-        assert_eq!(s.shadows, !users);
         assert_eq!(s.to_saved().shadows, users);
     }
 
@@ -444,8 +447,13 @@ mod tests {
         };
         set_reference(&mut s, true);
         crate::settings::registry::set(&mut s, "max_particles", 123.into()).unwrap();
+        crate::settings::registry::set(&mut s, "exposure", 1.5.into()).unwrap();
         assert!(reference_on(&s));
         assert_eq!(s.to_saved().exposure, 0.7);
+        // the list shows what is on screen
+        let defaults = serde_json::to_value(Settings::default()).unwrap();
+        let listed = crate::settings::registry::entries(&s, &defaults);
+        assert_eq!(listed.iter().find(|e| e.key == "exposure").unwrap().value, Value::from(1.5));
     }
 
     #[test]
