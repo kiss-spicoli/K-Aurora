@@ -19,7 +19,8 @@
 //! doRestoreSettings, llfloaterpreference.cpp; panel_preferences_backup.xml).
 //!
 //! A backup holds the preferences (`settings.json`, with the colours, the
-//! shortcuts and the bars), the windows' layout (`ui_layout.ron`), the
+//! shortcuts and the bars), the saved looks' files (`looks/store.rs`, restored
+//! with the preferences), the windows' layout (`ui_layout.ron`), the
 //! skin's `theme.json` and `layout.json`, and the preference files of each
 //! account (the Legacy Viewer's per-account list, the ones Aurora has).
 //! Deliberate differences: one file instead of a folder, to carry to another
@@ -30,6 +31,7 @@
 //! this PC's values of those.
 
 use super::Settings;
+use crate::looks::store::{FORMAT as FORMAT_OF_A_LOOK, LookFile, Store};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -123,6 +125,8 @@ pub struct Backup {
     layout: Option<String>,
     skin: BTreeMap<String, String>,
     accounts: BTreeMap<Uuid, BTreeMap<String, String>>,
+    /// The saved looks, each as its file has it.
+    looks: Vec<Value>,
 }
 
 /// The parts of a backup, those it holds or those a restore puts back.
@@ -162,9 +166,14 @@ impl Backup {
         }
     }
 
-    /// Adds the skin's and the accounts' files of the profile folder
-    /// `config` (`settings::config_dir`).
+    /// Adds the looks' files and the skin's and the accounts' files of the
+    /// profile folder `config` (`settings::config_dir`).
     pub fn read_files(&mut self, config: &Path) {
+        let looks = Store::load(config.join("looks"), false);
+        self.looks = looks
+            .names()
+            .filter_map(|name| serde_json::to_value(looks.get(name)?).ok())
+            .collect();
         let skin = config.join("skins").join(SKIN);
         for name in SKIN_FILES {
             if let Some(text) = read_text(&skin.join(name)) {
@@ -265,6 +274,14 @@ impl Backup {
             }
         });
         read
+    }
+
+    /// The saved looks this build reads.
+    pub fn looks(&self) -> impl Iterator<Item = LookFile> {
+        self.looks
+            .iter()
+            .filter_map(|look| serde_json::from_value::<LookFile>(look.clone()).ok())
+            .filter(|look| look.format == FORMAT_OF_A_LOOK)
     }
 
     pub fn layout(&self) -> Option<&str> {
@@ -687,5 +704,24 @@ mod tests {
             ..Backup::default()
         };
         assert_eq!(backup.created(), "2026-10-22 14:30");
+    }
+
+    #[test]
+    fn the_saved_looks_go_with_a_backup() {
+        let from = std::env::temp_dir().join(format!("aurora-backup-looks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&from);
+        let look = LookFile {
+            format: FORMAT_OF_A_LOOK,
+            name: "Mine".to_owned(),
+            base: 1,
+            differences: Default::default(),
+            sky: None,
+        };
+        Store::load(from.join("looks"), true).put(look.clone()).unwrap();
+        let mut backup = Backup::new(&Settings::default(), None);
+        backup.read_files(&from);
+        let read = Backup::parse(&backup.to_bytes().unwrap()).unwrap();
+        assert_eq!(read.looks().collect::<Vec<_>>(), [look]);
+        let _ = std::fs::remove_dir_all(from);
     }
 }

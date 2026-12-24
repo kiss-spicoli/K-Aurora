@@ -133,6 +133,15 @@ impl App {
             }
         }
         self.settings.save();
+        // the looks go with the preferences; those made since stay
+        if parts.settings {
+            for look in backup.looks() {
+                if let Err(e) = self.looks_store.put(look) {
+                    log::warn!("settings backup: a look not restored ({e})");
+                    failed = true;
+                }
+            }
+        }
         // the account logged in saves its own files over them
         let skip = self.world.login.as_ref().map(|l| l.agent_id);
         let (tx, rx) = std::sync::mpsc::channel();
