@@ -3131,7 +3131,7 @@ impl App {
                     // a question: one line, and nothing changes
                     match self.list_differences(&name, other.as_deref()) {
                         Ok(list) => control.answer(&format!("ok look {list}")),
-                        Err(e) => control.answer(&format!("error look differences {name}: {e}")),
+                        Err(e) => control.answer(&format!("error look differences {e}")),
                     }
                 }
                 Command::Look(verb) => {

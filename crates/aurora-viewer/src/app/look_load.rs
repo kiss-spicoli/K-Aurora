@@ -39,7 +39,11 @@ impl App {
                 let missing = other.filter(|_| known.iter().any(|look| look == name)).unwrap_or(name);
                 format!("{missing}: no such look")
             }
-            NotLoaded::Base(version) => format!("Reference version {version} is not in this build"),
+            NotLoaded::Base(version) => {
+                let newer = |look: &&str| self.looks_store.get(look).is_some_and(|l| l.base == version);
+                let look = [Some(name), other].into_iter().flatten().find(newer).unwrap_or(name);
+                format!("{look}: Reference version {version} is not in this build")
+            }
         })?;
         let mut parts: Vec<String> = found
             .rows

@@ -239,8 +239,12 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
             return;
         }
         Err(NotLoaded::Unknown) => {
-            // deleted while shown
-            state.comparing = None;
+            // deleted while shown: the look itself, or only the other
+            if crate::looks::names(s, store).iter().any(|look| look == name) {
+                state.against = None;
+            } else {
+                state.comparing = None;
+            }
             return;
         }
     };

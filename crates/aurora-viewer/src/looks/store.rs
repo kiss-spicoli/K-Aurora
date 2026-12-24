@@ -66,6 +66,8 @@ pub struct Done {
     serial: u64,
     /// The look as its files now hold it, None once deleted.
     entry: Option<Entry>,
+    /// The files it deleted.
+    removed: Vec<PathBuf>,
 }
 
 /// A look and its files.
@@ -155,12 +157,17 @@ impl Store {
             });
             // the look is saved once its own file, the one read first, is:
             // a duplicate left behind does not undo that
+            let mut entry = entry;
+            let mut removed = Vec::new();
             if result.is_ok() {
-                for path in &others {
-                    if let Err(e) = delete(path) {
-                        log::warn!("looks: a second file of a look stays: {e}");
+                for path in others {
+                    match delete(&path) {
+                        Ok(()) => removed.push(path),
+                        Err(e) => log::warn!("looks: a second file of a look stays: {e}"),
                     }
                 }
+                // gone: another file may come under that name
+                entry.0.retain(|path| !removed.contains(path));
             }
             if result.is_err() {
                 failures.fetch_add(1, Ordering::SeqCst);
@@ -171,6 +178,7 @@ impl Store {
                 result,
                 serial,
                 entry: Some(entry),
+                removed,
             });
         });
     }
@@ -192,12 +200,14 @@ impl Store {
             if result.is_err() {
                 failures.fetch_add(1, Ordering::SeqCst);
             }
+            let removed = if result.is_ok() { paths } else { Vec::new() };
             let _ = done.send(Done {
                 name,
                 saved: false,
                 result,
                 serial,
                 entry: None,
+                removed,
             });
         });
     }
@@ -208,8 +218,19 @@ impl Store {
         let finished: Vec<Done> = self.done.as_ref().map(|(_, done)| done.try_iter().collect()).unwrap_or_default();
         for done in &finished {
             if done.result.is_ok() {
+                self.unread.retain(|file| {
+                    !done
+                        .removed
+                        .iter()
+                        .any(|path| path.file_name().is_some_and(|name| name.to_string_lossy() == *file))
+                });
                 match &done.entry {
-                    Some(entry) => self.on_disk.insert(done.name.clone(), entry.clone()),
+                    Some(entry) => {
+                        if self.asked.get(&done.name) == Some(&done.serial) {
+                            self.looks.insert(done.name.clone(), entry.clone());
+                        }
+                        self.on_disk.insert(done.name.clone(), entry.clone())
+                    }
                     None => self.on_disk.remove(&done.name),
                 };
             } else if self.asked.get(&done.name) == Some(&done.serial) {

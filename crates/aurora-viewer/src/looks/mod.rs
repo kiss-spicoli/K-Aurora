@@ -499,6 +499,7 @@ pub fn apply(s: &mut Settings, store: &Store, name: &str) -> Result<Vec<String>,
             let mut values = look.values.clone();
             // the person's, not what was shown: the Reference holds none
             differences::keep_private(&mut values, &read(s));
+            skipped = differences::unreadable(&look.values);
             write(s, &values);
         }
     });
@@ -902,6 +903,7 @@ mod tests {
         s.looks.insert("Old".into(), look);
         let rows = compare(&s, &store, "Old", None).unwrap().rows;
         assert!(rows.iter().any(|row| row.path == "tonemapper" && row.unreadable), "{rows:?}");
+        assert_eq!(apply(&mut s, &store, "Old"), Ok(vec!["tonemapper".to_owned()]));
     }
 
     #[test]

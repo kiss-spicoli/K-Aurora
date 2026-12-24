@@ -171,6 +171,15 @@ pub fn side(base: &Map<String, Value>, stated: &Map<String, Value>) -> Side {
     }
 }
 
+/// The keys of an older look's `values` that this build cannot read.
+pub fn unreadable(values: &Map<String, Value>) -> Vec<String> {
+    values
+        .iter()
+        .filter(|(key, value)| !accepts(key, value))
+        .map(|(key, _)| key.clone())
+        .collect()
+}
+
 /// An older look, which states every value it was saved with and loads all
 /// of them but the private ones.
 pub fn older_side(base: &Map<String, Value>, values: &Map<String, Value>) -> Side {
@@ -181,11 +190,7 @@ pub fn older_side(base: &Map<String, Value>, values: &Map<String, Value>) -> Sid
     write(&mut loaded, values);
     let mut look = read(&loaded);
     keep_private(&mut look, base);
-    let left_out: Vec<String> = values
-        .iter()
-        .filter(|(key, value)| !accepts(key, value))
-        .map(|(key, _)| key.clone())
-        .collect();
+    let left_out = unreadable(values);
     for path in OPTIONAL.iter().filter(|path| !values.contains_key(**path)) {
         look.remove(*path);
     }
@@ -219,6 +224,14 @@ pub fn rows(base: &Map<String, Value>, left: &Side, right: Option<&Side>) -> Vec
     left_out.extend(right.iter().flat_map(|side| side.left_out.iter().cloned()));
     left_out.sort();
     left_out.dedup();
+    // what a side leaves out has no value there to show
+    found.retain(|row| {
+        !left_out.iter().any(|path| {
+            row.path
+                .strip_prefix(path.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        })
+    });
     found.extend(left_out.into_iter().map(|path| Row {
         left: left.stated.get(&path).cloned(),
         right: right.and_then(|side| side.stated.get(&path)).cloned(),
