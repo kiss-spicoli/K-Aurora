@@ -353,6 +353,9 @@ impl App {
             640 => {
                 self.demo_own_draw_distance = Some(self.settings.draw_distance);
                 self.settings.draw_distance = OWN;
+                // another side of the avatar, so that restoring moves the
+                // camera and turns it, not only its lens
+                self.switch_camera_view(crate::camera::CameraPreset::Side);
             }
             700 => {
                 self.log_demo_view("before", size);
@@ -369,6 +372,7 @@ impl App {
             840 => self.scenes_action(Action::Leave, size),
             940 => self.log_demo_view("left", size),
             960 => {
+                self.switch_camera_view(crate::camera::CameraPreset::Rear);
                 if let Some(own) = self.demo_own_draw_distance.take() {
                     self.settings.draw_distance = own;
                 }
