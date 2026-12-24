@@ -18587,3 +18587,24 @@ import-li-reason-near = Set by the download: mostly the { $level } level, seen f
 import-li-reason-download = Set by the download: the data viewers stream to show it.
 import-li-reason-physics = Set by physics: its collision shape is heavy to simulate.
 import-li-levels-head = Where the download weight comes from
+
+## Looks window
+looks-title = Looks
+looks-menu = Looks…
+looks-reference = Calibration Reference
+looks-reference-hint = Switch off to get your own settings back. Changes made while it is on are dropped unless saved as a look.
+looks-balance = Light balance
+looks-sun-gain = Sunlight gain
+looks-ambient-gain = Ambient gain
+looks-reflection-gain = Reflection gain
+looks-contrast = Lit against shadowed: { $stops } stops
+looks-reset = Reset
+looks-saved = Saved looks
+looks-name-hint = Name of the look
+looks-save = Save
+looks-replace = Replace
+looks-none = No saved looks
+looks-apply = Apply
+looks-delete = Delete
+looks-delete-confirm = Delete it?
+looks-sky-not-kept = Saved without the sky: a classic sky, a restriction or its permissions do not allow keeping it.

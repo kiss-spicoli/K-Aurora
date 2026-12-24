@@ -660,6 +660,7 @@ rate.
 | `AURORA_DEMO_XR_WORLD=1` | Sends the native demo world to OpenXR for a short stereo test |
 | `AURORA_DEMO_VR_CLOSED=<frame>` | As if the VR software (SteamVR) closed at that frame: the renderer is made again without it |
 | `AURORA_CAPTURE_LAYOUT=1` | The screenshot reloads the saved layout (`ui_layout.ron`) |
+| `AURORA_DEMO_CONTROL=<file>` | Commands appended to the file change settings and take captures while the demo viewer runs (see Details) |
 | `AURORA_DEMO_SNAPSHOT=<scenario>` | Photo viewfinder, photo window, full-frame view, a photo saved at its size, sent to the inventory, posted to the profile or sent by e-mail, the photo quality on a card short of video memory |
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
@@ -5456,6 +5457,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_ENV_EDITOR=<mode>` | Sky, water and day cycle editors |
 | `AURORA_DEMO_ENV_KEYS=u\|y\|n\|x\|j[:hdr][:<frame>]` | World › Environment shortcut pressed (Ctrl+Shift + the letter); `hdr`: the presets' skies lit by the reflection probes |
 | `AURORA_DEMO_WEATHER_WINDOW=rain\|snow\|night` | Aurora Weather window open on a weather of its own |
+| `AURORA_DEMO_LOOKS=open\|reference` | The Looks window open; `reference`: with the Calibration Reference on |
 | `AURORA_DEMO_DOF=<f>:<m>[:debug]` | Depth of field at this aperture and focus distance |
 | `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
 | `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing (or frame generation) changed at these frames, as Preferences would |
@@ -6185,6 +6187,51 @@ both open states and the selection count. Capture at frame 620.
   at 0.02 on the other, without adding up. `shell`: the layer also shows its
   other faces; the back one, seen from behind, must add nothing (same values
   as with `1`).
+- **`AURORA_DEMO_CONTROL=<file>`** (with `AURORA_DEMO=1`): append one command
+  per line, ended by a newline; answers go to `<file>.out`.
+  `set <dotted.path> <json>` changes a setting by its `settings.json` path
+  (`set draw_distance 96`), cleaned as a loaded file is; `capture <file.png>`
+  takes a picture 30 frames later; `quit` closes the viewer. Nothing is
+  written to `settings.json` while it is on. `look reference on|off` switches
+  the Calibration Reference, `look shared` loads the shared environment over it,
+  `look undo` puts back what the last load replaced (again: forward) and
+  `look apply <name>` loads a saved look. `sky <field> <json>` sets one
+  control of Personal Lighting on the shown sky, which becomes a fixed local
+  one as when that window opens: `ambient`, `sunlight`, `blue_horizon`,
+  `blue_density`, `cloud_color` (`[r,g,b]`), `haze_horizon`, `haze_density`,
+  `cloud_shadow`, `cloud_scale`, `gamma`, `sun_scale`, `star_brightness`,
+  `probe_ambiance` (a number; it ends a classic sky), `sun_azimuth`,
+  `sun_elevation`, `moon_azimuth`, `moon_elevation` (degrees),
+  `glare_sharpness`, `glow_size` (the sliders' values). Beyond that window,
+  `sky` also takes `density_multiplier`, `distance_multiplier`, `max_y`,
+  `moon_brightness`, `moon_scale`, `cloud_variance`, `moisture_level`,
+  `droplet_radius`, `ice_level` (numbers), `cloud_pos_density1`,
+  `cloud_pos_density2` (three numbers) and `cloud_scroll_rate` (`[x,y]`).
+  `water <field> <json>`
+  sets one value of the shown water, which becomes a fixed local one:
+  `fog_color`, `normal_scale` (`[x,y,z]`), `fog_density`,
+  `underwater_fog_mod`, `fresnel_scale`, `fresnel_offset`,
+  `blur_multiplier` (numbers), `wave1`, `wave2` (`[x,y]`, the normal map's
+  scroll; `[0,0]` holds the water still). The normal map has no control.
+  `get <key>` answers `ok <key> <json> <unit>` (`-` for none) with the live
+  value as JSON that `set` takes back: any settings path `set` takes
+  (`get camera.fov` is the setting in radians, not the camera's own view
+  angle, so a zoom does not show), `get sky <field>` and `get water <field>`
+  with the names of the writers, `get camera.position` (`x_m`, `y_m`, `z_m`,
+  metres, the main region's coordinates) and `get camera.orientation`
+  (`yaw_deg` compass degrees, 0 north and 90 east; `pitch_deg` up;
+  `roll_deg` 0). `camera aim yaw_deg=<n> pitch_deg=<n>`, `camera aim by
+  yaw_deg=<n> pitch_deg=<n>`, `camera aim sun|moon` (the body of the sky
+  drawn, above the horizon) and `camera aim point x_m=<n> y_m=<n> z_m=<n>`
+  turn the camera, `camera move x_m=<n> y_m=<n> z_m=<n>` and `camera move by
+  dx_m=<n> dy_m=<n> dz_m=<n>` place it; every number carries its unit in its
+  name, a bare number is an error, nothing is clamped (a pitch beyond
+  89.9 degrees up or down is refused), and the answer repeats
+  the resulting values (`ok camera aim moon yaw_deg=.. pitch_deg=..`). The
+  camera's place is not a setting: it is not written to `settings.json` and
+  no look puts it back (the Reference toggle does not). A scenario that holds
+  the view answers `error camera: camera is held`. A line that is wrong
+  answers `error <line>: <reason>`.
 - **`AURORA_DEMO_SKY_FLAGS=<flags>|none`**: the settings flags of the EEP
   day `AURORA_DEMO_SKY` gives the region (0 by default): 1 no copy, 2 no
   modify, 4 no transfer, 8 no save, added up; `none` leaves the `flags` key

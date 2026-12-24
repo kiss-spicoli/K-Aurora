@@ -48,6 +48,7 @@ mod credentials;
 mod cursors;
 mod deep_profile;
 mod demo;
+mod demo_control;
 mod destination_guide;
 mod dev_toolbox;
 mod director;
@@ -99,6 +100,7 @@ mod login_accounts;
 mod login_favorites;
 mod login_places;
 mod login_wait;
+mod looks;
 mod lsl_keywords;
 #[cfg(target_os = "macos")]
 mod mac_quit;

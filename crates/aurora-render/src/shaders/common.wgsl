@@ -3583,7 +3583,8 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     if (env_of_sky) {
         occl *= sky;
     }
-    col += diffuse_color * amb * ao * mat_ao * sky;
+    // the looks' ambient gain: sky hemisphere or probes alike
+    col += diffuse_color * amb * frame.ground_color.w * ao * mat_ao * sky;
     col += diffuse_color * screen_indirect(frag) * mat_ao;
     if (legacy) {
         return col;
@@ -3593,7 +3594,8 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         env = mix(env, m.rgb, m.a);
         occl = mix(occl, 1.0, m.a);
     }
-    col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao;
+    // the looks' reflection gain, on the reflected surroundings
+    col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao * frame.sky_horizon.w;
     return col;
 }
 

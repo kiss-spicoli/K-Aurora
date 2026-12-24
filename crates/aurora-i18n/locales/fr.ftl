@@ -18602,3 +18602,24 @@ import-li-reason-near = Fixé par le téléchargement : surtout le niveau { $lev
 import-li-reason-download = Fixé par le téléchargement : les données que les viewers chargent pour l’afficher.
 import-li-reason-physics = Fixé par la physique : sa forme de collision est lourde à simuler.
 import-li-levels-head = D’où vient le poids du téléchargement
+
+## Looks window
+looks-title = Rendus
+looks-menu = Rendus…
+looks-reference = Référence d’étalonnage
+looks-reference-hint = Désactivez-le pour retrouver vos réglages. Les changements faits entre-temps sont perdus sauf s'ils sont enregistrés comme rendu.
+looks-balance = Équilibre de la lumière
+looks-sun-gain = Gain du soleil
+looks-ambient-gain = Gain de l'ambiance
+looks-reflection-gain = Gain des reflets
+looks-contrast = Éclairé contre ombré : { $stops } IL
+looks-reset = Réinitialiser
+looks-saved = Rendus enregistrés
+looks-name-hint = Nom du rendu
+looks-save = Enregistrer
+looks-replace = Remplacer
+looks-none = Aucun rendu enregistré
+looks-apply = Appliquer
+looks-delete = Supprimer
+looks-delete-confirm = Supprimer ?
+looks-sky-not-kept = Enregistré sans le ciel : un ciel classique, une restriction ou ses permissions ne permettent pas de le garder.

@@ -330,6 +330,7 @@ mod link_health;
 mod login_cancel;
 mod login_favorites;
 mod login_start;
+mod look_load;
 mod lost_textures;
 mod marketplace_listings;
 mod media_pack;
@@ -667,6 +668,8 @@ pub struct App {
     force_agent_update: bool,
     scene: Scene,
     probes: crate::scene::probes::ProbeManager,
+    /// The Calibration Reference's sky was drawn at the last frame.
+    reference_sky_shown: bool,
     /// Throttle of the "sky frame" log line.
     sky_log: crate::world::env::SkyLog,
     camera: Camera,
@@ -1540,6 +1543,8 @@ pub struct App {
     env_ui: ui::environment::EnvironmentUi,
     /// The selector's folder fetches started (the selector was opened).
     env_scan: bool,
+    /// The local environment the last look load replaced, for its undo.
+    look_env: Option<Box<crate::world::eep_env::LocalAside>>,
     /// "Personal lighting" was open last frame (captures on opening).
     lighting_was_open: bool,
     /// Personal Lighting changed the night sky's place: saved once the
@@ -1669,6 +1674,8 @@ pub struct App {
     /// _NIGHT_SKY) in an automated capture, held until its last frame
     /// (`hold_demo_sky_view`): eye and target.
     demo_sky_view: Option<(Vec3, Vec3)>,
+    /// `AURORA_DEMO_CONTROL` (`demo_control`).
+    demo_control: Option<crate::demo_control::Control>,
 }
 
 /// The bandwidth setting, or AURORA_BANDWIDTH_KBPS for this launch: a value
@@ -2330,6 +2337,12 @@ impl App {
         // the grid's clock, refined from the event queues' replies (#4233)
         aurora_net::caps::on_grid_date(ui::bars::clock::grid_reply_date);
         let mut settings = Settings::load();
+        // a test changes settings while it runs: none of it is written
+        let demo_control = std::env::var("AURORA_DEMO")
+            .is_ok_and(|v| v == "1")
+            .then(crate::demo_control::Control::from_env)
+            .flatten();
+        settings.save_blocked |= demo_control.is_some();
         crate::language_file::select(&settings.language, settings.custom_language);
         // Preferences' link table, read by their first opening
         crate::ui::options::prepare_setting_links();
@@ -2438,6 +2451,14 @@ impl App {
                 std::env::var("AURORA_DEMO_RESIZE").ok().as_deref(),
             );
         }
+        // AURORA_DEMO_LOOKS=open|reference: the Looks window open, with the
+        // Calibration Reference on for the second (docs/TESTING.md)
+        if std::env::var("AURORA_DEMO").is_ok_and(|v| v == "1")
+            && let Ok(mode) = std::env::var("AURORA_DEMO_LOOKS")
+        {
+            panels.looks = true;
+            crate::looks::set_reference(&mut settings, mode == "reference");
+        }
         let appearance_ui = ui::appearance::AppearanceUi::restored(settings.appearance_tab);
         let chat_ui = ChatUi::from_settings(&settings);
         let mut scene = Scene::new(cache, lib.clone());
@@ -2501,6 +2522,7 @@ impl App {
             force_agent_update: false,
             scene,
             probes: Default::default(),
+            reference_sky_shown: false,
             sky_log: Default::default(),
             camera: Camera::default(),
             avatar_studio: Default::default(),
@@ -2993,6 +3015,7 @@ impl App {
             group_profile_ui: Default::default(),
             env_ui: Default::default(),
             env_scan: false,
+            look_env: None,
             lighting_was_open: false,
             night_sky_unsaved: false,
             env_editor: Default::default(),
@@ -3063,15 +3086,158 @@ impl App {
             settings_backup: Default::default(),
             safe_graphics: Default::default(),
             stream_list: Default::default(),
-            capture: std::env::var_os("AURORA_CAPTURE").map(|p| {
-                let frames = std::env::var("AURORA_CAPTURE_FRAMES").unwrap_or_default();
-                (
-                    capture_files(std::path::Path::new(&p), &frames),
-                    std::env::var_os("AURORA_CAPTURE_EXIT").is_some(),
-                )
-            }),
+            capture: std::env::var_os("AURORA_CAPTURE")
+                .map(|p| {
+                    let frames = std::env::var("AURORA_CAPTURE_FRAMES").unwrap_or_default();
+                    (
+                        capture_files(std::path::Path::new(&p), &frames),
+                        std::env::var_os("AURORA_CAPTURE_EXIT").is_some(),
+                    )
+                })
+                // (a controlled run is a capture run, with no picture due yet)
+                .or_else(|| demo_control.is_some().then(|| (Vec::new(), false))),
             demo_sky_view: None,
+            demo_control,
         }))
+    }
+
+    /// The commands of `AURORA_DEMO_CONTROL`, if on.
+    fn run_demo_control(&mut self) {
+        use crate::demo_control::{Command, POLL_FRAMES, SETTLE_FRAMES};
+        if !self.demo || !self.frame_count.is_multiple_of(POLL_FRAMES) {
+            return;
+        }
+        let Some(mut control) = self.demo_control.take() else {
+            return;
+        };
+        for command in control.poll() {
+            let time_of_day = self.settings.time_of_day;
+            match command {
+                Command::Set(path, value) => match crate::demo_control::set(&self.settings, &path, value) {
+                    Ok(new) => {
+                        self.settings = new;
+                        self.snapshots.settings_changed = true;
+                        control.answer(&format!("ok set {path}"));
+                    }
+                    Err(e) => control.answer(&format!("error set {path}: {e}")),
+                },
+                Command::Look(verb) => {
+                    use crate::demo_control::LookVerb;
+                    let known = match &verb {
+                        LookVerb::Reference(on) => {
+                            crate::looks::set_reference(&mut self.settings, *on);
+                            true
+                        }
+                        LookVerb::Apply(name) => self.apply_look(name),
+                        LookVerb::Shared => {
+                            self.load_shared_look();
+                            true
+                        }
+                        LookVerb::Undo => self.undo_look(),
+                    };
+                    if known {
+                        self.snapshots.settings_changed = true;
+                        control.answer(&format!("ok look {verb:?}"));
+                    } else {
+                        control.answer(&format!("error look {verb:?}: no such look"));
+                    }
+                }
+                Command::Sky(field, value) => {
+                    // Personal Lighting's own steps: the shown sky becomes a
+                    // fixed local one, then one control changes it
+                    if self.world.eep.personal_sky().is_none() {
+                        self.world.eep.capture_personal();
+                    }
+                    let mut refused = None;
+                    let changed = self.world.eep.edit_personal(|sky| {
+                        refused = crate::demo_control::set_sky(sky, &field, &value).err();
+                        refused.is_none()
+                    });
+                    match (changed, refused) {
+                        (true, _) => control.answer(&format!("ok sky {field}")),
+                        (false, Some(e)) => control.answer(&format!("error sky {field}: {e}")),
+                        (false, None) => control.answer(&format!("error sky {field}: no sky to edit")),
+                    }
+                }
+                Command::Water(field, value) => {
+                    // the shown water becomes a fixed local one, then one
+                    // value changes it
+                    let kind = crate::world::env_select::SettingsKind::Water;
+                    let rights = self.world.eep.current_rights(kind);
+                    let (_, mut water) = self.world.eep.current();
+                    match crate::demo_control::set_water(&mut water, &field, &value) {
+                        Ok(()) => {
+                            self.world.eep.apply_local_water(water, rights);
+                            control.answer(&format!("ok water {field}"));
+                        }
+                        Err(e) => control.answer(&format!("error water {field}: {e}")),
+                    }
+                }
+                Command::Camera(verb) => {
+                    // a scenario that holds the view (a fixed view, the sky view
+                    // of a capture, the projector) is not moved from here
+                    let held = self.camera.fixed_view.is_some()
+                        || self.demo_sky_view.is_some()
+                        || crate::demo::projector_camera(self.frame_count).is_some();
+                    let (sun, moon) = self.world.sky_directions;
+                    let view = crate::demo_control::camera_view(&verb, self.camera.position, self.camera.forward(), sun, moon);
+                    match view {
+                        _ if held => control.answer("error camera: camera is held"),
+                        Ok((eye, forward, answer)) => {
+                            // the focus stays as far from the eye as it was
+                            // (the depth of field follows it)
+                            let distance = (self.camera.target - self.camera.position).length().max(1.0);
+                            self.camera
+                                .set_view(eye, eye + forward * distance, &mut self.world.agent, &self.settings.camera);
+                            self.camera.snap();
+                            control.answer(&format!("ok {answer}"));
+                        }
+                        Err(e) => control.answer(&format!("error camera: {e}")),
+                    }
+                }
+                Command::Get(query) => {
+                    use crate::demo_control::Query;
+                    #[allow(unused_mut)]
+                    let (mut sky, mut water) = self.world.eep.current();
+                    // the sky and water drawn: the Calibration Reference's own while it is on
+                    if self.settings.reference_sky && !self.rlva_environment_windows_locked() {
+                        (sky, water) = crate::looks::reference_environment();
+                    }
+                    let (key, found) = match &query {
+                        Query::Setting(path) => (path.clone(), crate::demo_control::get_setting(&self.settings, path)),
+                        Query::Sky(field) => (format!("sky {field}"), crate::demo_control::get_sky(&sky, field)),
+                        Query::Water(field) => (format!("water {field}"), crate::demo_control::get_water(&water, field)),
+                        Query::CameraPosition => (
+                            "camera.position".to_owned(),
+                            Ok((crate::demo_control::camera_position(self.camera.position), "m")),
+                        ),
+                        Query::CameraOrientation => (
+                            "camera.orientation".to_owned(),
+                            Ok((crate::demo_control::camera_orientation(self.camera.forward()), "deg")),
+                        ),
+                    };
+                    match found {
+                        Ok((value, unit)) => control.answer(&format!("ok {key} {value} {unit}")),
+                        Err(e) => control.answer(&format!("error get {key}: {e}")),
+                    }
+                }
+                Command::Capture(file) => {
+                    if let Some((files, _)) = &mut self.capture {
+                        control.answer(&format!("ok capture {}", file.display()));
+                        files.push((self.frame_count + SETTLE_FRAMES, file));
+                    }
+                }
+                Command::Quit => self.quit_at = Some(Instant::now()),
+            }
+            // a `set` or a look's time of day goes to the panels, which are
+            // written back to the settings later in the frame (as #742)
+            // Not under the Reference's own sky: its time of day is not shown,
+            // and loading that preset would replace the person's local sky
+            if self.settings.time_of_day != time_of_day && !self.settings.reference_sky {
+                self.panels.time_of_day = self.settings.time_of_day;
+            }
+        }
+        self.demo_control = Some(control);
     }
 
     /// What the experience demo's simulator answers or does on its own.
@@ -13379,6 +13545,7 @@ impl App {
         self.update_move_input(typing, dt);
         self.game_control_cursor_visibility();
         self.hold_demo_sky_view();
+        self.run_demo_control();
         if self.vr_camera.is_some() {
             self.vr_locomotion(vr_body_yaw, dt);
         }
@@ -14871,16 +15038,25 @@ impl App {
         // ---- environment: local preset > parcel > region (or default day),
         // with crossfades; the simulator sun only for regions without EEP
         self.world.eep.set_manual_transition(self.settings.env_manual_transition);
-        let (sky_frame, water_frame) = self.world.environment_frames(&mut self.panels.time_of_day);
+        let (mut sky_frame, mut water_frame) = self.world.environment_frames(&mut self.panels.time_of_day);
+        // the Calibration Reference's own sky and water; @setenv holds the
+        // environment the script chose
+        if self.settings.reference_sky && !self.rlva_environment_windows_locked() {
+            (sky_frame, water_frame) = crate::looks::reference_environment();
+        }
         // another environment shown: the reflection probes hold the sky it
         // replaces, and the local ones wait out its crossfade (noted even
         // while the Avatar Studio draws instead of the world: they catch up
         // once the world is drawn again)
-        if self.world.eep.take_sky_change() {
+        // (under the Reference's sky, the environment's changes are not on screen)
+        let reference_sky = self.settings.reference_sky && !self.rlva_environment_windows_locked();
+        let changed = self.world.eep.take_sky_change();
+        if reference_sky != self.reference_sky_shown || (changed && !reference_sky) {
             log::info!("reflection probes: the sky changed, drawn again");
             self.probes.sky_changed();
+            self.reference_sky_shown = reference_sky;
         }
-        self.probes.set_crossfading(self.world.eep.crossfading());
+        self.probes.set_crossfading(!reference_sky && self.world.eep.crossfading());
         self.world.sky_directions = (sky_frame.sun_direction(), sky_frame.moon_direction());
         self.world.sky_bodies = crate::world::SkyBodies {
             sun: sky_frame.sun_id,
@@ -14912,6 +15088,10 @@ impl App {
                 glam::Vec2::ZERO,
                 64.0,
             );
+        }
+        // the looks' sun gain, on the lit surfaces (not the classic skies)
+        if !env.sky.no_post {
+            env.sun_color *= self.settings.sun_gain.clamp(0.0, *crate::looks::GAIN_RANGE.end());
         }
         if let Some(sun) = self.demo.then(crate::demo::sun_override).flatten() {
             env.sun_dir = sun;
@@ -15388,6 +15568,13 @@ impl App {
             sky_zenith: env.zenith,
             sky_horizon: env.horizon,
             ground_color: env.ground,
+            ambient_gain: self.settings.ambient_gain.clamp(0.0, *crate::looks::GAIN_RANGE.end()),
+            // (not on the classic skies, as the sun gain)
+            reflection_gain: if env.sky.no_post {
+                1.0
+            } else {
+                self.settings.reflection_gain.clamp(0.0, *crate::looks::GAIN_RANGE.end())
+            },
             fog_color: env.fog_color,
             fog_density: env.fog_density,
             exposure: self.photo_exposure(),
@@ -19695,6 +19882,7 @@ impl App {
             }
             BarAction::SharedEnvironment => self.world.eep.clear_local(),
             BarAction::ResumeClouds => self.snapshots.ui.light.clouds_paused = false,
+            BarAction::Looks => ui::widgets::open_floater(&self.egui_ctx, "aurora_looks", &mut self.panels.looks),
             BarAction::AuroraWeather => {
                 if self.rlva_environment_windows_locked() {
                     self.env_ui.weather_open = false;
@@ -25248,6 +25436,24 @@ impl App {
                         self.env_ui.scan_left = usize::MAX;
                     }
                     self.env_ui.refresh(&ctx, &self.world.inventory);
+                }
+                let time_of_day = self.settings.time_of_day;
+                let looks = ui::looks_window::show(&ctx, &p, &mut self.settings, &mut self.panels.looks_state, &mut self.panels.looks);
+                if let Some(name) = &looks.save {
+                    self.save_look(name);
+                }
+                if let Some(name) = &looks.apply {
+                    self.apply_look(name);
+                }
+                if looks.changed || looks.save.is_some() || looks.apply.is_some() {
+                    self.folders.settings_changed = true;
+                }
+                // a look's time of day goes to the panels, which are written
+                // back to the settings later in the frame (as for Preferences, #742).
+                // Not under the Reference's own sky: its time of day is not shown,
+                // and loading that preset would replace the person's local sky
+                if self.settings.time_of_day != time_of_day && !self.settings.reference_sky {
+                    self.panels.time_of_day = self.settings.time_of_day;
                 }
                 let mut open = self.panels.environment;
                 let mut lighting = self.panels.personal_lighting;

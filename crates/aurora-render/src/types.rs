@@ -2745,6 +2745,11 @@ pub struct FrameParams {
     pub sky_zenith: Vec3,
     pub sky_horizon: Vec3,
     pub ground_color: Vec3,
+    /// The ambient light on surfaces (sky and reflection probes) times this.
+    pub ambient_gain: f32,
+    /// The looks' reflection gain, on what shiny surfaces reflect of the
+    /// surroundings (sky, probes, mirrors); 1 leaves it as it is.
+    pub reflection_gain: f32,
     pub fog_color: Vec3,
     pub fog_density: f32,
     pub exposure: f32,

@@ -249,6 +249,8 @@ pub enum BarAction {
     /// World › Environment › Aurora Weather: its window (testers looked
     /// for the weather there, beside Personal lighting).
     AuroraWeather,
+    /// The Looks window.
+    Looks,
     /// World › Teleport history (ToggleTeleportHistory, Alt+H).
     TeleportHistory,
     /// The balance, or Me › Buy L$ (LLStatusBar::onClickBuyCurrency).
@@ -1692,6 +1694,9 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             // lights the scene, so @setenv holds it like the rest
             if menu::command(ui, p, "ui-bars-aurora-weather").item_if("umbrella-filled", aurora_i18n::tr!("ui-bars-aurora-weather"), free) {
                 *action = BarAction::AuroraWeather;
+            }
+            if menu::command(ui, p, "looks-menu").item("adjustments-filled", aurora_i18n::tr!("looks-menu")) {
+                *action = BarAction::Looks;
             }
             // Firestorm's Phototools "New preset" buttons (World.EnvPreset)
             menu::separator(ui, p);

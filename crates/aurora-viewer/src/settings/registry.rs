@@ -188,6 +188,10 @@ pub fn entries(settings: &Settings, defaults: &Value) -> Vec<Entry> {
     // logged in, so these are the ones listed.
     let mut listed = settings.to_saved();
     listed.autoresponse.clone_from(&settings.autoresponse);
+    // the Calibration Reference's look too: `set` changes the one on screen
+    if crate::looks::reference_on(settings) {
+        crate::looks::write(&mut listed, &crate::looks::at_rest(settings));
+    }
     let current = document(&listed);
     if let (Value::Object(values), Value::Object(defaults)) = (&current, defaults) {
         walk("", values, defaults, &mut out);
@@ -270,6 +274,10 @@ impl Settings {
         self.interface_account = current.interface_account.clone();
         self.chat_log_account = current.chat_log_account.clone();
         self.photo_held = current.photo_held.clone();
+        // (the Calibration Reference's: without it, its values would become
+        // the user's and be saved)
+        self.look_held = current.look_held.clone();
+        self.look_undo = current.look_undo.clone();
         self.draw_stepping = current.draw_stepping;
         // (Autotune's hold: without it, the tuned values would become the
         // user's and be saved)

@@ -1919,6 +1919,27 @@ pub struct Settings {
     /// written in their place.
     #[serde(skip)]
     pub photo_held: Option<crate::snapshot::quality::Held>,
+    /// Sunlight on surfaces, times this (looks; 1: the sky's own).
+    pub sun_gain: f32,
+    /// Ambient light on surfaces (sky and reflection probes), times this
+    /// (looks; 1: the sky's own).
+    pub ambient_gain: f32,
+    /// The looks' reflection gain: the light of the surroundings reflected by
+    /// shiny and metallic surfaces (the sky, the probes, the mirrors). 1 is
+    /// the reference; the ambient gain leaves it alone, it only scales the
+    /// diffuse ambient.
+    pub reflection_gain: f32,
+    /// The Calibration Reference's sky and water are drawn instead of the
+    /// environment's (looks.rs).
+    pub reference_sky: bool,
+    /// The looks the user saved, by name.
+    pub looks: std::collections::BTreeMap<String, crate::looks::SavedLook>,
+    /// The user's look while the Calibration Reference is on; never saved.
+    #[serde(skip)]
+    pub look_held: Option<Box<serde_json::Map<String, serde_json::Value>>>,
+    /// What the last look load replaced, for one undo; never saved.
+    #[serde(skip)]
+    pub look_undo: Option<Box<crate::looks::LookUndo>>,
     /// About Land as Firestorm's nine tabs (`ui/land`) instead of the
     /// overview and the settings grouped by intent (`ui/land/aurora`).
     pub classic_about_land: bool,
@@ -2489,6 +2510,7 @@ pub struct Settings {
     /// settings.json was there but could not be read at the start (another
     /// program held it): this session runs on the defaults and never writes
     /// over the player's file, rather than taking it for a first launch.
+    /// Set for a controlled demo run too (`demo_control`).
     #[serde(skip)]
     pub(crate) save_blocked: bool,
     /// The keyboard's defaults were placed for a layout that may only stand
@@ -3401,6 +3423,13 @@ impl Default for Settings {
             world_map_style: WorldMapStyle::Aurora,
             photo_window: PhotoWindowStyle::Aurora,
             photo_held: None,
+            sun_gain: 1.0,
+            ambient_gain: 1.0,
+            reflection_gain: 1.0,
+            reference_sky: false,
+            looks: Default::default(),
+            look_held: None,
+            look_undo: None,
             classic_about_land: false,
             classic_search: false,
             classic_region_estate: false,
@@ -4818,6 +4847,7 @@ impl Settings {
             save_blocked: old.save_blocked,
             // Named profiles are user content, like separate preset files.
             graphics_saved: old.graphics_saved,
+            looks: old.looks,
             // Reset this avatar's hover and transcript folder options while keeping other accounts.
             hover_height_accounts: old.hover_height_accounts,
             hover_height_account: old.hover_height_account,
@@ -4896,6 +4926,26 @@ impl Settings {
         }
     }
 
+    /// The fields `old` holds that are never saved, onto a copy read back
+    /// from a document (`demo_control`).
+    pub(crate) fn keep_unsaved(&mut self, old: &Settings) {
+        self.debug = old.debug;
+        self.hover_height_account = old.hover_height_account;
+        self.draw_stepping = old.draw_stepping;
+        self.autotune_hold = old.autotune_hold;
+        self.autoresponse_account = old.autoresponse_account.clone();
+        self.interface_account = old.interface_account.clone();
+        self.photo_held = old.photo_held.clone();
+        self.look_held = old.look_held.clone();
+        self.look_undo = old.look_undo.clone();
+        self.test_hold = old.test_hold.clone();
+        self.chat_log_account = old.chat_log_account.clone();
+        self.newer_file = old.newer_file.clone();
+        self.new_profile = old.new_profile;
+        self.save_blocked = old.save_blocked;
+        self.camera_limits_restored = old.camera_limits_restored;
+    }
+
     /// What is written to the file: the user's own graphics values while
     /// the photo quality raises them, their own settings where a test
     /// variable of this launch holds others, no user name unless remembered.
@@ -4906,6 +4956,9 @@ impl Settings {
     /// `to_saved`, with the demo's scripted cache folder `hold` (`None`: none).
     pub(crate) fn to_saved_holding(&self, hold: Option<&crate::cache_location::ScriptedHold>) -> Settings {
         let mut copy = self.clone();
+        // the Calibration Reference on: what is written is the user's own look,
+        // put back after the holds below (they were taken over the reference)
+        let look_held = copy.look_held.take();
         copy.remember_hover_account();
         copy.shared_autoresponse();
         copy.remember_chat_log_account();
@@ -4920,6 +4973,9 @@ impl Settings {
         if let Some(hold) = &self.test_hold {
             hold.restore(&mut copy);
         }
+        if let Some(mine) = look_held {
+            crate::looks::write(&mut copy, &mine);
+        }
         if !copy.remember_username {
             copy.username.clear();
             copy.last_login = None;
@@ -4930,7 +4986,7 @@ impl Settings {
     /// The values the viewer holds for a while (a photo's quality, the draw
     /// distance steps, Autotune) given back, and the holds let go of: for a
     /// copy.
-    fn end_passing_holds(&mut self) {
+    pub(crate) fn end_passing_holds(&mut self) {
         if let Some(mut held) = self.photo_held.take() {
             // a setting changed since the last frame is the user's too
             held.sync(self);
@@ -5022,7 +5078,7 @@ impl Settings {
         if self.save_blocked {
             static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::warn!("settings not saved: settings.json was unreadable at start");
+                log::warn!("settings not saved: settings.json was unreadable at start, or a controlled demo run");
             }
             return None;
         }
