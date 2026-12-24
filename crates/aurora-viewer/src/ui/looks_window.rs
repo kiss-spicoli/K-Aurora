@@ -101,31 +101,33 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, state: &mut State) -> 
         ui.weak(aurora_i18n::tr!("looks-none"));
     }
     let names: Vec<String> = s.looks.keys().cloned().collect();
-    egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
-        for name in names {
-            ui.horizontal(|ui| {
-                if ui.button(aurora_i18n::tr!("looks-apply")).clicked() {
-                    apply = Some(name.clone());
-                }
-                // a second press deletes
-                let asked = state.deleting.as_deref() == Some(name.as_str());
-                let label = if asked {
-                    aurora_i18n::tr!("looks-delete-confirm")
-                } else {
-                    aurora_i18n::tr!("looks-delete")
-                };
-                if ui.button(label).clicked() {
-                    if asked {
-                        s.looks.remove(&name);
-                        state.deleting = None;
-                        changed = true;
-                    } else {
-                        state.deleting = Some(name.clone());
+    crate::ui::scroll_area::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for name in names {
+                ui.horizontal(|ui| {
+                    if ui.button(aurora_i18n::tr!("looks-apply")).clicked() {
+                        apply = Some(name.clone());
                     }
-                }
-                ui.label(&name);
-            });
-        }
-    });
+                    // a second press deletes
+                    let asked = state.deleting.as_deref() == Some(name.as_str());
+                    let label = if asked {
+                        aurora_i18n::tr!("looks-delete-confirm")
+                    } else {
+                        aurora_i18n::tr!("looks-delete")
+                    };
+                    if ui.button(label).clicked() {
+                        if asked {
+                            s.looks.remove(&name);
+                            state.deleting = None;
+                            changed = true;
+                        } else {
+                            state.deleting = Some(name.clone());
+                        }
+                    }
+                    ui.label(&name);
+                });
+            }
+        });
     Outcome { changed, save, apply }
 }
