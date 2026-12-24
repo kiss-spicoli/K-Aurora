@@ -340,11 +340,12 @@ pub fn apply(s: &mut Settings, name: &str) {
         return;
     };
     keep_for_undo(s);
-    // read before the Reference goes: a look that states no field of view
-    // keeps the one shown, not the one the Reference held for the person
+    // a look that states no field of view leaves the person's own, unless they
+    // zoomed away from the Reference's while it was on: then that one stays
     let shown_fov = s.camera.fov;
     set_reference(s, false);
-    if !look.values.contains_key(LENS_FOV) {
+    let stated = look.values.get(LENS_FOV).and_then(Value::as_f64).is_some();
+    if !stated && (shown_fov - crate::camera::DEFAULT_FOV).abs() >= 1e-6 {
         s.camera.fov = shown_fov;
     }
     s.photo_held = None;
@@ -585,12 +586,15 @@ mod tests {
         s.camera.fov = 1.2;
         apply(&mut s, "Zoomed");
         assert_eq!(s.camera.fov, 0.8);
-        // with the Reference on, the field of view shown is the Reference's
+        // over the Reference: the person's own stays, unless they zoomed
         s.camera.fov = 0.5;
         set_reference(&mut s, true);
-        let shown = s.camera.fov;
         apply(&mut s, "Plain");
-        assert_eq!(s.camera.fov, shown);
+        assert_eq!(s.camera.fov, 0.5);
+        set_reference(&mut s, true);
+        s.camera.fov = 0.7;
+        apply(&mut s, "Plain");
+        assert_eq!(s.camera.fov, 0.7);
     }
 
     #[test]
