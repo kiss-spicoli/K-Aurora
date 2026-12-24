@@ -133,6 +133,9 @@ impl App {
             }
         }
         // the looks go with the preferences; those made since stay
+        let looks_folder = config.join("looks");
+        let look_failures = self.looks_store.failures();
+        let failed_before = look_failures.load(std::sync::atomic::Ordering::SeqCst);
         if parts.settings {
             let (looks, unreadable) = backup.looks();
             if unreadable > 0 {
@@ -142,7 +145,7 @@ impl App {
             // a look the backup has in its settings only is not to stay
             // hidden behind a newer file
             for name in self.settings.looks.keys() {
-                if !looks.iter().any(|look| look.name == *name) {
+                if !backup.has_look(name) {
                     self.looks_store.remove(name);
                 }
             }
@@ -156,6 +159,11 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         self.settings_backup.0 = Some(rx);
         crate::saves::change(config.join("settings-backup-restore"), move || {
+            crate::looks::store::Store::wait(&looks_folder, std::time::Duration::from_secs(10));
+            if look_failures.load(std::sync::atomic::Ordering::SeqCst) > failed_before {
+                log::warn!("settings backup: looks not all written");
+                failed = true;
+            }
             if parts.skin
                 && let Err(e) = backup.write_skin(&config)
             {

@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -36,7 +38,17 @@ pub struct Store {
     dir: Option<PathBuf>,
     /// By name, each with its files: the one read first, and any other that
     /// carries the name, gone at the next save or delete.
-    looks: BTreeMap<String, (Vec<PathBuf>, LookFile)>,
+    looks: BTreeMap<String, Entry>,
+    /// What the files hold, as far as is known: put back when a write or a
+    /// delete fails.
+    on_disk: BTreeMap<String, Entry>,
+    /// The last write or delete asked of each name.
+    asked: BTreeMap<String, u64>,
+    serial: u64,
+    /// Counts the changes of the looks held, for what is worked out of them.
+    revision: u64,
+    /// The writes and deletes that failed.
+    failures: Arc<AtomicUsize>,
     /// The files that are no look this build reads; left as they are.
     pub unread: Vec<String>,
     /// False: files are read, never written or deleted.
@@ -51,7 +63,13 @@ pub struct Done {
     /// A save, else a delete.
     pub saved: bool,
     pub result: std::io::Result<()>,
+    serial: u64,
+    /// The look as its files now hold it, None once deleted.
+    entry: Option<Entry>,
 }
+
+/// A look and its files.
+type Entry = (Vec<PathBuf>, LookFile);
 
 impl Store {
     pub fn load(dir: PathBuf, writable: bool) -> Store {
@@ -91,6 +109,7 @@ impl Store {
                 }
             }
         }
+        store.on_disk = store.looks.clone();
         store.dir = Some(dir);
         store
     }
@@ -117,19 +136,31 @@ impl Store {
             (dir, to, others)
         });
         let bytes = serde_json::to_vec_pretty(&look);
-        self.looks.insert(name.clone(), (paths, look));
+        let entry = (paths, look);
+        self.looks.insert(name.clone(), entry.clone());
+        self.revision += 1;
         let done = self.sender();
         let Some((dir, to, others)) = target else {
             // kept in memory only: what settings.json holds stays
             return;
         };
+        let (serial, failures) = self.ask(&name);
         crate::saves::in_turn(dir.clone(), move || {
             let result = bytes.map_err(std::io::Error::from).and_then(|bytes| {
                 std::fs::create_dir_all(&dir)?;
                 crate::atomic_file::write(&to, &bytes)?;
                 others.iter().try_for_each(|path| delete(path))
             });
-            let _ = done.send(Done { name, saved: true, result });
+            if result.is_err() {
+                failures.fetch_add(1, Ordering::SeqCst);
+            }
+            let _ = done.send(Done {
+                name,
+                saved: true,
+                result,
+                serial,
+                entry: Some(entry),
+            });
         });
     }
 
@@ -137,23 +168,61 @@ impl Store {
         let Some((paths, _)) = self.looks.remove(name) else {
             return;
         };
+        self.revision += 1;
         let Some(dir) = self.dir.clone().filter(|_| self.writable) else {
             return;
         };
         let (done, name) = (self.sender(), name.to_owned());
+        let (serial, failures) = self.ask(&name);
         crate::saves::in_turn(dir, move || {
             let result = paths.iter().try_for_each(|path| delete(path));
+            if result.is_err() {
+                failures.fetch_add(1, Ordering::SeqCst);
+            }
             let _ = done.send(Done {
                 name,
                 saved: false,
                 result,
+                serial,
+                entry: None,
             });
         });
     }
 
-    /// The saves and deletes finished since the last call.
+    /// The saves and deletes finished since the last call. A look whose last
+    /// one failed is held as its files are again.
     pub fn poll(&mut self) -> Vec<Done> {
-        self.done.as_ref().map(|(_, done)| done.try_iter().collect()).unwrap_or_default()
+        let finished: Vec<Done> = self.done.as_ref().map(|(_, done)| done.try_iter().collect()).unwrap_or_default();
+        for done in &finished {
+            if done.result.is_ok() {
+                match &done.entry {
+                    Some(entry) => self.on_disk.insert(done.name.clone(), entry.clone()),
+                    None => self.on_disk.remove(&done.name),
+                };
+            } else if self.asked.get(&done.name) == Some(&done.serial) {
+                match self.on_disk.get(&done.name) {
+                    Some(entry) => self.looks.insert(done.name.clone(), entry.clone()),
+                    None => self.looks.remove(&done.name),
+                };
+                self.revision += 1;
+            }
+        }
+        finished
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The count of failed writes and deletes, readable from another thread.
+    pub fn failures(&self) -> Arc<AtomicUsize> {
+        self.failures.clone()
+    }
+
+    fn ask(&mut self, name: &str) -> (u64, Arc<AtomicUsize>) {
+        self.serial += 1;
+        self.asked.insert(name.to_owned(), self.serial);
+        (self.serial, self.failures())
     }
 
     /// Until the files are written, `timeout` at most: before they are read
@@ -264,6 +333,19 @@ mod tests {
         store.remove("x");
         assert_eq!(reread(&dir).names().count(), 0);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_look_that_cannot_be_written_is_not_kept() {
+        let file = folder("refused");
+        std::fs::write(&file, b"no folder").unwrap();
+        let mut store = Store::load(file.clone(), true);
+        store.put(look("x"));
+        Store::wait(&file, Duration::from_secs(10));
+        assert!(store.poll().iter().any(|done| done.result.is_err()));
+        assert!(store.get("x").is_none());
+        assert_eq!(store.failures().load(Ordering::SeqCst), 1);
+        let _ = std::fs::remove_file(file);
     }
 
     #[test]

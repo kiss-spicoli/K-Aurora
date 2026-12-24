@@ -422,26 +422,27 @@ pub struct Compared {
 /// Compare the saved look `name` with the saved look `other`, or with the
 /// Reference (None).
 pub fn compare(s: &Settings, store: &Store, name: &str, other: Option<&str>) -> Result<Compared, NotLoaded> {
-    let (version, left, sky) = stated(s, store, name)?;
-    let right = other.map(|other| stated(s, store, other)).transpose()?;
-    let base = base(version).ok_or(NotLoaded::Base(version))?;
+    let (base, left, sky) = stated(s, store, name)?;
     // one version of the Reference for now: both sides are over it
-    let rows = differences::rows(&base, &left, right.as_ref().map(|(_, stated, _)| stated));
+    let right = other.map(|other| stated(s, store, other)).transpose()?;
+    let rows = differences::rows(&base, &left, right.as_ref().map(|(_, side, _)| side));
     let skies_differ = sky != right.and_then(|(_, _, sky)| sky);
     Ok(Compared { rows, skies_differ })
 }
 
-/// The version, differences and sky of a saved look: its file's, or those a
-/// save would state for one still in settings.json.
-fn stated(s: &Settings, store: &Store, name: &str) -> Result<(u32, Map<String, Value>, Option<String>), NotLoaded> {
+/// A saved look's base, what loading it gives and its sky: its file's, or
+/// those of one still in settings.json.
+#[allow(clippy::type_complexity)]
+fn stated(s: &Settings, store: &Store, name: &str) -> Result<(Map<String, Value>, differences::Side, Option<String>), NotLoaded> {
     if let Some(look) = store.get(name) {
-        base(look.base).ok_or(NotLoaded::Base(look.base))?;
-        return Ok((look.base, look.differences.clone(), look.sky.clone()));
+        let base = base(look.base).ok_or(NotLoaded::Base(look.base))?;
+        let side = differences::side(&base, &look.differences);
+        return Ok((base, side, look.sky.clone()));
     }
     let look = s.looks.get(name).ok_or(NotLoaded::Unknown)?;
     let base = base(REFERENCE_VERSION).ok_or(NotLoaded::Base(REFERENCE_VERSION))?;
-    let found = differences::between(&base, &look.values);
-    Ok((REFERENCE_VERSION, found, look.sky.clone()))
+    let side = differences::older_side(&base, &look.values);
+    Ok((base, side, look.sky.clone()))
 }
 
 /// Forget the saved look `name`.
@@ -495,7 +496,9 @@ pub fn apply(s: &mut Settings, store: &Store, name: &str) -> Result<Vec<String>,
             {
                 s.camera.fov = fov as f32;
             }
-            write(s, &look.values);
+            let mut values = look.values.clone();
+            differences::keep_private(&mut values, &shown);
+            write(s, &values);
         }
     });
     Ok(skipped)
@@ -870,6 +873,20 @@ mod tests {
         assert_eq!(found.rows[0].left, None);
         assert_eq!(paths(found), changed);
         assert_eq!(compare(&s, &store, "Gone", None), Err(NotLoaded::Unknown));
+    }
+
+    #[test]
+    fn an_older_look_is_listed_as_it_loads_and_leaves_the_private_values() {
+        let (mut s, store) = (Settings::default(), memory());
+        let mut look = older_look(&s);
+        look.values.insert("motion_blur".into(), serde_json::json!({"enabled": true}));
+        s.looks.insert("Old".into(), look);
+        let rows = compare(&s, &store, "Old", None).unwrap().rows;
+        assert!(rows.iter().any(|row| row.path == "motion_blur.enabled"), "{rows:?}");
+        s.weather.debris_pictures_paper = vec!["C:/mine.png".into()];
+        apply(&mut s, &store, "Old").unwrap();
+        assert!(s.motion_blur.enabled);
+        assert_eq!(s.weather.debris_pictures_paper.len(), 1);
     }
 
     #[test]

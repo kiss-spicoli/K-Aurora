@@ -75,17 +75,26 @@ fn set(look: &mut Map<String, Value>, path: &str, value: Option<&Value>) {
 /// Put what is held back where it belongs: the moving values at the base's,
 /// the private ones at the person's. Returns the paths that were elsewhere.
 fn enforce(look: &mut Map<String, Value>, base: &Map<String, Value>, mine: &Map<String, Value>) -> Vec<String> {
+    // the base's, with the person's own where they belong: a moving value
+    // that holds a private one (`sea`) is not elsewhere for that
+    let mut wanted = base.clone();
+    keep_private(&mut wanted, mine);
     let mut moved = Vec::new();
-    for (paths, from) in [(STILL, base), (PRIVATE, mine)] {
-        for path in paths {
-            let value = at(from, path);
-            if at(look, path) != value {
-                set(look, path, value);
-                moved.push((*path).to_owned());
-            }
+    for path in STILL.iter().chain(PRIVATE) {
+        let value = at(&wanted, path);
+        if at(look, path) != value {
+            set(look, path, value);
+            moved.push((*path).to_owned());
         }
     }
     moved
+}
+
+/// Put the person's private values in `look`.
+pub(super) fn keep_private(look: &mut Map<String, Value>, mine: &Map<String, Value>) {
+    for path in PRIVATE {
+        set(look, path, at(mine, path));
+    }
 }
 
 /// The value at `path`: a key of `look`, else a member below one.
@@ -140,42 +149,94 @@ pub struct Row {
     pub unreadable: bool,
 }
 
-/// What `left` and `right` (the differences of two looks from `base`) hold
-/// differently once loaded; `right` None: the Reference.
-pub fn rows(base: &Map<String, Value>, left: &Map<String, Value>, right: Option<&Map<String, Value>>) -> Vec<Row> {
-    let loaded = |stated: &Map<String, Value>| {
-        let (mut look, left_out) = over(base, base, base, stated);
-        for path in OPTIONAL.iter().filter(|path| !stated.contains_key(**path)) {
-            look.remove(*path);
+/// One side of a comparison: what loading it over the base gives.
+pub struct Side {
+    look: Map<String, Value>,
+    /// What it states and the load leaves out.
+    left_out: Vec<String>,
+    stated: Map<String, Value>,
+}
+
+/// A look that is the base plus `stated`.
+pub fn side(base: &Map<String, Value>, stated: &Map<String, Value>) -> Side {
+    let (mut look, left_out) = over(base, base, base, stated);
+    for path in OPTIONAL.iter().filter(|path| !stated.contains_key(**path)) {
+        look.remove(*path);
+    }
+    Side {
+        look,
+        left_out,
+        stated: stated.clone(),
+    }
+}
+
+/// An older look, which states every value it was saved with and loads all
+/// of them but the private ones.
+pub fn older_side(base: &Map<String, Value>, values: &Map<String, Value>) -> Side {
+    let mut look = base.clone();
+    for (key, value) in values {
+        match look.get_mut(key) {
+            Some(into) => lay(into, value),
+            None => {
+                look.insert(key.clone(), value.clone());
+            }
         }
-        (look, left_out)
-    };
-    let (ours, mut left_out) = loaded(left);
+    }
+    keep_private(&mut look, base);
+    for path in OPTIONAL.iter().filter(|path| !values.contains_key(**path)) {
+        look.remove(*path);
+    }
+    Side {
+        look,
+        left_out: Vec::new(),
+        stated: Map::new(),
+    }
+}
+
+/// `value` over `into`, member by member: an older build's groups lack the
+/// newer members.
+fn lay(into: &mut Value, value: &Value) {
+    match (into, value) {
+        (Value::Object(into), Value::Object(value)) => {
+            for (key, value) in value {
+                match into.get_mut(key) {
+                    Some(into) => lay(into, value),
+                    None => {
+                        into.insert(key.clone(), value.clone());
+                    }
+                }
+            }
+        }
+        (into, value) => *into = value.clone(),
+    }
+}
+
+/// What `left` and `right` hold differently once loaded; `right` None: the
+/// Reference.
+pub fn rows(base: &Map<String, Value>, left: &Side, right: Option<&Side>) -> Vec<Row> {
     let theirs = match right {
-        Some(stated) => {
-            let (look, more) = loaded(stated);
-            left_out.extend(more);
-            look
-        }
+        Some(side) => side.look.clone(),
         // the Reference: what the look leaves alone is no difference
         None => {
             let mut look = base.clone();
-            for path in OPTIONAL.iter().filter(|path| !left.contains_key(**path)) {
+            for path in OPTIONAL.iter().filter(|path| !left.look.contains_key(**path)) {
                 look.remove(*path);
             }
             look
         }
     };
     let mut found = Vec::new();
-    let keys: BTreeSet<&String> = ours.keys().chain(theirs.keys()).collect();
+    let keys: BTreeSet<&String> = left.look.keys().chain(theirs.keys()).collect();
     for key in keys {
-        walk(key, ours.get(key), theirs.get(key), &mut found);
+        walk(key, left.look.get(key), theirs.get(key), &mut found);
     }
+    let mut left_out = left.left_out.clone();
+    left_out.extend(right.iter().flat_map(|side| side.left_out.iter().cloned()));
     left_out.sort();
     left_out.dedup();
     found.extend(left_out.into_iter().map(|path| Row {
-        left: left.get(&path).cloned(),
-        right: right.and_then(|stated| stated.get(&path)).cloned(),
+        left: left.stated.get(&path).cloned(),
+        right: right.and_then(|side| side.stated.get(&path)).cloned(),
         path,
         unreadable: true,
     }));
@@ -295,6 +356,17 @@ pub(super) fn over(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_private_value_inside_a_moving_one_is_not_reported() {
+        let base = serde_json::json!({"sea": {"enabled": false, "saved": []}});
+        let mine = serde_json::json!({"sea": {"enabled": true, "saved": [1]}});
+        let (base, mine) = (base.as_object().unwrap(), mine.as_object().unwrap());
+        let (look, left_out) = over(base, mine, mine, &Map::new());
+        assert!(left_out.is_empty(), "{left_out:?}");
+        assert_eq!(at(&look, "sea.saved"), at(mine, "sea.saved"));
+        assert_eq!(at(&look, "sea.enabled"), at(base, "sea.enabled"));
+    }
 
     #[test]
     fn every_path_held_back_is_in_the_reference() {

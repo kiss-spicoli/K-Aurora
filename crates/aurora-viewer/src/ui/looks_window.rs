@@ -2,8 +2,8 @@
 //! sunlight against ambient light, and the user's saved looks (looks.rs).
 
 use super::widgets;
-use crate::looks::NotLoaded;
 use crate::looks::store::Store;
+use crate::looks::{Compared, NotLoaded};
 use crate::settings::Settings;
 use crate::theme::Palette;
 use serde_json::Value;
@@ -29,7 +29,13 @@ pub struct State {
     /// Preferences' label of each setting, in `words_language`.
     words: HashMap<String, String>,
     words_language: String,
+    /// The comparison shown, worked out again when the looks or the choice
+    /// change.
+    compared: Option<(Comparison, Result<Compared, NotLoaded>)>,
 }
+
+/// The looks compared and the store's revision.
+type Comparison = (String, Option<String>, u64);
 
 /// What the window asks for.
 #[derive(Debug, Default)]
@@ -185,6 +191,7 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
     ui.horizontal(|ui| {
         if ui.button(aurora_i18n::tr!("looks-back")).clicked() {
             state.comparing = None;
+            state.compared = None;
         }
         ui.strong(name);
     });
@@ -203,10 +210,21 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
                 }
             });
     });
+    if let Some(notice) = &state.notice {
+        ui.weak(notice);
+    }
     widgets::divider(ui, p);
-    let found = match crate::looks::compare(s, store, name, state.against.as_deref()) {
+    let key = (name.to_owned(), state.against.clone(), store.revision());
+    if state.compared.as_ref().is_none_or(|(of, _)| *of != key) {
+        let found = crate::looks::compare(s, store, name, state.against.as_deref());
+        state.compared = Some((key, found));
+    }
+    let Some((_, found)) = &state.compared else {
+        return;
+    };
+    let found = match found {
         Ok(found) => found,
-        Err(NotLoaded::Base(version)) => {
+        &Err(NotLoaded::Base(version)) => {
             ui.weak(aurora_i18n::tr!("looks-unknown-reference", version = version.to_string()));
             return;
         }

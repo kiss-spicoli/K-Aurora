@@ -290,6 +290,11 @@ impl Backup {
         (looks, unreadable)
     }
 
+    /// Is a look of this name in the backup, readable by this build or not?
+    pub fn has_look(&self, name: &str) -> bool {
+        self.looks.iter().any(|look| look.get("name").and_then(Value::as_str) == Some(name))
+    }
+
     pub fn layout(&self) -> Option<&str> {
         self.layout.as_deref()
     }
