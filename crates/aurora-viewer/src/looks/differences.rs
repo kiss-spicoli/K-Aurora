@@ -29,6 +29,7 @@ const PRIVATE: &[&str] = &[
     "weather.debris_pictures_paper",
     "weather.debris_not_foliage",
     "sea.saved",
+    "weather.saved",
     "render_exceptions",
 ];
 
@@ -38,8 +39,52 @@ const OPTIONAL: &[&str] = &["draw_distance", LENS_FOV];
 /// The photo filters that are files of the person's own.
 const OWN_FILTER: &str = "lut:";
 
+/// Is `path` one held back, or a member of one?
 fn held_back(path: &str) -> bool {
-    STILL.contains(&path) || PRIVATE.contains(&path)
+    STILL
+        .iter()
+        .chain(PRIVATE)
+        .any(|held| path.strip_prefix(held).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
+}
+
+/// Set the value at `path`, or take it away: a list left empty is not
+/// written out (`weather.saved`).
+fn set(look: &mut Map<String, Value>, path: &str, value: Option<&Value>) {
+    let (parents, member) = match path.rsplit_once('.') {
+        Some((parents, member)) if !look.contains_key(path) => (Some(parents), member),
+        _ => (None, path),
+    };
+    let mut object = look;
+    for part in parents.into_iter().flat_map(|p| p.split('.')) {
+        let Some(next) = object.get_mut(part).and_then(Value::as_object_mut) else {
+            return;
+        };
+        object = next;
+    }
+    match value {
+        Some(value) => {
+            object.insert(member.to_owned(), value.clone());
+        }
+        None => {
+            object.remove(member);
+        }
+    }
+}
+
+/// Put what is held back where it belongs: the moving values at the base's,
+/// the private ones at the person's. Returns the paths that were elsewhere.
+fn enforce(look: &mut Map<String, Value>, base: &Map<String, Value>, mine: &Map<String, Value>) -> Vec<String> {
+    let mut moved = Vec::new();
+    for (paths, from) in [(STILL, base), (PRIVATE, mine)] {
+        for path in paths {
+            let value = at(from, path);
+            if at(look, path) != value {
+                set(look, path, value);
+                moved.push((*path).to_owned());
+            }
+        }
+    }
+    moved
 }
 
 /// The value at `path`: a key of `look`, else a member below one.
@@ -97,8 +142,13 @@ fn drop_own_filters(look: &mut Map<String, Value>) {
 
 /// What `values` shows that `base` does not.
 pub(super) fn between(base: &Map<String, Value>, values: &Map<String, Value>) -> Map<String, Value> {
-    let mut values = values.clone();
+    let (mut base, mut values) = (base.clone(), values.clone());
     drop_own_filters(&mut values);
+    // gone before comparing: a value stored whole holds none of them
+    for path in STILL.iter().chain(PRIVATE) {
+        set(&mut base, path, None);
+        set(&mut values, path, None);
+    }
     let mut found = Map::new();
     for (key, value) in &values {
         if let Some(from) = base.get(key) {
@@ -110,7 +160,7 @@ pub(super) fn between(base: &Map<String, Value>, values: &Map<String, Value>) ->
 
 /// Member by member where both hold the same ones, else the whole value.
 fn compare(path: &str, from: &Value, to: &Value, found: &mut Map<String, Value>) {
-    if held_back(path) || same(path, from, to) {
+    if same(path, from, to) {
         return;
     }
     match (from, to) {
@@ -146,11 +196,7 @@ pub(super) fn over(
     stated: &Map<String, Value>,
 ) -> (Map<String, Value>, Vec<String>) {
     let mut look = base.clone();
-    for path in PRIVATE {
-        if let Some((key, value)) = at(mine, path).and_then(|own| changed(&look, path, own)) {
-            look.insert(key, value);
-        }
-    }
+    enforce(&mut look, base, mine);
     for &key in OPTIONAL {
         let zoomed = shown.get(key).filter(|v| base.get(key).is_some_and(|b| !same(key, b, v)));
         if let Some(value) = zoomed.or_else(|| mine.get(key)) {
@@ -166,6 +212,8 @@ pub(super) fn over(
             _ => left_out.push(path.clone()),
         }
     }
+    // a whole value may carry members that are held back
+    left_out.extend(enforce(&mut look, base, mine));
     drop_own_filters(&mut look);
     (look, left_out)
 }
@@ -178,7 +226,8 @@ mod tests {
     fn every_path_held_back_is_in_the_reference() {
         let base = super::super::base(super::super::REFERENCE_VERSION).unwrap();
         for path in STILL.iter().chain(PRIVATE).chain(OPTIONAL) {
-            assert!(at(&base, path).is_some(), "no {path}");
+            // an empty list of presets is not written out
+            assert!(*path == "weather.saved" || at(&base, path).is_some(), "no {path}");
         }
     }
 

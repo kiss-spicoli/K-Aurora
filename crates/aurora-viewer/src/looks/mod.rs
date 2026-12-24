@@ -376,17 +376,16 @@ pub fn names(s: &Settings, store: &Store) -> Vec<String> {
     names.into_iter().map(str::to_owned).collect()
 }
 
-/// Keep the look shown as `name` (a known name is replaced): in its file, and
-/// no longer in settings.json. Where the file cannot be written, nothing
-/// changes.
-pub fn save(s: &mut Settings, store: &mut Store, name: &str, sky: Option<String>) -> std::io::Result<()> {
+/// Keep the look shown as `name` (a known name is replaced) in its file.
+/// The one in settings.json goes once the file is written (`written`).
+pub fn save(s: &Settings, store: &mut Store, name: &str, sky: Option<String>) {
     let name = name.trim();
     if name.is_empty() {
-        return Ok(());
+        return;
     }
     let values = if reference_on(s) { at_rest(s) } else { read(&s.to_saved()) };
     let Some(base) = base(REFERENCE_VERSION) else {
-        return Ok(());
+        return;
     };
     store.put(LookFile {
         format: store::FORMAT,
@@ -394,16 +393,28 @@ pub fn save(s: &mut Settings, store: &mut Store, name: &str, sky: Option<String>
         base: REFERENCE_VERSION,
         differences: differences::between(&base, &values),
         sky,
-    })?;
-    s.looks.remove(name);
-    Ok(())
+    });
+}
+
+/// The files written and deleted since the last call: a look now in its file
+/// leaves settings.json. Returns what failed, and whether the settings
+/// changed.
+pub fn written(s: &mut Settings, store: &mut Store) -> (Vec<store::Done>, bool) {
+    let (mut failed, mut changed) = (Vec::new(), false);
+    for done in store.poll() {
+        if done.result.is_err() {
+            failed.push(done);
+        } else if done.saved {
+            changed |= s.looks.remove(&done.name).is_some();
+        }
+    }
+    (failed, changed)
 }
 
 /// Forget the saved look `name`.
-pub fn delete(s: &mut Settings, store: &mut Store, name: &str) -> std::io::Result<()> {
-    store.remove(name)?;
+pub fn delete(s: &mut Settings, store: &mut Store, name: &str) {
+    store.remove(name);
     s.looks.remove(name);
-    Ok(())
 }
 
 /// Why a saved look was not loaded.
@@ -427,15 +438,15 @@ pub fn apply(s: &mut Settings, store: &Store, name: &str) -> Result<Vec<String>,
         None => return Err(NotLoaded::Unknown),
     };
     keep_for_undo(s);
-    let shown = at_rest(s);
     let mut skipped = Vec::new();
     // what is written is the user's choice, also where a test variable had
     // set that very value
     s.choose(|s| {
+        // what is on screen, without what passes: of this copy, so that a
+        // test variable's value is not taken for the user's
+        s.end_passing_holds();
+        let shown = read(s);
         set_reference(s, false);
-        s.photo_held = None;
-        s.draw_stepping = None;
-        s.autotune_hold = None;
         if let (Some(look), Some(base)) = (file, &base) {
             let (values, left_out) = differences::over(base, &read(s), &shown, &look.differences);
             skipped = left_out;
@@ -542,7 +553,7 @@ mod tests {
         set_reference(&mut s, true);
         crate::settings::registry::set(&mut s, "max_particles", 123.into()).unwrap();
         assert_eq!(s.to_saved().shadows, users);
-        save(&mut s, &mut store, "Mine", None).unwrap();
+        save(&s, &mut store, "Mine", None);
         set_reference(&mut s, false);
         assert_eq!(s.to_saved().shadows, users);
     }
@@ -578,7 +589,7 @@ mod tests {
         let mut s = Settings::default();
         set_reference(&mut s, true);
         s.sun_gain = 1.5;
-        save(&mut s, &mut store, " Harder sun ", None).unwrap();
+        save(&s, &mut store, " Harder sun ", None);
         set_reference(&mut s, false);
         assert_eq!(s.sun_gain, 1.0);
         apply(&mut s, &store, "Harder sun").unwrap();
@@ -666,7 +677,7 @@ mod tests {
         };
         set_reference(&mut s, true);
         s.sun_gain = 2.0;
-        save(&mut s, &mut store, "Mine", None).unwrap();
+        save(&s, &mut store, "Mine", None);
         apply(&mut s, &store, "Mine").unwrap();
         assert!(!reference_on(&s));
         assert!(undo_load(&mut s));
@@ -694,7 +705,7 @@ mod tests {
 
     fn apply_named(s: &mut Settings, store: &mut Store, name: &str, sun: f32) {
         s.sun_gain = sun;
-        save(s, store, name, None).unwrap();
+        save(s, store, name, None);
         apply(s, store, name).unwrap();
     }
 
@@ -714,7 +725,7 @@ mod tests {
         assert_eq!(sky_to_keep(&classic, Some(0)), None);
 
         let mut s = Settings::default();
-        save(&mut s, &mut store, "Sky", sky_to_keep(&sky, Some(0))).unwrap();
+        save(&s, &mut store, "Sky", sky_to_keep(&sky, Some(0)));
         let back = kept_sky(&s, &store, "Sky").expect("the stored sky");
         assert_eq!((back.probe_ambiance, back.can_auto_adjust), (sky.probe_ambiance, false));
         assert_eq!(back.cloud_scroll_rate, sky.cloud_scroll_rate);
@@ -738,9 +749,9 @@ mod tests {
     fn a_saved_look_states_the_field_of_view_only_when_changed() {
         let mut store = memory();
         let mut s = Settings::default();
-        save(&mut s, &mut store, "Plain", None).unwrap();
+        save(&s, &mut store, "Plain", None);
         s.camera.fov = 0.8;
-        save(&mut s, &mut store, "Zoomed", None).unwrap();
+        save(&s, &mut store, "Zoomed", None);
         apply(&mut s, &store, "Plain").unwrap();
         assert_eq!(s.camera.fov, 0.8);
         s.camera.fov = 1.2;
@@ -803,7 +814,7 @@ mod tests {
         let mut store = memory();
         let mut s = Settings::default();
         s.camera.fov = 0.8;
-        save(&mut s, &mut store, "Tele", None).unwrap();
+        save(&s, &mut store, "Tele", None);
         s.camera.fov = 1.0;
         apply(&mut s, &store, "Tele").unwrap();
         assert_eq!(s.camera.fov, 0.8);
@@ -813,7 +824,7 @@ mod tests {
     fn a_look_without_differences_is_the_reference() {
         let (mut s, mut store) = (Settings::default(), memory());
         set_reference(&mut s, true);
-        save(&mut s, &mut store, "Plain", None).unwrap();
+        save(&s, &mut store, "Plain", None);
         assert!(store.get("Plain").unwrap().differences.is_empty());
         set_reference(&mut s, false);
         s.exposure = 0.7;
@@ -831,7 +842,7 @@ mod tests {
         set_reference(&mut s, true);
         s.weather.fog_density = 0.9;
         s.exposure = 1.5;
-        save(&mut s, &mut store, "Fog", None).unwrap();
+        save(&s, &mut store, "Fog", None);
         let look = store.get("Fog").unwrap();
         let stated: Vec<&str> = look.differences.keys().map(String::as_str).collect();
         assert_eq!(stated, ["exposure", "weather.fog_density"]);
@@ -848,7 +859,7 @@ mod tests {
         s.motion_blur.enabled = true;
         s.water_effects.enabled = true;
         s.weather.debris_pictures_paper = vec!["C:/mine.png".into()];
-        save(&mut s, &mut store, "Still", None).unwrap();
+        save(&s, &mut store, "Still", None);
         let stated = &store.get("Still").unwrap().differences;
         for path in ["weather.precipitation_on", "weather.wind_on", "motion_blur", "water_effects"] {
             assert!(stated.keys().all(|k| !k.starts_with(path)), "{path} saved: {stated:?}");
@@ -876,7 +887,7 @@ mod tests {
             differences: differences.as_object().unwrap().clone(),
             sky: None,
         };
-        store.put(look.clone()).unwrap();
+        store.put(look.clone());
         let mut skipped = apply(&mut s, &store, "New").unwrap();
         skipped.sort();
         assert_eq!(
@@ -889,7 +900,7 @@ mod tests {
             ]
         );
         assert_eq!((s.exposure, s.sun_gain, s.weather.precipitation_on), (1.5, 1.0, false));
-        store.put(LookFile { base: 2, ..look }).unwrap();
+        store.put(LookFile { base: 2, ..look });
         s.exposure = 0.7;
         assert_eq!(apply(&mut s, &store, "New"), Err(NotLoaded::Base(2)));
         assert_eq!(s.exposure, 0.7);
@@ -903,10 +914,11 @@ mod tests {
         s.exposure = 0.7;
         assert_eq!(apply(&mut s, &store, "Old"), Ok(Vec::new()));
         assert_eq!(s.exposure, 1.5);
-        save(&mut s, &mut store, "Old", None).unwrap();
-        assert!(!s.looks.contains_key("Old") && store.get("Old").is_some());
+        save(&s, &mut store, "Old", None);
+        // in memory only, so the one in settings.json stays, behind it
+        assert!(!written(&mut s, &mut store).1 && store.get("Old").is_some());
         assert_eq!(names(&s, &store), ["Old"]);
-        delete(&mut s, &mut store, "Old").unwrap();
+        delete(&mut s, &mut store, "Old");
         assert_eq!(apply(&mut s, &store, "Old"), Err(NotLoaded::Unknown));
     }
 
@@ -914,9 +926,9 @@ mod tests {
     fn a_saved_look_states_the_draw_distance_only_when_changed() {
         let (mut s, mut store) = (Settings::default(), memory());
         s.draw_distance = 128.0;
-        save(&mut s, &mut store, "Plain", None).unwrap();
+        save(&s, &mut store, "Plain", None);
         s.draw_distance = 64.0;
-        save(&mut s, &mut store, "Near", None).unwrap();
+        save(&s, &mut store, "Near", None);
         apply(&mut s, &store, "Plain").unwrap();
         assert_eq!(s.draw_distance, 64.0);
         s.draw_distance = 256.0;

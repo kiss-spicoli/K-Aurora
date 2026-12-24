@@ -132,16 +132,25 @@ impl App {
                 }
             }
         }
-        self.settings.save();
         // the looks go with the preferences; those made since stay
         if parts.settings {
-            for look in backup.looks() {
-                if let Err(e) = self.looks_store.put(look) {
-                    log::warn!("settings backup: a look not restored ({e})");
-                    failed = true;
+            let (looks, unreadable) = backup.looks();
+            if unreadable > 0 {
+                log::warn!("settings backup: {unreadable} looks of another build not restored");
+                failed = true;
+            }
+            // a look the backup has in its settings only is not to stay
+            // hidden behind a newer file
+            for name in self.settings.looks.keys() {
+                if !looks.iter().any(|look| look.name == *name) {
+                    self.looks_store.remove(name);
                 }
             }
+            for look in looks {
+                self.looks_store.put(look);
+            }
         }
+        self.settings.save();
         // the account logged in saves its own files over them
         let skip = self.world.login.as_ref().map(|l| l.agent_id);
         let (tx, rx) = std::sync::mpsc::channel();

@@ -169,7 +169,9 @@ impl Backup {
     /// Adds the looks' files and the skin's and the accounts' files of the
     /// profile folder `config` (`settings::config_dir`).
     pub fn read_files(&mut self, config: &Path) {
-        let looks = Store::load(config.join("looks"), false);
+        let folder = config.join("looks");
+        Store::wait(&folder, std::time::Duration::from_secs(5));
+        let looks = Store::load(folder, false);
         self.looks = looks
             .names()
             .filter_map(|name| serde_json::to_value(looks.get(name)?).ok())
@@ -276,12 +278,16 @@ impl Backup {
         read
     }
 
-    /// The saved looks this build reads.
-    pub fn looks(&self) -> impl Iterator<Item = LookFile> {
-        self.looks
+    /// The saved looks this build reads, and how many it does not.
+    pub fn looks(&self) -> (Vec<LookFile>, usize) {
+        let looks: Vec<LookFile> = self
+            .looks
             .iter()
             .filter_map(|look| serde_json::from_value::<LookFile>(look.clone()).ok())
             .filter(|look| look.format == FORMAT_OF_A_LOOK)
+            .collect();
+        let unreadable = self.looks.len() - looks.len();
+        (looks, unreadable)
     }
 
     pub fn layout(&self) -> Option<&str> {
@@ -717,11 +723,11 @@ mod tests {
             differences: Default::default(),
             sky: None,
         };
-        Store::load(from.join("looks"), true).put(look.clone()).unwrap();
+        Store::load(from.join("looks"), true).put(look.clone());
         let mut backup = Backup::new(&Settings::default(), None);
         backup.read_files(&from);
         let read = Backup::parse(&backup.to_bytes().unwrap()).unwrap();
-        assert_eq!(read.looks().collect::<Vec<_>>(), [look]);
+        assert_eq!(read.looks(), (vec![look], 0));
         let _ = std::fs::remove_dir_all(from);
     }
 }

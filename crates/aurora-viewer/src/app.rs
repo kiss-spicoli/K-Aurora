@@ -25444,6 +25444,7 @@ impl App {
                     self.env_ui.refresh(&ctx, &self.world.inventory);
                 }
                 let time_of_day = self.settings.time_of_day;
+                self.poll_looks();
                 let looks = ui::looks_window::show(
                     &ctx,
                     &p,

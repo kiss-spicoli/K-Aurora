@@ -18,21 +18,35 @@ impl App {
             }
             left_out = sky.is_none();
         }
-        let failed = crate::looks::save(&mut self.settings, &mut self.looks_store, name, sky).err();
-        if let Some(e) = &failed {
-            log::warn!("look not saved: {e}");
-        }
-        self.panels.looks_state.sky_not_kept = left_out && failed.is_none();
-        self.panels.looks_state.notice = failed.map(|e| aurora_i18n::tr!("looks-not-saved", error = e.to_string()));
+        crate::looks::save(&self.settings, &mut self.looks_store, name, sky);
+        self.panels.looks_state.sky_not_kept = left_out;
+        self.panels.looks_state.notice = None;
     }
 
     /// Forget the saved look `name`.
     pub(super) fn delete_look(&mut self, name: &str) {
-        let failed = crate::looks::delete(&mut self.settings, &mut self.looks_store, name).err();
-        if let Some(e) = &failed {
-            log::warn!("look not deleted: {e}");
+        crate::looks::delete(&mut self.settings, &mut self.looks_store, name);
+        self.panels.looks_state.notice = None;
+    }
+
+    /// Take in how the looks' files were written.
+    pub(super) fn poll_looks(&mut self) {
+        let (failed, changed) = crate::looks::written(&mut self.settings, &mut self.looks_store);
+        self.folders.settings_changed |= changed;
+        for done in failed {
+            let Err(e) = done.result else { continue };
+            log::warn!(
+                "look file of {} not {}: {e}",
+                done.name,
+                if done.saved { "written" } else { "deleted" }
+            );
+            let error = e.to_string();
+            self.panels.looks_state.notice = Some(if done.saved {
+                aurora_i18n::tr!("looks-not-saved", error = error)
+            } else {
+                aurora_i18n::tr!("looks-not-deleted", error = error)
+            });
         }
-        self.panels.looks_state.notice = failed.map(|e| aurora_i18n::tr!("looks-not-deleted", error = e.to_string()));
     }
 
     /// Load the saved look `name`. False: not loaded.
