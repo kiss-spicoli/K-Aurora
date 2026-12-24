@@ -49,6 +49,11 @@ fn held_back(path: &str) -> bool {
         .any(|held| path.strip_prefix(held).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
 }
 
+/// Is `key` a private setting as a whole?
+fn held_private(key: &str) -> bool {
+    PRIVATE.contains(&key)
+}
+
 /// Set the value at `path`, or take it away: a list left empty is not
 /// written out (`weather.saved`).
 fn set(look: &mut Map<String, Value>, path: &str, value: Option<&Value>) {
@@ -175,7 +180,8 @@ pub fn side(base: &Map<String, Value>, stated: &Map<String, Value>) -> Side {
 pub fn unreadable(values: &Map<String, Value>) -> Vec<String> {
     values
         .iter()
-        .filter(|(key, value)| !accepts(key, value))
+        // a private one is the person's whatever the look holds
+        .filter(|(key, value)| !held_private(key) && !accepts(key, value))
         .map(|(key, _)| key.clone())
         .collect()
 }
@@ -232,14 +238,16 @@ pub fn rows(base: &Map<String, Value>, left: &Side, right: Option<&Side>) -> Vec
     {
         found.retain(|row| row.path != "time_of_day");
     }
-    // what a side leaves out has no value there to show
-    found.retain(|row| {
-        !left_out.iter().any(|path| {
-            row.path
-                .strip_prefix(path.as_str())
-                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-        })
-    });
+    // what a side leaves out has no value there to show; the other's stays
+    for row in &mut found {
+        if covers(&left.left_out, &row.path) {
+            row.left = None;
+        }
+        if right.is_some_and(|side| covers(&side.left_out, &row.path)) {
+            row.right = None;
+        }
+    }
+    found.retain(|row| row.left.is_some() || row.right.is_some());
     found.extend(left_out.into_iter().map(|path| Row {
         left: left.stated.get(&path).cloned(),
         right: right.and_then(|side| side.stated.get(&path)).cloned(),
@@ -247,6 +255,14 @@ pub fn rows(base: &Map<String, Value>, left: &Side, right: Option<&Side>) -> Vec
         unreadable: true,
     }));
     found
+}
+
+/// Is `path` one of `paths`, or a member of one?
+fn covers(paths: &[String], path: &str) -> bool {
+    paths.iter().any(|held| {
+        path.strip_prefix(held.as_str())
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+    })
 }
 
 fn walk(path: &str, left: Option<&Value>, right: Option<&Value>, found: &mut Vec<Row>) {
@@ -393,6 +409,16 @@ mod tests {
         assert!(listed(serde_json::json!({"time_of_day": 0})).is_empty());
         let shared = listed(serde_json::json!({"time_of_day": 0, "reference_sky": false}));
         assert_eq!(shared, ["reference_sky", "time_of_day"]);
+    }
+
+    #[test]
+    fn a_value_one_side_leaves_out_does_not_hide_the_others() {
+        let base = super::super::base(super::super::REFERENCE_VERSION).unwrap();
+        let older = older_side(&base, serde_json::json!({"tonemapper": "newer"}).as_object().unwrap());
+        let other = side(&base, serde_json::json!({"tonemapper": 0}).as_object().unwrap());
+        let found = rows(&base, &older, Some(&other));
+        let row = found.iter().find(|row| row.path == "tonemapper" && !row.unreadable).unwrap();
+        assert_eq!((row.left.clone(), row.right.clone()), (None, Some(Value::from(0))));
     }
 
     #[test]
