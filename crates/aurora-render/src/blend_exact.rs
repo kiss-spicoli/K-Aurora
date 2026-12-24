@@ -41,7 +41,11 @@
 //!
 //! A pixel also has its cut, the place under which its fragments let
 //! nothing through: between runs of faces it goes into the depth of the
-//! pass, and what lies under it is left out before its shader.
+//! pass, and what lies under it is left out before its shader. The low
+//! byte caches the slot count at the last cut. A pixel with no new slots
+//! can keep its depth across runs. Its own six slots sort in registers
+//! for both the cut and composition, with the same tie order as the
+//! general sort of a pixel with pages.
 //!
 //! Before each view the heads of the pixels and the count of the pool are
 //! emptied (`Lists::clear`), which a device does at the speed of its
@@ -391,6 +395,14 @@ impl Lists {
         let pages = pool_start(pixels);
         fronts_size(pixels, pages, max)?;
         Lists::with_pool(device, size, depth_format, pages)
+    }
+
+    /// Whether the device can make fronts of this size at all (`new` gives
+    /// `None` otherwise, whatever the video memory holds).
+    pub fn possible(device: &wgpu::Device, size: (u32, u32)) -> bool {
+        let pixels = u64::from(size.0) * u64::from(size.1);
+        let max = device.limits().max_storage_buffer_binding_size;
+        device.features().contains(EARLY_TEST) && fronts_size(pixels, pool_start(pixels), max).is_some()
     }
 
     /// The view these fronts are of.

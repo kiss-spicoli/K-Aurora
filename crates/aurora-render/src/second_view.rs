@@ -18,7 +18,7 @@
 //! window shows the picture drawn after the frame before.
 
 use crate::packet::{FramePacket, SurfaceState};
-use crate::types::{DrawCmd, DrawLists};
+use crate::types::{DrawCmd, DrawLists, RiggedBlendDepth};
 use glam::{Mat4, Vec3};
 use std::sync::Arc;
 
@@ -32,6 +32,10 @@ pub struct SecondViewJob {
     pub eye: Vec3,
     pub fov_y: f32,
     pub size: [u32; 2],
+    /// How much of what falls this camera sees (`RainLook::fall_seen`,
+    /// from its own eye): the main camera's, flown far off, took the rain
+    /// and snow from a second camera still near my avatar.
+    pub fall_seen: f32,
 }
 
 /// Most pixels the picture is drawn with (2560 x 1440): up to that, the
@@ -137,12 +141,14 @@ impl Budget {
 /// frame rate on a large screen; on the second view's picture, already
 /// small, they only blurred it. FSR keeps its anti-aliasing at the native
 /// size (FSR native AA, or DLAA with DLSS), so the picture looks like the
-/// 3D view.
+/// 3D view. The paths kept for the photo window are the window's alone: no
+/// photo is taken of the second view.
 pub fn picture_settings(mut settings: crate::types::RenderSettings) -> crate::types::RenderSettings {
     settings.render_scale_percent = 100;
     if let crate::types::AntiAliasing::Fsr(_) = settings.aa {
         settings.aa = crate::types::AntiAliasing::Fsr(crate::types::FsrQuality::NativeAa);
     }
+    settings.photo_paths = false;
     settings
 }
 
@@ -196,7 +202,8 @@ pub(crate) fn replace(primitives: &mut [egui::ClippedPrimitive], texture: Option
     }
 }
 
-/// The blended faces back to front from `eye`, past the first
+/// The blended faces back to front from `eye` (nearest first in the exact
+/// order, as the window's lists are), past the first
 /// `lists.blend_depth` (the rigged runs, whose order is that of their
 /// attachment points, not a distance), with the per-entry flags that go
 /// with them. The window's lists are sorted from its own camera: a face
@@ -210,7 +217,13 @@ pub(crate) fn resort_blend(lists: &mut DrawLists, eye: Vec3) {
     }
     let distance = |c: &DrawCmd| eye.distance_squared(Vec3::new(c.bounds[0], c.bounds[1], c.bounds[2]));
     let mut order: Vec<usize> = (start..n).collect();
-    order.sort_by(|&a, &b| distance(&lists.blend[b]).total_cmp(&distance(&lists.blend[a])));
+    // the renderer draws the exact order's list from its end when it has to
+    // sort: it stays nearest first
+    let nearest_first = lists.blend_depth_mode == RiggedBlendDepth::Exact;
+    order.sort_by(|&a, &b| {
+        let (a, b) = if nearest_first { (b, a) } else { (a, b) };
+        distance(&lists.blend[b]).total_cmp(&distance(&lists.blend[a]))
+    });
     let permute = |v: &mut Vec<bool>| {
         if v.len() == n {
             let sorted: Vec<bool> = order.iter().map(|&i| v[i]).collect();
@@ -247,10 +260,12 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
     params.proj = job.proj;
     params.camera_pos = job.eye;
     params.fov_y = job.fov_y;
+    params.rain_look.fall_seen = job.fall_seen;
     params.photo_tile = Mat4::IDENTITY;
     params.photo_scale = 1.0;
     params.photo_context = crate::types::PhotoContext::None;
-    params.photo_job = false;
+    params.photo_job = None;
+    params.film_job = None;
     params.part_pick = None;
     // focused for the window's camera
     params.dof = None;
@@ -284,10 +299,12 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
         drawn: Vec::new(),
         drawn_forgotten: Vec::new(),
         capture: None,
+        memory_free: None,
         equirect: None,
         histogram: None,
         thumbnail: None,
         second_view: None,
+        present_gate: None,
         motion_cut: main.motion_cut,
         // (each renderer moves its weather memory once, the window's from
         // its own packet)
@@ -387,6 +404,18 @@ mod tests {
         // the flags follow their faces
         assert_eq!(lists.blend_glow, [false, false, false, false, true]);
         assert_eq!(lists.blend_double_sided, [false, true, true, false, false]);
+    }
+
+    #[test]
+    fn the_exact_order_stays_nearest_first_from_the_second_camera() {
+        let mut lists = DrawLists {
+            blend: vec![cmd(1, 0.0, 1.0), cmd(2, -5.0, 1.0), cmd(3, 5.0, 1.0)],
+            blend_depth: 1,
+            blend_depth_mode: RiggedBlendDepth::Exact,
+            ..Default::default()
+        };
+        resort_blend(&mut lists, Vec3::new(10.0, 0.0, 0.0));
+        assert_eq!(lists.blend.iter().map(|c| c.record).collect::<Vec<_>>(), [1, 3, 2]);
     }
 
     #[test]
@@ -490,5 +519,14 @@ mod tests {
             main.aa = aa;
             assert_eq!(picture_settings(main).aa, aa);
         }
+    }
+
+    #[test]
+    fn the_photo_window_compiles_nothing_for_the_second_view() {
+        let main = crate::types::RenderSettings {
+            photo_paths: true,
+            ..Default::default()
+        };
+        assert!(!picture_settings(main).photo_paths);
     }
 }

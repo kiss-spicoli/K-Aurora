@@ -299,13 +299,15 @@ impl MyLightsUi {
             floater.order = egui::Order::Foreground;
         }
         floater.show(ctx, p, open, |ui| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-                self.header(ui, p, world);
-                widgets::divider(ui, p);
-                self.list(ui, p, world);
-                widgets::divider(ui, p);
-                self.selected_light(ui, p, world, camera, images);
-            });
+            crate::ui::scroll_area::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    self.header(ui, p, world);
+                    widgets::divider(ui, p);
+                    self.list(ui, p, world);
+                    widgets::divider(ui, p);
+                    self.selected_light(ui, p, world, camera, images);
+                });
         });
         self.dialogs(ctx, p, world);
     }
