@@ -3,6 +3,7 @@
 
 use super::{LENS_FOV, accepts};
 use serde_json::{Map, Value};
+use std::collections::BTreeSet;
 
 /// What moves with the clock: held at the Reference's, so that two pictures
 /// of one view are equal.
@@ -125,6 +126,79 @@ fn changed(look: &Map<String, Value>, path: &str, new: &Value) -> Option<(String
     };
     let mut value = look.get(key)?.clone();
     replace(&mut value, &rest, new).then(|| (key.to_owned(), value))
+}
+
+/// One setting two sides of a comparison do not hold alike.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Row {
+    pub path: String,
+    /// The value on each side; None: that side does not set it (the draw
+    /// distance and the field of view).
+    pub left: Option<Value>,
+    pub right: Option<Value>,
+    /// Stated by a look and not loaded: this build cannot read it.
+    pub unreadable: bool,
+}
+
+/// What `left` and `right` (the differences of two looks from `base`) hold
+/// differently once loaded; `right` None: the Reference.
+pub fn rows(base: &Map<String, Value>, left: &Map<String, Value>, right: Option<&Map<String, Value>>) -> Vec<Row> {
+    let loaded = |stated: &Map<String, Value>| {
+        let (mut look, left_out) = over(base, base, base, stated);
+        for path in OPTIONAL.iter().filter(|path| !stated.contains_key(**path)) {
+            look.remove(*path);
+        }
+        (look, left_out)
+    };
+    let (ours, mut left_out) = loaded(left);
+    let theirs = match right {
+        Some(stated) => {
+            let (look, more) = loaded(stated);
+            left_out.extend(more);
+            look
+        }
+        // the Reference: what the look leaves alone is no difference
+        None => {
+            let mut look = base.clone();
+            for path in OPTIONAL.iter().filter(|path| !left.contains_key(**path)) {
+                look.remove(*path);
+            }
+            look
+        }
+    };
+    let mut found = Vec::new();
+    let keys: BTreeSet<&String> = ours.keys().chain(theirs.keys()).collect();
+    for key in keys {
+        walk(key, ours.get(key), theirs.get(key), &mut found);
+    }
+    left_out.sort();
+    left_out.dedup();
+    found.extend(left_out.into_iter().map(|path| Row {
+        left: left.get(&path).cloned(),
+        right: right.and_then(|stated| stated.get(&path)).cloned(),
+        path,
+        unreadable: true,
+    }));
+    found
+}
+
+fn walk(path: &str, left: Option<&Value>, right: Option<&Value>, found: &mut Vec<Row>) {
+    match (left, right) {
+        (Some(Value::Object(a)), Some(Value::Object(b))) => {
+            let keys: BTreeSet<&String> = a.keys().chain(b.keys()).collect();
+            for key in keys {
+                walk(&format!("{path}.{key}"), a.get(key), b.get(key), found);
+            }
+        }
+        (Some(a), Some(b)) if same(path, a, b) => {}
+        (None, None) => {}
+        _ => found.push(Row {
+            path: path.to_owned(),
+            left: left.cloned(),
+            right: right.cloned(),
+            unreadable: false,
+        }),
+    }
 }
 
 /// Take the person's own filter files out of the filters on the view.

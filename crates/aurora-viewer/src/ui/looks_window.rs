@@ -2,9 +2,12 @@
 //! sunlight against ambient light, and the user's saved looks (looks.rs).
 
 use super::widgets;
+use crate::looks::NotLoaded;
 use crate::looks::store::Store;
 use crate::settings::Settings;
 use crate::theme::Palette;
+use serde_json::Value;
+use std::collections::HashMap;
 
 const WINDOW_SIZE: egui::Vec2 = egui::vec2(340.0, 460.0);
 
@@ -19,6 +22,13 @@ pub struct State {
     pub sky_not_kept: bool,
     /// What the last save, load or delete could not do (set by the app).
     pub notice: Option<String>,
+    /// The saved look whose differences are shown.
+    comparing: Option<String>,
+    /// The saved look it is compared with; None: the Reference.
+    against: Option<String>,
+    /// Preferences' label of each setting, in `words_language`.
+    words: HashMap<String, String>,
+    words_language: String,
 }
 
 /// What the window asks for.
@@ -81,6 +91,16 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
     ui.add_space(8.0);
     widgets::divider(ui, p);
 
+    if let Some(name) = state.comparing.clone() {
+        differences(ui, p, s, store, state, &name);
+        return Outcome {
+            changed,
+            save,
+            apply,
+            delete,
+        };
+    }
+
     ui.strong(aurora_i18n::tr!("looks-saved"));
     ui.horizontal(|ui| {
         widgets::text_field(ui, true, &mut state.name, |b, _| {
@@ -127,6 +147,10 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
                     } else {
                         aurora_i18n::tr!("looks-delete")
                     };
+                    if ui.button(aurora_i18n::tr!("looks-differences")).clicked() {
+                        state.comparing = Some(name.clone());
+                        state.against = None;
+                    }
                     if ui.button(label).clicked() {
                         if asked {
                             delete = Some(name.clone());
@@ -144,5 +168,98 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
         save,
         apply,
         delete,
+    }
+}
+
+/// What the saved look `name` changes, against the Reference or another
+/// saved look.
+fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, state: &mut State, name: &str) {
+    let language = aurora_i18n::language().to_string();
+    if state.words.is_empty() || state.words_language != language {
+        state.words = crate::ui::options::describe_settings()
+            .into_iter()
+            .map(|(path, label, _)| (path, label))
+            .collect();
+        state.words_language = language;
+    }
+    ui.horizontal(|ui| {
+        if ui.button(aurora_i18n::tr!("looks-back")).clicked() {
+            state.comparing = None;
+        }
+        ui.strong(name);
+    });
+    let reference = aurora_i18n::tr!("looks-reference");
+    let other = state.against.clone().unwrap_or_else(|| reference.to_string());
+    ui.horizontal(|ui| {
+        ui.label(aurora_i18n::tr!("looks-compared-with"));
+        egui::ComboBox::from_id_salt("looks_against")
+            .selected_text(other.as_str())
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut state.against, None, reference.to_string());
+                for look in crate::looks::names(s, store) {
+                    if look != name {
+                        ui.selectable_value(&mut state.against, Some(look.clone()), look);
+                    }
+                }
+            });
+    });
+    widgets::divider(ui, p);
+    let found = match crate::looks::compare(s, store, name, state.against.as_deref()) {
+        Ok(found) => found,
+        Err(NotLoaded::Base(version)) => {
+            ui.weak(aurora_i18n::tr!("looks-unknown-reference", version = version.to_string()));
+            return;
+        }
+        Err(NotLoaded::Unknown) => {
+            // deleted while shown
+            state.comparing = None;
+            return;
+        }
+    };
+    if found.rows.is_empty() && !found.skies_differ {
+        ui.weak(aurora_i18n::tr!("looks-no-difference"));
+    }
+    crate::ui::scroll_area::ScrollArea::vertical()
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            if found.skies_differ {
+                ui.label(aurora_i18n::tr!("looks-skies-differ"));
+            }
+            for row in &found.rows {
+                ui.label(state.words.get(&row.path).unwrap_or(&row.path));
+                if row.unreadable {
+                    ui.weak(aurora_i18n::tr!("looks-unreadable"));
+                    continue;
+                }
+                for (side, value) in [(name, &row.left), (other.as_str(), &row.right)] {
+                    ui.weak(aurora_i18n::tr!("looks-value", look = side, value = shown(value.as_ref())));
+                }
+            }
+        });
+}
+
+/// A value as the list shows it.
+pub fn shown(value: Option<&Value>) -> String {
+    const LONGEST: usize = 40;
+    match value {
+        None => aurora_i18n::tr!("looks-not-set").to_string(),
+        Some(Value::Null) => aurora_i18n::tr!("looks-empty").to_string(),
+        Some(Value::Bool(true)) => aurora_i18n::tr!("looks-on").to_string(),
+        Some(Value::Bool(false)) => aurora_i18n::tr!("looks-off").to_string(),
+        Some(Value::Number(n)) => match n.as_f64() {
+            Some(x) if n.is_f64() => {
+                let text = format!("{x:.3}");
+                text.trim_end_matches('0').trim_end_matches('.').to_owned()
+            }
+            _ => n.to_string(),
+        },
+        Some(Value::String(text)) => text.clone(),
+        Some(other) => {
+            let text = other.to_string();
+            match text.char_indices().nth(LONGEST) {
+                Some((end, _)) => format!("{}…", &text[..end]),
+                None => text,
+            }
+        }
     }
 }

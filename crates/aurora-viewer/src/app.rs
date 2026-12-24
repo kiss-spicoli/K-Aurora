@@ -3140,6 +3140,22 @@ impl App {
                             true
                         }
                         LookVerb::Undo => self.undo_look(),
+                        LookVerb::Save(name) => {
+                            self.save_look(name);
+                            true
+                        }
+                        LookVerb::Delete(name) => {
+                            let known = crate::looks::names(&self.settings, &self.looks_store).contains(name);
+                            self.delete_look(name);
+                            known
+                        }
+                        LookVerb::Differences(name, other) => match self.list_differences(name, other.as_deref()) {
+                            Some(list) => {
+                                control.answer(&list);
+                                true
+                            }
+                            None => false,
+                        },
                     };
                     if known {
                         self.snapshots.settings_changed = true;

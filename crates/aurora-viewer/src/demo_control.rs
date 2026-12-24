@@ -49,6 +49,13 @@ pub enum LookVerb {
     Shared,
     /// What the last load replaced, or the load again (`undo_load`).
     Undo,
+    /// The look shown, kept under a name (`save`).
+    Save(String),
+    /// A saved look forgotten (`delete`).
+    Delete(String),
+    /// What a saved look changes (`compare`), against another one or the
+    /// Reference.
+    Differences(String, Option<String>),
 }
 
 /// What a `camera` line asks of the view. Units are in the names: compass
@@ -162,7 +169,19 @@ fn parse(line: &str) -> Result<Command, String> {
             ("shared", "") => Ok(Command::Look(LookVerb::Shared)),
             ("undo", "") => Ok(Command::Look(LookVerb::Undo)),
             ("apply", name) if !name.is_empty() => Ok(Command::Look(LookVerb::Apply(name.to_owned()))),
-            _ => Err("look reference on|off, look apply <name>, look shared, look undo".to_owned()),
+            ("save", name) if !name.is_empty() => Ok(Command::Look(LookVerb::Save(name.to_owned()))),
+            ("delete", name) if !name.is_empty() => Ok(Command::Look(LookVerb::Delete(name.to_owned()))),
+            ("differences", names) if !names.is_empty() => {
+                let (name, other) = match names.split_once('|') {
+                    Some((name, other)) => (name.trim(), Some(other.trim().to_owned())),
+                    None => (names, None),
+                };
+                Ok(Command::Look(LookVerb::Differences(name.to_owned(), other)))
+            }
+            _ => Err(
+                "look reference on|off, look apply|save|delete <name>, look differences <name> [| <other>], look shared, look undo"
+                    .to_owned(),
+            ),
         },
         "sky" => {
             let (field, value) = rest.split_once(' ').ok_or("sky <field> <json>")?;
@@ -620,6 +639,12 @@ mod tests {
         );
         assert_eq!(parse("look shared"), Ok(Command::Look(LookVerb::Shared)));
         assert_eq!(parse("look undo"), Ok(Command::Look(LookVerb::Undo)));
+        assert_eq!(parse("look save Mine"), Ok(Command::Look(LookVerb::Save("Mine".into()))));
+        assert_eq!(parse("look delete Mine"), Ok(Command::Look(LookVerb::Delete("Mine".into()))));
+        assert_eq!(
+            parse("look differences Mine | Harder sun"),
+            Ok(Command::Look(LookVerb::Differences("Mine".into(), Some("Harder sun".into()))))
+        );
         assert!(parse("look apply").is_err());
         assert!(parse("look reference").is_err());
         assert!(parse("look bogus").is_err());

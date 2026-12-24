@@ -29,6 +29,28 @@ impl App {
         self.panels.looks_state.notice = None;
     }
 
+    /// What a saved look changes, on one line (the `look differences` verb).
+    /// None: no such look.
+    pub(super) fn list_differences(&self, name: &str, other: Option<&str>) -> Option<String> {
+        use crate::ui::looks_window::shown;
+        let found = crate::looks::compare(&self.settings, &self.looks_store, name, other).ok()?;
+        let mut parts: Vec<String> = found
+            .rows
+            .iter()
+            .map(|row| {
+                if row.unreadable {
+                    format!("{}: unreadable", row.path)
+                } else {
+                    format!("{}: {} / {}", row.path, shown(row.left.as_ref()), shown(row.right.as_ref()))
+                }
+            })
+            .collect();
+        if found.skies_differ {
+            parts.push("sky: differs".to_owned());
+        }
+        Some(format!("differences {name}: {}", parts.join("; ")))
+    }
+
     /// Take in how the looks' files were written.
     pub(super) fn poll_looks(&mut self) {
         let (failed, changed) = crate::looks::written(&mut self.settings, &mut self.looks_store);

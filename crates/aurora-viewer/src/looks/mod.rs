@@ -411,6 +411,39 @@ pub fn written(s: &mut Settings, store: &mut Store) -> (Vec<store::Done>, bool) 
     (failed, changed)
 }
 
+/// What two saved looks, or a look and the Reference, do not hold alike.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Compared {
+    pub rows: Vec<differences::Row>,
+    /// The skies they were saved with are not the same.
+    pub skies_differ: bool,
+}
+
+/// Compare the saved look `name` with the saved look `other`, or with the
+/// Reference (None).
+pub fn compare(s: &Settings, store: &Store, name: &str, other: Option<&str>) -> Result<Compared, NotLoaded> {
+    let (version, left, sky) = stated(s, store, name)?;
+    let right = other.map(|other| stated(s, store, other)).transpose()?;
+    let base = base(version).ok_or(NotLoaded::Base(version))?;
+    // one version of the Reference for now: both sides are over it
+    let rows = differences::rows(&base, &left, right.as_ref().map(|(_, stated, _)| stated));
+    let skies_differ = sky != right.and_then(|(_, _, sky)| sky);
+    Ok(Compared { rows, skies_differ })
+}
+
+/// The version, differences and sky of a saved look: its file's, or those a
+/// save would state for one still in settings.json.
+fn stated(s: &Settings, store: &Store, name: &str) -> Result<(u32, Map<String, Value>, Option<String>), NotLoaded> {
+    if let Some(look) = store.get(name) {
+        base(look.base).ok_or(NotLoaded::Base(look.base))?;
+        return Ok((look.base, look.differences.clone(), look.sky.clone()));
+    }
+    let look = s.looks.get(name).ok_or(NotLoaded::Unknown)?;
+    let base = base(REFERENCE_VERSION).ok_or(NotLoaded::Base(REFERENCE_VERSION))?;
+    let found = differences::between(&base, &look.values);
+    Ok((REFERENCE_VERSION, found, look.sky.clone()))
+}
+
 /// Forget the saved look `name`.
 pub fn delete(s: &mut Settings, store: &mut Store, name: &str) {
     store.remove(name);
@@ -821,6 +854,25 @@ mod tests {
     }
 
     #[test]
+    fn looks_are_compared_with_the_reference_and_each_other() {
+        let (mut s, mut store) = (Settings::default(), memory());
+        set_reference(&mut s, true);
+        save(&s, &mut store, "Plain", None);
+        s.exposure = 1.5;
+        s.weather.fog_density = 0.9;
+        s.draw_distance = 64.0;
+        save(&s, &mut store, "Fog", None);
+        let paths = |found: Compared| found.rows.into_iter().map(|row| row.path).collect::<Vec<_>>();
+        assert!(paths(compare(&s, &store, "Plain", None).unwrap()).is_empty());
+        let changed = ["draw_distance", "exposure", "weather.fog_density"];
+        assert_eq!(paths(compare(&s, &store, "Fog", None).unwrap()), changed);
+        let found = compare(&s, &store, "Plain", Some("Fog")).unwrap();
+        assert_eq!(found.rows[0].left, None);
+        assert_eq!(paths(found), changed);
+        assert_eq!(compare(&s, &store, "Gone", None), Err(NotLoaded::Unknown));
+    }
+
+    #[test]
     fn a_look_without_differences_is_the_reference() {
         let (mut s, mut store) = (Settings::default(), memory());
         set_reference(&mut s, true);
@@ -900,6 +952,8 @@ mod tests {
             ]
         );
         assert_eq!((s.exposure, s.sun_gain, s.weather.precipitation_on), (1.5, 1.0, false));
+        let rows = compare(&s, &store, "New", None).unwrap().rows;
+        assert_eq!(rows.iter().filter(|row| row.unreadable).count(), skipped.len());
         store.put(LookFile { base: 2, ..look });
         s.exposure = 0.7;
         assert_eq!(apply(&mut s, &store, "New"), Err(NotLoaded::Base(2)));
