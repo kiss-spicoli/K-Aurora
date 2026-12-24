@@ -582,6 +582,55 @@ pub fn targets_refused() -> bool {
     until.is_some_and(|t| Instant::now() < t)
 }
 
+/// `AURORA_GPU_REJECT_FRAMES=<n>[,<meshes to skip>][,apart]` (testing): the
+/// submit of the next `n` frames that bring new meshes is rejected, as a
+/// frame the video memory refused. `Some(apart)` for such a frame; `apart`
+/// sends the meshes on their own before it.
+pub(crate) fn reject_frame(meshes: u32) -> Option<bool> {
+    static LEFT: OnceLock<Mutex<(u32, u32, bool)>> = OnceLock::new();
+    if meshes == 0 {
+        return None;
+    }
+    let state = LEFT.get_or_init(|| Mutex::new(parse_reject(&std::env::var("AURORA_GPU_REJECT_FRAMES").unwrap_or_default())));
+    let mut s = state.lock().ok()?;
+    if s.0 == 0 {
+        return None;
+    }
+    if s.1 > 0 {
+        s.1 = s.1.saturating_sub(meshes);
+        return None;
+    }
+    s.0 -= 1;
+    log::warn!(
+        "AURORA_GPU_REJECT_FRAMES: a frame bringing {meshes} meshes is rejected{}",
+        if s.2 { ", the meshes sent apart" } else { "" }
+    );
+    Some(s.2)
+}
+
+/// `<n>[,<meshes to skip>][,apart]` of `AURORA_GPU_REJECT_FRAMES`.
+fn parse_reject(value: &str) -> (u32, u32, bool) {
+    let mut numbers = value.split(',').filter_map(|v| v.trim().parse().ok());
+    let count = numbers.next().unwrap_or(0);
+    (count, numbers.next().unwrap_or(0), value.split(',').any(|v| v.trim() == "apart"))
+}
+
+/// A command buffer wgpu refuses to run: the submit that holds it is
+/// rejected whole.
+pub(crate) fn invalid_commands(device: &wgpu::Device) -> wgpu::CommandBuffer {
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("AURORA_GPU_REJECT_FRAMES"),
+        size: 16,
+        usage: wgpu::BufferUsages::VERTEX,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("AURORA_GPU_REJECT_FRAMES"),
+    });
+    encoder.copy_buffer_to_buffer(&buffer, 0, &buffer, 8, 8); // neither copy usage is there
+    encoder.finish()
+}
+
 /// `AURORA_GPU_OOM_FIRST_USE=<seconds>`: for that long after the first
 /// target made on first use (the selection outline, the depth of field, a
 /// photo look, RLVa's spheres, the rigged blend depth…), every such target

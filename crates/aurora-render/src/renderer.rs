@@ -23093,6 +23093,14 @@ impl Backend {
             );
             encoder.finish()
         });
+        // AURORA_GPU_REJECT_FRAMES: this submit is rejected (testing)
+        let mut upload_cmds = upload_cmds;
+        if let Some(apart) = crate::gpu_alloc::reject_frame(frame_uploads.meshes) {
+            if apart {
+                crate::device_lost::submit_tracked(&self.lost, &self.queue, index, upload_cmds.take());
+            }
+            extra_cmds.push(crate::gpu_alloc::invalid_commands(&self.device));
+        }
         // (noted for the line of a device loss, device_lost.rs)
         let errors = crate::device_lost::gpu_errors();
         let submission = crate::device_lost::submit_tracked(
