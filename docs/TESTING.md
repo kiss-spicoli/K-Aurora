@@ -6632,6 +6632,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_GPU_OOM_FIRST_USE=<seconds>` | Video memory full for the targets made on first use (selection outline, depth of field, photo look, RLVa, TAA history), that long |
 | `AURORA_GPU_OOM_STILL=1` | Video memory full for the constants of a photo's later traced rounds |
 | `AURORA_GPU_OOM_BLAS=<seconds>[,<after>]` | Video memory full for the ray tracer's acceleration structures, that long, from the first one or `after` seconds |
+| `AURORA_GPU_REJECT_FRAMES=<n>[,<meshes>][,apart]` | The submit of `n` frames that bring new meshes is rejected, as a full video memory does, the first `meshes` meshes let through; `apart`: their meshes are sent on their own before |
 | `AURORA_DEMO_TURN=<degrees per second>[,<s turning>[,<s still>]]` | Fast camera turns, again and again |
 
 ### Details

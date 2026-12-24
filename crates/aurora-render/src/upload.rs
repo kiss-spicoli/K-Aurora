@@ -788,6 +788,8 @@ pub struct UploadQueue {
     /// Bytes of the copies recorded since [`Self::take_copied`]
     /// (AURORA_PROFILE).
     copied: u64,
+    /// Meshes whose copies wait in `encoder` (`gpu_alloc::reject_frame`).
+    pub(crate) meshes: u32,
 }
 
 impl UploadQueue {
@@ -800,6 +802,7 @@ impl UploadQueue {
             pool: StagingPool::sized(device, size),
             encoder: None,
             copied: 0,
+            meshes: 0,
         }
     }
 
@@ -875,6 +878,7 @@ impl UploadQueue {
     /// `then` (an arena growth or another copy that must see them): recorded
     /// in the frame's journal, after the writes made so far.
     pub fn flush(&mut self, writes: &mut GpuWrites, then: Option<wgpu::CommandEncoder>) {
+        self.meshes = 0;
         writes.submit(self.encoder.take().into_iter().chain(then).collect());
     }
 
@@ -892,6 +896,7 @@ impl UploadQueue {
             encoder: self.encoder.take(),
             recycle: self.pool.take_recyclable(),
             returned: self.pool.returned.clone(),
+            meshes: std::mem::take(&mut self.meshes),
         }
     }
 }
@@ -901,6 +906,8 @@ pub struct FrameUploads {
     encoder: Option<wgpu::CommandEncoder>,
     recycle: Vec<Arc<Chunk>>,
     returned: Returned,
+    /// Meshes whose copies `encoder` holds.
+    pub(crate) meshes: u32,
 }
 
 impl FrameUploads {
@@ -911,6 +918,7 @@ impl FrameUploads {
             encoder: None,
             recycle: Vec::new(),
             returned: self.returned.clone(),
+            meshes: 0,
         }
     }
     /// The recorded copies: first command buffer of the frame's submit.
