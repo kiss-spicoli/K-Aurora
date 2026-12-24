@@ -321,7 +321,7 @@ pub fn save(s: &mut Settings, name: &str, sky: Option<String>) {
     }
     let mut values = if reference_on(s) { read(s) } else { read(&s.to_saved()) };
     // the field of view is optional in a saved look: one left at the default
-    // is not stated, so applying the look keeps the field of view then shown
+    // is not stated (`apply` says what is then shown)
     // (with room for the last bit of a zoom in and back out)
     let default = f64::from(crate::camera::DEFAULT_FOV);
     if values
