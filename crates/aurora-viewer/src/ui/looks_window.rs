@@ -3,7 +3,7 @@
 
 use super::widgets;
 use crate::looks::store::Store;
-use crate::looks::{Compared, NotLoaded};
+use crate::looks::{Compared, NotLoaded, SavedLook};
 use crate::settings::Settings;
 use crate::theme::Palette;
 use serde_json::Value;
@@ -34,8 +34,9 @@ pub struct State {
     compared: Option<(Comparison, Result<Compared, NotLoaded>)>,
 }
 
-/// The looks compared and the store's revision.
-type Comparison = (String, Option<String>, u64);
+/// What a comparison was worked out of: the looks compared, the files'
+/// revision, and the two as settings.json holds them, where older ones are.
+type Comparison = (String, Option<String>, u64, [Option<SavedLook>; 2]);
 
 /// What the window asks for.
 #[derive(Debug, Default)]
@@ -214,8 +215,17 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
         ui.weak(notice);
     }
     widgets::divider(ui, p);
-    let key = (name.to_owned(), state.against.clone(), store.revision());
-    if state.compared.as_ref().is_none_or(|(of, _)| *of != key) {
+    let older = [Some(name), state.against.as_deref()].map(|look| look.and_then(|look| s.looks.get(look)));
+    let same = state.compared.as_ref().is_some_and(|((left, right, revision, held), _)| {
+        left == name && *right == state.against && *revision == store.revision() && held.iter().map(Option::as_ref).eq(older)
+    });
+    if !same {
+        let key = (
+            name.to_owned(),
+            state.against.clone(),
+            store.revision(),
+            older.map(|look| look.cloned()),
+        );
         let found = crate::looks::compare(s, store, name, state.against.as_deref());
         state.compared = Some((key, found));
     }

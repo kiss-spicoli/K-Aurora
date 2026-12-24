@@ -159,11 +159,6 @@ impl App {
         let (tx, rx) = std::sync::mpsc::channel();
         self.settings_backup.0 = Some(rx);
         crate::saves::change(config.join("settings-backup-restore"), move || {
-            crate::looks::store::Store::wait(&looks_folder, std::time::Duration::from_secs(10));
-            if look_failures.load(std::sync::atomic::Ordering::SeqCst) > failed_before {
-                log::warn!("settings backup: looks not all written");
-                failed = true;
-            }
             if parts.skin
                 && let Err(e) = backup.write_skin(&config)
             {
@@ -177,6 +172,14 @@ impl App {
                         log::warn!("settings backup: account files not all restored ({e})");
                         failed = true;
                     }
+                }
+            }
+            // last, so that a slow look file holds up nothing else
+            if parts.settings {
+                let written = crate::looks::store::Store::wait(&looks_folder, std::time::Duration::from_secs(10));
+                if !written || look_failures.load(std::sync::atomic::Ordering::SeqCst) > failed_before {
+                    log::warn!("settings backup: looks not all written");
+                    failed = true;
                 }
             }
             log::info!(

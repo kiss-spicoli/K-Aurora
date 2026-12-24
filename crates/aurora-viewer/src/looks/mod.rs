@@ -497,7 +497,8 @@ pub fn apply(s: &mut Settings, store: &Store, name: &str) -> Result<Vec<String>,
                 s.camera.fov = fov as f32;
             }
             let mut values = look.values.clone();
-            differences::keep_private(&mut values, &shown);
+            // the person's, not what was shown: the Reference holds none
+            differences::keep_private(&mut values, &read(s));
             write(s, &values);
         }
     });
@@ -887,6 +888,20 @@ mod tests {
         apply(&mut s, &store, "Old").unwrap();
         assert!(s.motion_blur.enabled);
         assert_eq!(s.weather.debris_pictures_paper.len(), 1);
+        // loaded over the Reference, which holds none of them
+        set_reference(&mut s, true);
+        apply(&mut s, &store, "Old").unwrap();
+        assert_eq!(s.weather.debris_pictures_paper.len(), 1);
+    }
+
+    #[test]
+    fn an_older_looks_unreadable_value_is_named_as_such() {
+        let (mut s, store) = (Settings::default(), memory());
+        let mut look = older_look(&s);
+        look.values.insert("tonemapper".into(), serde_json::json!("of a newer build"));
+        s.looks.insert("Old".into(), look);
+        let rows = compare(&s, &store, "Old", None).unwrap().rows;
+        assert!(rows.iter().any(|row| row.path == "tonemapper" && row.unreadable), "{rows:?}");
     }
 
     #[test]

@@ -131,8 +131,11 @@ impl Store {
                 Some(path) => path.clone(),
                 None => self.free_path(&dir, &name),
             };
-            let others: Vec<PathBuf> = paths.drain(..).filter(|path| *path != to).collect();
-            paths.push(to.clone());
+            // a duplicate stays listed, so that a delete takes it too
+            let others: Vec<PathBuf> = paths.iter().filter(|path| **path != to).cloned().collect();
+            if paths.is_empty() {
+                paths.push(to.clone());
+            }
             (dir, to, others)
         });
         let bytes = serde_json::to_vec_pretty(&look);
@@ -148,9 +151,17 @@ impl Store {
         crate::saves::in_turn(dir.clone(), move || {
             let result = bytes.map_err(std::io::Error::from).and_then(|bytes| {
                 std::fs::create_dir_all(&dir)?;
-                crate::atomic_file::write(&to, &bytes)?;
-                others.iter().try_for_each(|path| delete(path))
+                crate::atomic_file::write(&to, &bytes)
             });
+            // the look is saved once its own file, the one read first, is:
+            // a duplicate left behind does not undo that
+            if result.is_ok() {
+                for path in &others {
+                    if let Err(e) = delete(path) {
+                        log::warn!("looks: a second file of a look stays: {e}");
+                    }
+                }
+            }
             if result.is_err() {
                 failures.fetch_add(1, Ordering::SeqCst);
             }
@@ -175,7 +186,9 @@ impl Store {
         let (done, name) = (self.sender(), name.to_owned());
         let (serial, failures) = self.ask(&name);
         crate::saves::in_turn(dir, move || {
-            let result = paths.iter().try_for_each(|path| delete(path));
+            // the file read first goes last: a failure on the way leaves it,
+            // and with it the look as it is held
+            let result = paths.iter().rev().try_for_each(|path| delete(path));
             if result.is_err() {
                 failures.fetch_add(1, Ordering::SeqCst);
             }
@@ -226,11 +239,9 @@ impl Store {
     }
 
     /// Until the files are written, `timeout` at most: before they are read
-    /// back.
-    pub fn wait(dir: &Path, timeout: Duration) {
-        if !crate::saves::wait_for(dir, timeout) {
-            log::warn!("looks: files still being written");
-        }
+    /// back. False: some are not yet written.
+    pub fn wait(dir: &Path, timeout: Duration) -> bool {
+        crate::saves::wait_for(dir, timeout)
     }
 
     fn sender(&mut self) -> Sender<Done> {

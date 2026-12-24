@@ -3130,8 +3130,8 @@ impl App {
                 Command::Look(crate::demo_control::LookVerb::Differences(name, other)) => {
                     // a question: one line, and nothing changes
                     match self.list_differences(&name, other.as_deref()) {
-                        Some(list) => control.answer(&format!("ok look {list}")),
-                        None => control.answer(&format!("error look differences {name}: no such look")),
+                        Ok(list) => control.answer(&format!("ok look {list}")),
+                        Err(e) => control.answer(&format!("error look differences {name}: {e}")),
                     }
                 }
                 Command::Look(verb) => {

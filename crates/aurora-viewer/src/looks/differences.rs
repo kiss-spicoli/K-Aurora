@@ -1,7 +1,8 @@
 //! A look as what differs from a version of the Reference. A difference names
 //! a setting, or a member of one (`weather.fog_density`, `camera.fov`).
 
-use super::{LENS_FOV, accepts};
+use super::{LENS_FOV, accepts, read, write};
+use crate::settings::Settings;
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
 
@@ -173,41 +174,25 @@ pub fn side(base: &Map<String, Value>, stated: &Map<String, Value>) -> Side {
 /// An older look, which states every value it was saved with and loads all
 /// of them but the private ones.
 pub fn older_side(base: &Map<String, Value>, values: &Map<String, Value>) -> Side {
-    let mut look = base.clone();
-    for (key, value) in values {
-        match look.get_mut(key) {
-            Some(into) => lay(into, value),
-            None => {
-                look.insert(key.clone(), value.clone());
-            }
-        }
-    }
+    // written and read back, as loading it does: a member an older build's
+    // group lacks takes its default, and what cannot be read is left out
+    let mut loaded = Settings::default();
+    write(&mut loaded, base);
+    write(&mut loaded, values);
+    let mut look = read(&loaded);
     keep_private(&mut look, base);
+    let left_out: Vec<String> = values
+        .iter()
+        .filter(|(key, value)| !accepts(key, value))
+        .map(|(key, _)| key.clone())
+        .collect();
     for path in OPTIONAL.iter().filter(|path| !values.contains_key(**path)) {
         look.remove(*path);
     }
     Side {
         look,
-        left_out: Vec::new(),
-        stated: Map::new(),
-    }
-}
-
-/// `value` over `into`, member by member: an older build's groups lack the
-/// newer members.
-fn lay(into: &mut Value, value: &Value) {
-    match (into, value) {
-        (Value::Object(into), Value::Object(value)) => {
-            for (key, value) in value {
-                match into.get_mut(key) {
-                    Some(into) => lay(into, value),
-                    None => {
-                        into.insert(key.clone(), value.clone());
-                    }
-                }
-            }
-        }
-        (into, value) => *into = value.clone(),
+        left_out,
+        stated: values.clone(),
     }
 }
 

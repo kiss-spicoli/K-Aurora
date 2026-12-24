@@ -30,10 +30,17 @@ impl App {
     }
 
     /// What a saved look changes, on one line (the `look differences` verb).
-    /// None: no such look.
-    pub(super) fn list_differences(&self, name: &str, other: Option<&str>) -> Option<String> {
+    /// An error says why there is no list.
+    pub(super) fn list_differences(&self, name: &str, other: Option<&str>) -> Result<String, String> {
         use crate::ui::looks_window::shown;
-        let found = crate::looks::compare(&self.settings, &self.looks_store, name, other).ok()?;
+        let found = crate::looks::compare(&self.settings, &self.looks_store, name, other).map_err(|e| match e {
+            NotLoaded::Unknown => {
+                let known = crate::looks::names(&self.settings, &self.looks_store);
+                let missing = other.filter(|_| known.iter().any(|look| look == name)).unwrap_or(name);
+                format!("{missing}: no such look")
+            }
+            NotLoaded::Base(version) => format!("Reference version {version} is not in this build"),
+        })?;
         let mut parts: Vec<String> = found
             .rows
             .iter()
@@ -48,7 +55,7 @@ impl App {
         if found.skies_differ {
             parts.push("sky: differs".to_owned());
         }
-        Some(format!("differences {name}: {}", parts.join("; ")))
+        Ok(format!("differences {name}: {}", parts.join("; ")))
     }
 
     /// Take in how the looks' files were written.
