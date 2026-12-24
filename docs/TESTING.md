@@ -11387,9 +11387,10 @@ Viewer's upload window.
   `AURORA_CAPTURE_EXIT`, so that the quit is the viewer's own).
 - **`AURORA_DEMO_SCENES=restore`** (`app/scenes.rs`), a launch after `=1`
   with the same demo folder: at frame 700 "Demo view", read from its file,
-  is restored under a draw distance setting of 128 m, at 840 it is left, and
-  the viewer quits at 970. The log gives the file and the view before,
-  restored and left. Stills: `AURORA_CAPTURE_FRAMES=690,820,950`.
+  is restored under a draw distance setting of 128 m, then left by Escape
+  with the window open (840) and closed (960) and by the window's button
+  (1060); the viewer quits at 1150. The log gives the file and the view each
+  time. Stills: `AURORA_CAPTURE_FRAMES=690,820,890,1120`.
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
   `ui/spelling.rs`): `1` puts "Helo, I will teleport to the sandbox with
   my frends" in the chat bar and "Teh avatar is waiting at the landng

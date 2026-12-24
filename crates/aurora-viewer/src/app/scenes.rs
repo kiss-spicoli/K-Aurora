@@ -4,6 +4,7 @@
 
 use super::App;
 use crate::camera::free::HeldLens;
+use crate::keybinds::Input;
 use crate::scenes::{
     self, AvatarLocation, CameraLocation, CameraSpecification, FORMAT, Invalid, LocalOnlyContent, Refused, Request, Scene,
 };
@@ -94,22 +95,29 @@ impl App {
         }
         let spec = &scene.camera_specification;
         let at = &spec.camera_location;
-        let here = self
+        // the connected regions of that name, each with its grid if known
+        let named: Vec<_> = self
             .world
             .regions
             .values()
             .filter(|r| r.name.to_lowercase() == at.sim.to_lowercase())
-            .find(|r| {
+            .map(|r| {
                 let grid = self.world.grid_of(r.handle);
-                scenes::grid_id(&self.settings.grid, &self.settings.custom_login_uri, grid.as_deref()).as_ref() == Some(&at.grid)
+                let grid = scenes::grid_id(&self.settings.grid, &self.settings.custom_login_uri, grid.as_deref());
+                (r.handle, r.name.clone(), grid)
             })
-            .map(|r| r.handle);
-        let Some(offset) = here.and_then(|handle| self.world.region_offset(handle)) else {
-            return Err(tr!("scenes-restore-elsewhere", region = at.sim.as_str()));
-        };
-        if self.world.rlva_hides_region(&at.sim) {
+            .collect();
+        // before anything that would name the region
+        if named.iter().any(|(_, name, _)| self.world.rlva_hides_region(name)) {
             return Err(tr!("scenes-restore-hidden").to_owned());
         }
+        let here = named.iter().find(|(_, _, grid)| grid.as_ref() == Some(&at.grid));
+        let Some(offset) = here.and_then(|(handle, ..)| self.world.region_offset(*handle)) else {
+            if named.iter().any(|(_, _, grid)| grid.is_none()) {
+                return Err(tr!("scenes-refused-grid").to_owned());
+            }
+            return Err(tr!("scenes-restore-elsewhere", region = at.sim.as_str()));
+        };
         let o = spec.camera_orientation;
         let mouselook = self.camera.mouselook();
         self.camera.hold_view(
@@ -335,11 +343,28 @@ impl App {
     }
 
     /// AURORA_DEMO_SCENES=restore, a launch after =1: "Demo view" is read
-    /// from its file and restored under another draw distance setting, then
-    /// left, then the viewer quits. The log gives the view each time.
+    /// from its file and restored under another draw distance setting and
+    /// from the front of the avatar, then left three ways: Escape with the
+    /// window open, Escape with it closed, and the window's button.
     fn scenes_restore_demo(&mut self, size: (u32, u32)) {
         // a setting that differs from the Scene's, in memory only
         const OWN: f32 = 128.0;
+        let restore = |app: &mut App| {
+            let found = app.scene_store.entries().iter().find(|e| e.scene.name == "Demo view");
+            match found.map(|e| (e.file.clone(), serde_json::to_string(&e.scene).unwrap_or_default())) {
+                Some((file, json)) => {
+                    log::info!("demo scenes: file {file} {json}");
+                    app.scenes_action(Action::Restore { file }, size);
+                }
+                None => log::warn!("demo scenes: Demo view is missing"),
+            }
+        };
+        // the key as the keyboard gives it, bindings and all
+        let escape = |app: &mut App| {
+            let key = Input::key(winit::keyboard::KeyCode::Escape);
+            app.on_input(key.clone(), true);
+            app.on_input(key, false);
+        };
         match self.frame_count {
             600 => {
                 crate::ui::widgets::place_floater(
@@ -353,31 +378,42 @@ impl App {
             640 => {
                 self.demo_own_draw_distance = Some(self.settings.draw_distance);
                 self.settings.draw_distance = OWN;
-                // another side of the avatar, so that restoring moves the
-                // camera and turns it, not only its lens
-                self.switch_camera_view(crate::camera::CameraPreset::Side);
+                // so that restoring moves and turns the camera, not only
+                // its lens
+                self.switch_camera_view(crate::camera::CameraPreset::Front);
             }
             700 => {
                 self.log_demo_view("before", size);
-                let found = self.scene_store.entries().iter().find(|e| e.scene.name == "Demo view");
-                match found.map(|e| (e.file.clone(), serde_json::to_string(&e.scene).unwrap_or_default())) {
-                    Some((file, json)) => {
-                        log::info!("demo scenes: file {file} {json}");
-                        self.scenes_action(Action::Restore { file }, size);
-                    }
-                    None => log::warn!("demo scenes: Demo view is missing"),
-                }
+                restore(self);
             }
             800 => self.log_demo_view("restored", size),
-            840 => self.scenes_action(Action::Leave, size),
-            940 => self.log_demo_view("left", size),
+            840 => escape(self),
+            900 => {
+                self.log_demo_view("escaped", size);
+                restore(self);
+            }
+            920 => self.panels.scenes = false,
             960 => {
+                self.log_demo_view("restored again", size);
+                escape(self);
+            }
+            1020 => {
+                self.log_demo_view("escaped, window closed", size);
+                self.panels.scenes = true;
+                restore(self);
+            }
+            1060 => {
+                self.log_demo_view("restored for the button", size);
+                self.scenes_action(Action::Leave, size);
+            }
+            1120 => self.log_demo_view("left", size),
+            1140 => {
                 self.switch_camera_view(crate::camera::CameraPreset::Rear);
                 if let Some(own) = self.demo_own_draw_distance.take() {
                     self.settings.draw_distance = own;
                 }
             }
-            970 => {
+            1150 => {
                 log::info!("demo scenes: quitting");
                 self.confirm_exit(crate::ui::exit::Action::Quit);
             }

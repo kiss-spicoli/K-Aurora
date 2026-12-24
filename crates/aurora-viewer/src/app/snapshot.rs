@@ -3258,6 +3258,7 @@ LUT_3D_SIZE {n}
                 self.flush_build();
             } else if self.camera.free().is_some() {
                 self.snapshots.ui.free.on = false;
+                self.camera.release_hold();
                 self.photo_free_camera();
             } else if self.camera.mouselook() {
                 self.toggle_mouselook();
@@ -3276,7 +3277,8 @@ LUT_3D_SIZE {n}
             return true;
         }
         if self.camera.free().is_some() {
-            if crate::snapshot::viewfinder::escape_resets_camera(self.panels.snapshot, self.director.free) {
+            // a restored Scene is left for the view before it, not reset
+            if self.camera.held().is_none() && crate::snapshot::viewfinder::escape_resets_camera(self.panels.snapshot, self.director.free) {
                 return false;
             }
             self.snapshots.ui.free.on = false;
