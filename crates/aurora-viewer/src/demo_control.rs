@@ -724,6 +724,16 @@ mod tests {
         );
         assert_eq!(parse("look shared"), Ok(Command::Look(LookVerb::Shared)));
         assert_eq!(parse("look undo"), Ok(Command::Look(LookVerb::Undo)));
+        assert_eq!(parse("look state"), Ok(Command::Look(LookVerb::State)));
+        assert_eq!(parse("look time 1"), Ok(Command::Look(LookVerb::Time(1))));
+        assert_eq!(parse("look lights on"), Ok(Command::Look(LookVerb::Lights(true))));
+        assert_eq!(parse("look answer skip"), Ok(Command::Look(LookVerb::Answer(Some(None)))));
+        assert_eq!(parse("look answer cancel"), Ok(Command::Look(LookVerb::Answer(None))));
+        assert_eq!(
+            parse("look answer save My sky"),
+            Ok(Command::Look(LookVerb::Answer(Some(Some("My sky".into())))))
+        );
+        assert!(parse("look time 9").is_err());
         assert_eq!(parse("look save Mine"), Ok(Command::Look(LookVerb::Save("Mine".into()))));
         assert_eq!(parse("look delete Mine"), Ok(Command::Look(LookVerb::Delete("Mine".into()))));
         assert_eq!(

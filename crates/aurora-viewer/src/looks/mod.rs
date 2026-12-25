@@ -762,6 +762,30 @@ mod tests {
     }
 
     #[test]
+    fn a_setting_changed_and_put_back_is_the_reference_again() {
+        let mut s = Settings {
+            exposure: 0.7,
+            sun_gain: 1.3,
+            time_of_day: 3,
+            ..Default::default()
+        };
+        set_reference(&mut s, true);
+        assert!(!changed_from_reference(&s), "just switched on");
+        // the app: no time button under the Reference's own sky
+        (s.reference_sky, s.time_of_day) = (true, 0);
+        assert!(!changed_from_reference(&s), "no preset is the Reference's value");
+        let gain = s.sun_gain;
+        s.sun_gain = 1.5;
+        assert!(changed_from_reference(&s));
+        s.sun_gain = gain;
+        assert!(!changed_from_reference(&s));
+        // saved as it is: nothing of the person's is in the look
+        let mut store = Store::default();
+        save(&s, &mut store, "Plain", None, None);
+        assert_eq!(store.get("Plain").unwrap().differences, Map::new());
+    }
+
+    #[test]
     fn switching_off_gives_the_users_look_back() {
         let mut s = Settings {
             exposure: 0.7,

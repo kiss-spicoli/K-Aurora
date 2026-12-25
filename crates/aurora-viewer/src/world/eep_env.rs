@@ -2902,6 +2902,25 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn the_reference_lights_no_time_button_and_each_one_draws_its_sky() {
+        let mut sel = arrived(1.1);
+        sel.take_reference(0);
+        assert_eq!(sel.local_preset(), 0);
+        // the panels' time of day follows, and that alone changes nothing
+        let mut time = 0;
+        sel.sync_time_of_day(&mut time);
+        assert!(sel.local_is_reference());
+        // what opening Personal Lighting does
+        sel.capture_personal();
+        assert!(sel.local_is_reference());
+        for preset in 1..=4 {
+            sel.set_time_of_day(preset);
+            assert_eq!(sel.local_preset(), preset);
+            assert!(!sel.local_is_reference(), "preset {preset}");
+        }
+    }
+
+    #[test]
     fn a_parcels_environment_gives_way_to_what_came_before_on_leaving() {
         let mut sel = arrived(1.1);
         // picked and saved here: leaving brings back the sky of the arrival
