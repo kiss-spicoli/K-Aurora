@@ -4,14 +4,22 @@
 //! does not set, the person's own among it, whatever the file says.
 
 use super::store::{FORMAT, LookFile, Store};
-use super::{NotLoaded, REFERENCE_VERSION, base, differences, names, parse_sky, parse_water, reference_environment};
+use super::{NotLoaded, REFERENCE_VERSION, base, differences, names, parse_sky, parse_water, read, reference_environment, write};
 use crate::settings::Settings;
+use crate::world::night_sky::SkyPlace;
 use aurora_llsd::Llsd;
 use std::io::Read;
 use std::path::Path;
 
 /// A file larger than this is no look.
 const MAX_BYTES: u64 = 1 << 20;
+
+/// The longest name a file may give a look, in characters.
+const NAME_MAX: usize = 64;
+
+/// Where the person typed they are, for the night sky: in no file. A named
+/// place gives its own again when the look is loaded.
+const WHERE: &[&str] = &["night_sky_latitude", "night_sky_longitude"];
 
 const SKY_TEXTURES: &[&str] = &["sun_id", "moon_id", "cloud_id", "rainbow_id", "halo_id", "bloom_id"];
 const WATER_TEXTURES: &[&str] = &["normal_map"];
@@ -41,11 +49,32 @@ fn shared_map(text: &str, mut written: Llsd, textures: &[&str]) -> Option<String
     Some(aurora_llsd::to_notation(&map))
 }
 
+/// `name` on one line, without control characters and of bounded length.
+fn plain_name(name: &str) -> String {
+    let name: String = name.trim().chars().filter(|c| !c.is_control()).take(NAME_MAX).collect();
+    name.trim().to_owned()
+}
+
 /// The look as a file may carry it, and the settings it states that this
 /// leaves out.
 fn for_sharing(look: LookFile) -> Result<(LookFile, Vec<String>), NotLoaded> {
     let base = base(look.base).ok_or(NotLoaded::Base(look.base))?;
     let (values, mut left_out) = differences::over(&base, &base, &base, &look.differences);
+    // within the ranges settings.json is held to when it is read
+    let mut held = Settings::default();
+    write(&mut held, &values);
+    let mut differences = differences::between(&base, &read(&held.sanitized()));
+    let typed = serde_json::to_value(SkyPlace::Custom).ok();
+    if typed.is_some() && differences.get("night_sky_place") == typed.as_ref() {
+        differences.remove("night_sky_place");
+        left_out.push("night_sky_place".to_owned());
+    }
+    for path in WHERE {
+        // a named place's own are no one's secret, and need no mention
+        if differences.remove(*path).is_some() && !differences.contains_key("night_sky_place") {
+            left_out.push((*path).to_owned());
+        }
+    }
     left_out.sort();
     left_out.dedup();
     // one this build cannot read is not passed on
@@ -62,9 +91,9 @@ fn for_sharing(look: LookFile) -> Result<(LookFile, Vec<String>), NotLoaded> {
         .and_then(|text| shared_map(text, water.settings_llsd(), WATER_TEXTURES));
     let shared = LookFile {
         format: FORMAT,
-        name: look.name.trim().to_owned(),
+        name: plain_name(&look.name),
         base: look.base,
-        differences: differences::between(&base, &values),
+        differences,
         sky,
         water,
     };
@@ -105,7 +134,7 @@ pub fn import(bytes: &[u8], s: &Settings, store: &mut Store) -> Result<(String, 
     let look = (bytes.len() as u64 <= MAX_BYTES)
         .then(|| serde_json::from_slice::<LookFile>(bytes).ok())
         .flatten()
-        .filter(|look| look.format == FORMAT && !look.name.trim().is_empty())
+        .filter(|look| look.format == FORMAT && !plain_name(&look.name).is_empty())
         .ok_or(NotImported::NotALook)?;
     let version = look.base;
     let (mut look, left_out) = for_sharing(look).map_err(|_| NotImported::Base(version))?;
@@ -210,6 +239,23 @@ mod tests {
         let mut store = memory();
         let (name, _) = import(text.as_bytes(), &s, &mut store).unwrap();
         assert_eq!(name, "Old (2)");
+    }
+
+    #[test]
+    fn a_file_keeps_values_in_range_a_plain_name_and_no_typed_place() {
+        let (mut s, mut store) = (Settings::default(), memory());
+        s.night_sky_place = SkyPlace::Custom;
+        s.night_sky_latitude = 12.5;
+        s.night_sky_longitude = -45.25;
+        save(&s, &mut store, "Home", None, None);
+        let (bytes, left_out) = export(&s, &store, "Home").unwrap();
+        let text = String::from_utf8(bytes).unwrap();
+        assert!(!text.contains("12.5") && !text.contains("45.25"), "{text}");
+        assert!(left_out.iter().any(|path| path == "night_sky_latitude"), "{left_out:?}");
+        let wild = br#"{"format":1,"name":"Wild\nname","base":1,"differences":{"exposure":1000.0}}"#;
+        let (name, _) = import(wild, &s, &mut store).unwrap();
+        assert_eq!(name, "Wildname");
+        assert!(store.get(&name).unwrap().differences["exposure"].as_f64().unwrap() <= 4.0);
     }
 
     #[test]

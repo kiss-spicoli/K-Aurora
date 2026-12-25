@@ -18,7 +18,7 @@ pub(super) enum LookFileDone {
 
 fn not_loaded(e: NotLoaded) -> String {
     match e {
-        NotLoaded::Unknown => "no such look".to_owned(),
+        NotLoaded::Unknown => aurora_i18n::tr!("looks-gone").to_string(),
         NotLoaded::Base(version) => aurora_i18n::tr!("looks-unknown-reference", version = version.to_string()).to_string(),
     }
 }
@@ -223,7 +223,12 @@ impl App {
             // a later change to none would clear the water with it
             if sky.is_none() && water.is_some() {
                 self.panels.time_of_day = self.settings.time_of_day;
-                self.world.eep.set_time_of_day(self.settings.time_of_day);
+                if self.settings.time_of_day == 0 {
+                    // the shared sky, also in place of an earlier look's
+                    self.world.eep.clear_local();
+                } else {
+                    self.world.eep.set_time_of_day(self.settings.time_of_day);
+                }
             }
             if let Some(sky) = sky
                 && self.world.eep.apply_look_sky(sky)

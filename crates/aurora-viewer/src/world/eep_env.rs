@@ -401,6 +401,8 @@ struct Fade {
 pub struct EnvSelector {
     pub rlva_locked: bool,
     local: Option<LocalEnv>,
+    /// A saved look's water waiting for the sky it goes over to be shown.
+    look_water: Option<WaterFrame>,
     /// Time of day preset shown by the local sky (0: none).
     local_preset: u8,
     /// The preset was dropped by another local change: the panels follow.
@@ -575,7 +577,8 @@ impl EnvSelector {
         if self.rlva_locked {
             return false;
         }
-        self.pending.retain(|p| p.preset == 0);
+        // a sky or day still loading must not replace it
+        self.pending.retain(|p| p.kind == SettingsKind::Water);
         self.apply_local_sky(sky, SourceRights::Flags(0));
         true
     }
@@ -585,7 +588,15 @@ impl EnvSelector {
         if self.rlva_locked {
             return false;
         }
-        self.apply_local_water(water, SourceRights::Flags(0));
+        // a water or day still loading must not replace it
+        self.pending.retain(|p| p.kind == SettingsKind::Sky);
+        if self.local.is_none() {
+            // a new local environment takes its sky from what is shown, which
+            // may still be the local one just cleared: after the next frame
+            self.look_water = Some(water);
+        } else {
+            self.apply_local_water(water, SourceRights::Flags(0));
+        }
         true
     }
 
@@ -597,6 +608,7 @@ impl EnvSelector {
     /// Put `aside` back and return what it replaced. Under RLVa nothing
     /// changes and `aside` is returned.
     pub fn put_back(&mut self, aside: LocalAside) -> LocalAside {
+        self.look_water = None;
         if self.rlva_locked {
             return aside;
         }
@@ -952,6 +964,7 @@ impl EnvSelector {
             return;
         }
         self.pending.clear();
+        self.look_water = None;
         if self.local.take().is_some() {
             self.note_local_choice();
         }
@@ -1667,6 +1680,11 @@ impl EnvSelector {
             photo_sky,
             unturned_sun,
         });
+        if self.edit.is_none()
+            && let Some(water) = self.look_water.take()
+        {
+            self.apply_local_water(water, SourceRights::Flags(0));
+        }
         (sky, water)
     }
 }
