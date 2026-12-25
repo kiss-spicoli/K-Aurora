@@ -724,7 +724,9 @@ impl EnvSelector {
         self.preset_moved = false;
         self.cut = true;
         self.drain_pending();
-        if let Some(preset) = preset.filter(|p| *p != 0 && *p != self.local_preset)
+        // on a parcel with a saved environment the preset shown is the
+        // parcel's, and the settings hold the session's
+        if let Some(preset) = preset.filter(|p| *p != 0 && *p != self.local_preset && self.held.is_none())
             && let Some(asset) = super::env::time_of_day_sky(preset)
         {
             self.push_preset(preset, asset);
@@ -2848,6 +2850,18 @@ pub(super) mod tests {
         sel.release_reference(false, None);
         sel.take_reference(1);
         assert!(sel.local_is_reference());
+    }
+
+    #[test]
+    fn switching_the_reference_off_on_a_saved_parcel_keeps_its_preset() {
+        let mut sel = region_selector();
+        sel.set_time_of_day(2);
+        sel.settle_parcel();
+        sel.hold_parcel(None, 4);
+        sel.take_reference(1);
+        sel.release_reference(false, Some(2));
+        assert_eq!(sel.local_preset(), 4);
+        assert_eq!(sel.session_time_of_day(4), 2);
     }
 
     #[test]

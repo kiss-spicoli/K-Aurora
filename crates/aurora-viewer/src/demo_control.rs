@@ -551,7 +551,7 @@ fn setting_unit(path: &str) -> &'static str {
     }
 }
 
-type Reading = Result<(serde_json::Value, &'static str), String>;
+pub(crate) type Reading = Result<(serde_json::Value, &'static str), String>;
 
 /// The value at a settings path, as JSON that `set` takes back, and its unit.
 /// Every path `set` takes is read; the live setting, not what the camera or

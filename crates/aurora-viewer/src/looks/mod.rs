@@ -461,37 +461,35 @@ pub fn compare(s: &Settings, store: &Store, name: &str, other: Option<&str>) -> 
     let mut rows = differences::rows(&left.base, &left.side, right.as_ref().map(|look| &look.side));
     rows.extend(frame_rows(&left, right.as_ref()));
     // as frames: a texture id left out and the default one are the same
-    let sky = |look: &Stated| look.sky.as_deref().and_then(parse_sky);
-    let water = |look: &Stated| look.water.as_deref().and_then(parse_water);
+    let (reference_sky, reference_water) = reference_environment();
+    let (sky, water) = left.frames();
+    let (skies_differ, waters_differ) = match &right {
+        Some(right) => {
+            let theirs = right.frames();
+            (sky != theirs.0, water != theirs.1)
+        }
+        // against the Reference a side that kept none is "not kept" instead
+        None => (sky.is_some_and(|s| s != reference_sky), water.is_some_and(|w| w != reference_water)),
+    };
     Ok(Compared {
         rows,
-        skies_differ: sky(&left) != right.as_ref().and_then(sky),
-        waters_differ: water(&left) != right.as_ref().and_then(water),
+        skies_differ,
+        waters_differ,
         not_kept: left.not_kept(),
     })
 }
 
 /// The sky and water values two sides do not hold alike, named one by one
-/// (`right` None: the Reference). A side under the Reference's sky that keeps
-/// none of its own holds the Reference's; a side under the environment's that
-/// kept none has nothing to compare.
+/// (`right` None: the Reference). A side that holds none has nothing to
+/// compare.
 fn frame_rows(left: &Stated, right: Option<&Stated>) -> Vec<differences::Row> {
     let (reference_sky, reference_water) = reference_environment();
-    let reference = |look: &Stated| look.side.get("reference_sky") == Some(&Value::Bool(true));
-    let sky = |look: &Stated| {
-        look.sky
-            .as_deref()
-            .map_or_else(|| reference(look).then_some(reference_sky), parse_sky)
-    };
-    let water = |look: &Stated| {
-        look.water
-            .as_deref()
-            .map_or_else(|| reference(look).then_some(reference_water), parse_water)
-    };
+    let mine = left.frames();
+    let theirs = right.map_or((Some(reference_sky), Some(reference_water)), Stated::frames);
     let mut rows = Vec::new();
     let mut add = |path: String, left: crate::demo_control::Reading, right: crate::demo_control::Reading| {
         if let (Ok((left, _)), Ok((right, _))) = (left, right)
-            && left != right
+            && !close(&left, &right)
         {
             rows.push(differences::Row {
                 path,
@@ -500,8 +498,7 @@ fn frame_rows(left: &Stated, right: Option<&Stated>) -> Vec<differences::Row> {
             });
         }
     };
-    let theirs = right.map_or(Some(reference_sky), sky);
-    if let (Some(a), Some(b)) = (sky(left), theirs) {
+    if let (Some(a), Some(b)) = (mine.0, theirs.0) {
         for field in crate::demo_control::SKY_FIELDS {
             add(
                 format!("sky.{field}"),
@@ -510,8 +507,7 @@ fn frame_rows(left: &Stated, right: Option<&Stated>) -> Vec<differences::Row> {
             );
         }
     }
-    let theirs = right.map_or(Some(reference_water), water);
-    if let (Some(a), Some(b)) = (water(left), theirs) {
+    if let (Some(a), Some(b)) = (mine.1, theirs.1) {
         for field in crate::demo_control::WATER_FIELDS {
             add(
                 format!("water.{field}"),
@@ -521,6 +517,20 @@ fn frame_rows(left: &Stated, right: Option<&Stated>) -> Vec<differences::Row> {
         }
     }
     rows
+}
+
+/// Sky and water values alike but for rounding (an angle set rebuilds the
+/// rotation, which moves the last bits of the other angle).
+fn close(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => {
+            let (a, b) = (a.as_f64().unwrap_or_default(), b.as_f64().unwrap_or_default());
+            (a - b).abs() <= 1e-4 * a.abs().max(b.abs()).max(1.0e-2)
+        }
+        (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| close(a, b)),
+        (Value::Object(a), Value::Object(b)) => a.len() == b.len() && a.iter().all(|(k, a)| b.get(k).is_some_and(|b| close(a, b))),
+        _ => a == b,
+    }
 }
 
 /// A saved look as read: its base, what loading it gives, and its sky and
@@ -533,6 +543,16 @@ struct Stated {
 }
 
 impl Stated {
+    /// The sky and water it holds: its own, or the Reference's where it is
+    /// under the Reference's and keeps none.
+    fn frames(&self) -> (Option<SkyFrame>, Option<WaterFrame>) {
+        let reference = (self.side.get("reference_sky") == Some(&Value::Bool(true))).then(reference_environment);
+        (
+            self.sky.as_deref().map_or(reference.map(|r| r.0), parse_sky),
+            self.water.as_deref().map_or(reference.map(|r| r.1), parse_water),
+        )
+    }
+
     fn not_kept(&self) -> (bool, bool) {
         let shared = self.side.get("reference_sky") == Some(&Value::Bool(false));
         (shared && self.sky.is_none(), shared && self.water.is_none())

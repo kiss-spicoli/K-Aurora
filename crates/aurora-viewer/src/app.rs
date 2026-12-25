@@ -3259,8 +3259,10 @@ impl App {
             // a `set` or a look's time of day goes to the panels, which are
             // written back to the settings later in the frame (as #742)
             // Not for a look's Reference sky: loading that preset would replace it
-            self.sync_reference_environment();
-            if self.settings.time_of_day != time_of_day && (!self.settings.reference_sky || self.world.eep.reference_live()) {
+            if !self.sync_reference_environment()
+                && self.settings.time_of_day != time_of_day
+                && (!self.settings.reference_sky || self.world.eep.reference_live())
+            {
                 self.panels.time_of_day = self.settings.time_of_day;
             }
         }
@@ -5789,6 +5791,10 @@ impl App {
                     value1 = l.last_name.to_string()
                 ));
                 self.restore_local_environment();
+                // a look's Reference sky, whatever the last session's file held
+                if self.settings.reference_sky && !crate::looks::reference_on(&self.settings) {
+                    self.show_reference_sky();
+                }
             }
             NetEvent::TeleportLocal { .. } => {
                 // (a teleport within the region; one that leaves it drops
@@ -11865,9 +11871,6 @@ impl App {
             Ok((data, _)) if data.is_map() => {
                 log::info!("local environment of the last session restored");
                 self.world.eep.restore_local(&data);
-                if self.settings.reference_sky && !crate::looks::reference_on(&self.settings) {
-                    self.show_reference_sky();
-                }
             }
             _ => log::warn!("local environment unreadable: {}", path.display()),
         }
@@ -25490,8 +25493,10 @@ impl App {
                 // a look's time of day goes to the panels, which are written
                 // back to the settings later in the frame (as for Preferences, #742).
                 // Not for a look's Reference sky: loading that preset would replace it
-                self.sync_reference_environment();
-                if self.settings.time_of_day != time_of_day && (!self.settings.reference_sky || self.world.eep.reference_live()) {
+                if !self.sync_reference_environment()
+                    && self.settings.time_of_day != time_of_day
+                    && (!self.settings.reference_sky || self.world.eep.reference_live())
+                {
                     self.panels.time_of_day = self.settings.time_of_day;
                 }
                 let mut open = self.panels.environment;

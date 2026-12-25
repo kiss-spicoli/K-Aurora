@@ -1,7 +1,7 @@
 //! Saving and loading looks in the app: what `looks` does to the settings,
 //! plus the sky, which needs the world (and the one-deep undo of both).
 
-use super::App;
+use super::{App, Screen};
 use crate::looks::NotLoaded;
 use crate::looks::share::{self, NotImported};
 use crate::world::env_select::SettingsKind;
@@ -59,25 +59,28 @@ impl App {
     /// Each frame, and after the Reference is switched: the sky, water and
     /// time of day controls act on the Reference's own side while it is on,
     /// and `reference_sky` says whether they still hold its sky and water.
-    pub(super) fn sync_reference_environment(&mut self) {
-        self.sync_reference_side(true);
+    /// True: the two sides were swapped now, and the panels already show the
+    /// live side's time of day.
+    pub(super) fn sync_reference_environment(&mut self) -> bool {
+        let swapped = self.sync_reference_side(true);
         let on = crate::looks::reference_on(&self.settings);
         if self.world.eep.reference_live() {
             self.settings.reference_sky = self.world.eep.local_is_reference();
         } else if !on
             && self.settings.reference_sky
-            && (self.in_world() || self.world.eep.has_local())
+            && (matches!(self.screen, Screen::World) || self.world.eep.has_local())
             && !self.world.eep.local_is_reference()
         {
             // a look's Reference sky, since replaced
             self.settings.reference_sky = false;
         }
+        swapped
     }
 
     /// The swap between the person's environment and the Reference's.
     /// `restore_preset`: the settings hold the person's own time of day when
     /// the Reference was switched off (not after a look, which states its).
-    fn sync_reference_side(&mut self, restore_preset: bool) {
+    fn sync_reference_side(&mut self, restore_preset: bool) -> bool {
         let on = crate::looks::reference_on(&self.settings);
         // under @setenv the environment is the script's choice
         let live = on && !self.rlva_environment_windows_locked();
@@ -86,7 +89,7 @@ impl App {
                 // switched off while locked: nothing of it is kept
                 self.world.eep.release_reference(false, None);
             }
-            return;
+            return false;
         }
         if live {
             self.world.eep.take_reference(crate::looks::reference_time_of_day());
@@ -95,6 +98,7 @@ impl App {
             self.world.eep.release_reference(on, preset);
         }
         self.panels.time_of_day = self.world.eep.local_preset();
+        true
     }
 
     /// The Reference's sky and water as the person's own environment: a look
