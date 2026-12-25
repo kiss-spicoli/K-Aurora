@@ -49,7 +49,7 @@ impl App {
                 ui: &mut self.env_ui,
                 view: self.world.eep.local_view(),
                 loading: self.world.eep.local_loading(),
-                time_of_day: self.panels.time_of_day,
+                time_of_day: self.world.eep.drawn_preset(self.panels.time_of_day),
                 lighting,
                 light: &mut self.snapshots.ui.light,
                 photo,

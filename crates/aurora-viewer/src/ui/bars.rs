@@ -241,6 +241,8 @@ pub enum BarAction {
     /// World › Environment › Use shared environments
     /// (setSharedEnvironment: drops every local choice).
     SharedEnvironment,
+    /// World › Environment's Sunrise, Midday, Sunset and Midnight.
+    TimeOfDay(u8),
     /// The top bar's "Clouds paused" chip: let the clouds move again.
     ResumeClouds,
     /// World › Environment › New sky / water / day cycle (World.EnvPreset
@@ -384,6 +386,8 @@ pub struct StatusInfo<'a> {
     /// The keys of World › Environment's shortcuts, by `Panels::time_of_day`
     /// (0 Use shared environment; the legacy midday has none).
     pub env_keys: [String; 6],
+    /// The time of day whose sky is drawn (the menu's tick).
+    pub env_time: u8,
     /// What a double click on the ground does (Me › Double-click on the ground).
     pub double_click: crate::autopilot::DoubleClick,
     /// Quickjump is on (Me › Quickjump).
@@ -1663,14 +1667,9 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             let labels = time_of_day();
             for i in crate::world::env::TIME_OF_DAY_ORDER {
                 let n = i as usize;
-                if menu::command(ui, p, format!("time-of-day-{i}")).check_keys(
-                    icons[n],
-                    labels[n],
-                    panels.time_of_day == i,
-                    free,
-                    &st.env_keys[n],
-                ) {
-                    panels.time_of_day = i;
+                if menu::command(ui, p, format!("time-of-day-{i}")).check_keys(icons[n], labels[n], st.env_time == i, free, &st.env_keys[n])
+                {
+                    *action = BarAction::TimeOfDay(i);
                 }
             }
             menu::separator(ui, p);

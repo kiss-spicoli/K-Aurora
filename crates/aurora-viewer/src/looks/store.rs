@@ -50,6 +50,10 @@ pub struct Store {
     on_disk: BTreeMap<String, Entry>,
     /// The last write or delete asked of each name.
     asked: BTreeMap<String, u64>,
+    /// The names whose last write or delete is not yet heard of, and those
+    /// whose last one failed.
+    writing: std::collections::BTreeSet<String>,
+    failed: std::collections::BTreeSet<String>,
     serial: u64,
     /// Counts the changes of the looks held, for what is worked out of them.
     revision: u64,
@@ -130,10 +134,10 @@ impl Store {
         self.looks.keys().map(String::as_str)
     }
 
-    /// Until the looks asked so far are written, `timeout` at most. False:
-    /// some are not yet.
-    pub fn settle(&self, timeout: Duration) -> bool {
-        self.dir.as_deref().is_none_or(|dir| Self::wait(dir, timeout))
+    /// How the last write of `name` ended, as [`Self::poll`] heard; None:
+    /// it is still under way.
+    pub fn outcome(&self, name: &str) -> Option<bool> {
+        (!self.writing.contains(name)).then(|| !self.failed.contains(name))
     }
 
     /// The looks have a folder that is never written.
@@ -234,6 +238,12 @@ impl Store {
     pub fn poll(&mut self) -> Vec<Done> {
         let finished: Vec<Done> = self.done.as_ref().map(|(_, done)| done.try_iter().collect()).unwrap_or_default();
         for done in &finished {
+            if self.asked.get(&done.name) == Some(&done.serial) {
+                self.writing.remove(&done.name);
+                if done.result.is_err() {
+                    self.failed.insert(done.name.clone());
+                }
+            }
             if done.result.is_ok() {
                 self.unread.retain(|file| {
                     !done
@@ -273,6 +283,8 @@ impl Store {
     fn ask(&mut self, name: &str) -> (u64, Arc<AtomicUsize>) {
         self.serial += 1;
         self.asked.insert(name.to_owned(), self.serial);
+        self.writing.insert(name.to_owned());
+        self.failed.remove(name);
         (self.serial, self.failures())
     }
 
@@ -350,7 +362,9 @@ mod tests {
             store.put(look(name));
         }
         store.put(look("a/b"));
+        Store::wait(&dir, Duration::from_secs(10));
         assert!(store.poll().iter().all(|done| done.result.is_ok()));
+        assert_eq!(store.outcome("a/b"), Some(true));
         let mut back = reread(&dir);
         assert_eq!(back.names().count(), 5);
         assert!(back.unread.is_empty());
@@ -392,8 +406,10 @@ mod tests {
         std::fs::write(&file, b"no folder").unwrap();
         let mut store = Store::load(file.clone(), true);
         store.put(look("x"));
+        assert_eq!(store.outcome("x"), None, "not heard of yet");
         Store::wait(&file, Duration::from_secs(10));
         assert!(store.poll().iter().any(|done| done.result.is_err()));
+        assert_eq!(store.outcome("x"), Some(false));
         assert!(store.get("x").is_none());
         assert_eq!(store.failures().load(Ordering::SeqCst), 1);
         let _ = std::fs::remove_file(file);

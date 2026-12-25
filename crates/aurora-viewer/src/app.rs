@@ -6133,7 +6133,7 @@ impl App {
             && !self.shift
             && !self.color_pipette()
             && !self.texture_pipette()
-            && !self.exit_prompt.open
+            && !self.modal_open()
             && !self.cursor_hold.held()
             && self.mouse_mode == MouseMode::None
             && self
@@ -11410,7 +11410,7 @@ impl App {
             }
             return;
         }
-        if !self.in_world() || !self.vr_focused || self.exit_prompt.open {
+        if !self.in_world() || !self.vr_focused || self.modal_open() {
             return;
         }
         let mods = self.key_mods(key);
@@ -13062,13 +13062,7 @@ impl App {
         self.mouselook_alt_cursor();
         // (not under a first-person VR entry, mouselook only underneath:
         // the cursor would stay hidden after VR ends)
-        if !self.exit_prompt.open
-            && self.reference_question.is_none()
-            && self.mouselook_capture_enabled()
-            && self.focused
-            && !self.cursor_hold.held()
-            && !self.alt_cursor.free()
-        {
+        if !self.modal_open() && self.mouselook_capture_enabled() && self.focused && !self.cursor_hold.held() && !self.alt_cursor.free() {
             self.set_mouselook_grab(true);
         }
         // a photo drawn in several frames: from its second part on, the
@@ -14772,7 +14766,7 @@ impl App {
                 let preview = if (self.in_front() || self.demo && self.capture.is_some())
                     && !covered
                     && !self.camera.mouselook()
-                    && !self.exit_prompt.open
+                    && !self.modal_open()
                     && self.cursor_pos.0 >= 0.0
                     && self.cursor_pos.1 >= 0.0
                     && self.cursor_pos.0 < w as f32
@@ -16364,7 +16358,7 @@ impl App {
         if let Some(anchor) = self.numeric_drag.after(
             &ctx,
             &full.platform_output.events,
-            self.focused && !self.cursor_hold.held() && !self.exit_prompt.open && self.reference_question.is_none(),
+            self.focused && !self.cursor_hold.held() && !self.modal_open(),
         ) {
             let position = winit::dpi::PhysicalPosition::new(anchor.x * ctx.pixels_per_point(), anchor.y * ctx.pixels_per_point());
             if (self.cursor_pos.0 - position.x).abs() > 0.5 || (self.cursor_pos.1 - position.y).abs() > 0.5 {
@@ -19965,6 +19959,7 @@ impl App {
                 self.open_web_link(url, None);
             }
             BarAction::SharedEnvironment => self.world.eep.clear_local(),
+            BarAction::TimeOfDay(time) => self.pick_time_of_day(time),
             BarAction::ResumeClouds => self.snapshots.ui.light.clouds_paused = false,
             BarAction::Looks => ui::widgets::open_floater(&self.egui_ctx, "aurora_looks", &mut self.panels.looks),
             BarAction::AuroraWeather => {
@@ -20217,6 +20212,11 @@ impl App {
         let Some(time) = action.time_of_day() else {
             return;
         };
+        self.pick_time_of_day(time);
+    }
+
+    /// A time of day picked in World › Environment or by its shortcut.
+    fn pick_time_of_day(&mut self, time: u8) {
         if self.world.eep.rlva_locked {
             return;
         }
@@ -22512,6 +22512,7 @@ impl App {
                     status: self.world.status.modes(),
                     local_env: self.world.eep.has_local(),
                     env_keys: self.env_keys(),
+                    env_time: self.world.eep.drawn_preset(self.panels.time_of_day),
                     toggles: ui::bars::MenuToggles {
                         picks: self.toolbar_ui.picks_active,
                         swimming: self.toolbar_ui.movement_active,
@@ -29746,7 +29747,7 @@ impl ApplicationHandler for App {
             && self.web_has_focus()
             && !ui::web_view::keyboard_taken(&self.egui_ctx)
             && self.options_ui.capture.is_none()
-            && !self.exit_prompt.open;
+            && !self.modal_open();
         let lens_shortcut = matches!(bound_key, Some(code)
             if matches!(self.settings.keybinds.triggered(&Input::key(code), key_mods),
                 Some(Action::LensZoomIn | Action::LensZoomOut | Action::LensZoomDefault))
@@ -29754,7 +29755,7 @@ impl ApplicationHandler for App {
                     || shortcut_while_typing(true, key_mods, code, None, true)))
             && self.in_world()
             && self.options_ui.capture.is_none()
-            && !self.exit_prompt.open
+            && !self.modal_open()
             && !self.web_has_focus()
             && self.media.focus.is_none();
         // the hidden cursor the camera holds is the tool's (cursor_hold.rs):
@@ -29776,7 +29777,7 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event: ke, .. }
                 if ke.state == ElementState::Pressed
                     && !ke.repeat
-                    && !self.exit_prompt.open
+                    && !self.modal_open()
                     && self.options_ui.capture.is_none()
                     && !matches!(bound_key, Some(code) if self.build_takes_press(&ke.logical_key, code, key_mods))
                     && matches!(bound_key, Some(code)
@@ -29805,7 +29806,7 @@ impl ApplicationHandler for App {
                             || self.media.focus.is_some(),
                         self.options_ui.capture.is_some()
                             || self.options_ui.joystick_capturing()
-                            || self.exit_prompt.open,
+                            || self.modal_open(),
                         self.altgr_text_input(ke),
                     ))
         );
@@ -29974,7 +29975,7 @@ impl ApplicationHandler for App {
                         self.on_input(Input::key(bound), false);
                     }
                 }
-                if self.exit_prompt.open || held_repeat {
+                if self.modal_open() || held_repeat {
                     return;
                 }
                 if let PhysicalKey::Code(code) = ke.physical_key {
@@ -30342,7 +30343,7 @@ impl ApplicationHandler for App {
                 if *button == MouseButton::Left {
                     self.alt_cursor.left_button(*state == ElementState::Pressed);
                 }
-                if self.exit_prompt.open {
+                if self.modal_open() {
                     return;
                 }
                 let pressed = *state == ElementState::Pressed;
@@ -30360,7 +30361,7 @@ impl ApplicationHandler for App {
                 // (in its turn behind a click that waits for its depth)
                 self.mouse_input(*button, pressed, over_ui);
             }
-            WindowEvent::MouseWheel { delta, .. } if !self.exit_prompt.open && !self.ui_takes_pointer() && self.in_world() => {
+            WindowEvent::MouseWheel { delta, .. } if !self.modal_open() && !self.ui_takes_pointer() && self.in_world() => {
                 let steps = match delta {
                     MouseScrollDelta::LineDelta(_, y) => *y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
@@ -30422,7 +30423,7 @@ impl ApplicationHandler for App {
                 }
                 return;
             }
-            if !self.in_world() || self.exit_prompt.open {
+            if !self.in_world() || self.modal_open() {
                 return;
             }
             // Behind another window, the mouse is not the viewer's: Wayland

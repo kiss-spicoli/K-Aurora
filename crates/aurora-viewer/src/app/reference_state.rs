@@ -27,6 +27,8 @@ pub(super) struct Question {
     replace: Option<String>,
     error: Option<String>,
     focus: bool,
+    /// The name saved under, while its file is written.
+    saving: Option<String>,
 }
 
 /// An answer to the question.
@@ -80,6 +82,7 @@ impl App {
                 replace: None,
                 error: None,
                 focus: true,
+                saving: None,
             });
         } else {
             self.reference_question = None;
@@ -146,6 +149,8 @@ impl App {
                 }
             }
             Answer::Skip => self.do_leave(q.by),
+            // one save at a time
+            Answer::Save(_) if q.saving.is_some() => self.reference_question = Some(q),
             Answer::Save(name) => {
                 let name = name.trim().to_owned();
                 q.error = None;
@@ -173,35 +178,57 @@ impl App {
                 // shown: kept, so that the look holds it
                 if self.world.eep.photo_chosen() {
                     self.keep_photo_light();
+                    // a time of day picked there is the look's too
+                    if let Some(preset) = self.world.eep.take_preset_change() {
+                        self.panels.time_of_day = preset;
+                        self.settings.time_of_day = self.world.eep.session_time_of_day(preset);
+                    }
                     self.sync_reference_environment();
                 }
-                let failures = self.looks_store.failures();
-                let before = failures.load(std::sync::atomic::Ordering::SeqCst);
                 self.save_look(&name);
-                if !self.looks_store.settle(std::time::Duration::from_secs(5))
-                    || failures.load(std::sync::atomic::Ordering::SeqCst) != before
-                {
-                    q.error = Some(aurora_i18n::tr!("looks-question-not-written").to_string());
-                    q.replace = Some(name);
-                    self.reference_question = Some(q);
-                    return true;
-                }
-                let (sky, water) = self.panels.looks_state.not_kept;
-                if sky || water {
-                    // the look holds the rest; Skip it leaves the Reference
-                    q.error = Some(aurora_i18n::tr!("looks-question-not-kept").to_string());
-                    q.replace = Some(name);
-                    self.reference_question = Some(q);
-                } else {
-                    self.do_leave(q.by);
-                }
+                q.saving = Some(name);
+                self.reference_question = Some(q);
             }
         }
         true
     }
 
+    /// The question's save, once its file is written or could not be.
+    fn finish_reference_save(&mut self) {
+        let Some(name) = self.reference_question.as_ref().and_then(|q| q.saving.clone()) else {
+            return;
+        };
+        self.poll_looks();
+        let Some(written) = self.looks_store.outcome(&name) else {
+            return;
+        };
+        let Some(mut q) = self.reference_question.take() else {
+            return;
+        };
+        q.saving = None;
+        let (sky, water) = self.panels.looks_state.not_kept;
+        if written && !sky && !water {
+            self.do_leave(q.by);
+            return;
+        }
+        // not left: Skip it still leaves the Reference
+        q.error = Some(if written {
+            aurora_i18n::tr!("looks-question-not-kept").to_string()
+        } else {
+            aurora_i18n::tr!("looks-question-not-written").to_string()
+        });
+        q.replace = Some(name);
+        self.reference_question = Some(q);
+    }
+
+    /// The question or the exit's dialog holds the keyboard and the pointer.
+    pub(super) fn modal_open(&self) -> bool {
+        self.exit_prompt.open || self.reference_question.is_some()
+    }
+
     /// The question, drawn wherever the exit's dialog is.
     pub(super) fn show_reference_question(&mut self, ctx: &egui::Context, p: &Palette) {
+        self.finish_reference_save();
         let taken = self
             .reference_question
             .as_ref()

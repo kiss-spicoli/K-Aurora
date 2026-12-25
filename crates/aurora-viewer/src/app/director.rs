@@ -688,7 +688,7 @@ impl App {
             self.director.pointer_hidden = false;
             return;
         }
-        let hide = self.director.d.playing() && self.director.d.hide_pointer && !self.exit_prompt.open && self.reference_question.is_none();
+        let hide = self.director.d.playing() && self.director.d.hide_pointer && !self.modal_open();
         if hide != self.director.pointer_hidden {
             window.set_cursor_visible(!hide);
             self.director.pointer_hidden = hide;
@@ -894,7 +894,7 @@ impl App {
                 ui: &mut self.env_ui,
                 view: self.world.eep.local_view(),
                 loading: self.world.eep.local_loading(),
-                time_of_day: self.panels.time_of_day,
+                time_of_day: self.world.eep.drawn_preset(self.panels.time_of_day),
                 lighting,
                 out: &mut env,
             },
