@@ -244,6 +244,7 @@ mod particle_editor;
 mod portals;
 mod poser;
 mod power_saving;
+mod reference_state;
 mod sound_explorer;
 // Bug report form (disabled, see main.rs):
 // mod bug_report;
@@ -1014,6 +1015,10 @@ pub struct App {
     empty_lists: DrawLists,
     quit_at: Option<Instant>,
     exit_prompt: ui::exit::ExitPrompt,
+    /// Open while a changed Calibration Reference is about to be left.
+    reference_question: Option<reference_state::Question>,
+    /// The My Lights switch before the last look loaded changed it.
+    look_lights: Option<bool>,
     /// The spinning cat behind the Konami code (`crate::oiia`).
     oiia: crate::oiia::Oiia,
     /// saves the window layout shortly after it changes (ui/layout.rs)
@@ -2705,6 +2710,8 @@ impl App {
             empty_lists: DrawLists::default(),
             quit_at: None,
             exit_prompt: Default::default(),
+            reference_question: None,
+            look_lights: None,
             oiia: Default::default(),
             layout_autosave: Default::default(),
             loading_stage: String::new(),
@@ -3142,14 +3149,53 @@ impl App {
                     Ok(done) => control.answer(&format!("ok look {done}")),
                     Err(e) => control.answer(&format!("error look import {e}")),
                 },
+                Command::Look(crate::demo_control::LookVerb::State) => {
+                    control.answer(&format!(
+                        "ok look state {:?}; asking {}; time_of_day {}; lights {}",
+                        self.reference_state(),
+                        self.reference_question.is_some(),
+                        self.panels.time_of_day,
+                        self.world.my_lights.lights.master_on(),
+                    ));
+                }
                 Command::Look(verb) => {
                     use crate::demo_control::LookVerb;
                     let known = match &verb {
                         LookVerb::Reference(on) => {
-                            crate::looks::set_reference(&mut self.settings, *on);
+                            if *on {
+                                crate::looks::set_reference(&mut self.settings, true);
+                            } else {
+                                self.leave_reference(reference_state::Leave::Off);
+                            }
                             true
                         }
-                        LookVerb::Apply(name) => self.apply_look(name),
+                        LookVerb::Apply(name) => {
+                            let known = crate::looks::names(&self.settings, &self.looks_store).contains(name);
+                            if known {
+                                self.leave_reference(reference_state::Leave::Look(name.clone()));
+                            }
+                            known
+                        }
+                        LookVerb::Time(preset) => {
+                            // what the time buttons do
+                            if *preset == 0 {
+                                self.world.eep.clear_local();
+                            }
+                            self.panels.time_of_day = *preset;
+                            true
+                        }
+                        LookVerb::Lights(on) => {
+                            *self.world.my_lights.lights.master_mut() = *on;
+                            self.world.my_lights.save_changes();
+                            true
+                        }
+                        LookVerb::Answer(answer) => self.answer_reference_question(match answer {
+                            Some(Some(name)) => reference_state::Answer::Save(name.clone()),
+                            Some(None) => reference_state::Answer::Skip,
+                            None => reference_state::Answer::Cancel,
+                        }),
+                        // answered above
+                        LookVerb::State => true,
                         LookVerb::Shared => {
                             self.load_shared_look();
                             true
@@ -8864,6 +8910,16 @@ impl App {
             && (!self.close_wearable_editor() || !self.script_editors.prepare_exit() || !self.texture_library.prepare_exit(&self.egui_ctx))
         {
             self.exit_prompt.open = false;
+            return;
+        }
+        // a changed Calibration Reference is asked about first; not of
+        // someone away, whom the question would only keep logged in
+        if action != ui::exit::Action::Cancel
+            && !self.world.away_too_long(Instant::now())
+            && self.reference_state() == crate::looks::ReferenceState::Based
+        {
+            self.exit_prompt.open = false;
+            self.leave_reference(reference_state::Leave::Exit(action));
             return;
         }
         if !self.exit_prompt.confirm(action, Instant::now()) {
@@ -21762,6 +21818,7 @@ impl App {
                 if let Some(demo) = &mut self.update_demo {
                     a.login = demo.show(ui, &p, &self.skin.icons, self.logo.as_ref());
                     a.exit = self.exit_prompt.show(&ctx, &p, false);
+                    self.show_reference_question(&ctx, &p);
                     return a;
                 }
                 // `AURORA_DEMO_LOGIN_SUBMIT=<frame>[,<frame>…]`: press the open
@@ -22032,6 +22089,7 @@ impl App {
                     // the exit's question still shows: closing the window
                     // must not wait behind an interface nobody sees
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
+                    self.show_reference_question(&ctx, &p);
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::InterfaceOff);
                     return a;
@@ -22046,6 +22104,7 @@ impl App {
                     self.director_playing_ui(&ctx, &p);
                     // the exit's question still shows over it
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
+                    self.show_reference_question(&ctx, &p);
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Director);
                     return a;
@@ -22093,6 +22152,7 @@ impl App {
                     }
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
+                    self.show_reference_question(&ctx, &p);
                     // (the windows outside the viewer's stay as they are)
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::Photo);
                     return a;
@@ -25464,6 +25524,7 @@ impl App {
                 }
                 let time_of_day = self.settings.time_of_day;
                 self.poll_looks();
+                self.panels.looks_state.reference = self.reference_state();
                 let looks = ui::looks_window::show(
                     &ctx,
                     &p,
@@ -25475,8 +25536,11 @@ impl App {
                 if let Some(name) = &looks.save {
                     self.save_look(name);
                 }
+                if looks.switch_off {
+                    self.leave_reference(reference_state::Leave::Off);
+                }
                 if let Some(name) = &looks.apply {
-                    self.apply_look(name);
+                    self.leave_reference(reference_state::Leave::Look(name.clone()));
                 }
                 if let Some(name) = &looks.delete {
                     self.delete_look(name);
@@ -25487,7 +25551,7 @@ impl App {
                 if looks.import {
                     self.import_look_dialog();
                 }
-                if looks.changed || looks.save.is_some() || looks.apply.is_some() || looks.delete.is_some() {
+                if looks.changed || looks.save.is_some() || looks.delete.is_some() {
                     self.folders.settings_changed = true;
                 }
                 // a look's time of day goes to the panels, which are written
@@ -25502,6 +25566,7 @@ impl App {
                 let mut open = self.panels.environment;
                 let mut lighting = self.panels.personal_lighting;
                 self.env_ui.rlva_locked = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
+                self.env_ui.reference = self.reference_state();
                 let water_before = self.settings.water_effects.clone();
                 // (the Fog card's "Set to my level": about our feet, the
                 // agent's position being the body's middle)
@@ -25667,6 +25732,7 @@ impl App {
             self.net.runtime(),
         );
         a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
+        self.show_reference_question(&ctx, &p);
         a.settings_changed |= self.interface_notice(&ctx, &p);
         if let Some(preset) = self.toolbar_ui.preset_request.take() {
             let layout = self.dock_layout.of(&self.skin.layout, self.settings.chat_bar.hides()).clone();

@@ -287,6 +287,22 @@ pub struct MyLights {
     pub only_mine: bool,
     pub beacons: bool,
     pub lights: Vec<MyLight>,
+    /// The master switch while the Calibration Reference is on, in place of
+    /// `master`, which keeps the person's. Never written.
+    #[serde(skip)]
+    pub reference_master: Option<bool>,
+}
+
+impl MyLights {
+    /// The master switch in effect.
+    pub fn master_on(&self) -> bool {
+        self.reference_master.unwrap_or(self.master)
+    }
+
+    /// The one the switch in effect changes.
+    pub fn master_mut(&mut self) -> &mut bool {
+        self.reference_master.as_mut().unwrap_or(&mut self.master)
+    }
 }
 
 impl Default for MyLights {
@@ -296,6 +312,7 @@ impl Default for MyLights {
             only_mine: false,
             beacons: false,
             lights: Vec::new(),
+            reference_master: None,
         }
     }
 }

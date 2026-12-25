@@ -177,6 +177,9 @@ pub struct EnvironmentUi {
     /// (indra/newview/quickprefs.cpp). The Environment window has them
     /// greyed too, where the Legacy Viewer has no such window.
     pub rlva_locked: bool,
+    /// The Calibration Reference's state, named while it is on (set by the
+    /// app).
+    pub reference: crate::looks::ReferenceState,
     /// `AURORA_DEMO_WEATHER_WINDOW` was looked at (once, at the start).
     demo_weather_done: bool,
 }
@@ -231,6 +234,7 @@ impl EnvironmentUi {
         .fixed()
         .help(aurora_i18n::tr!("ui-environment-choose-a-sky-water-or-day-cycle-from-your"))
         .show(ctx, p, open, |ui| {
+            reference_line(ui, p, self.reference);
             let mut weather_open = self.weather_open;
             self.selector_body(
                 ui,
@@ -520,6 +524,7 @@ impl EnvironmentUi {
         .fixed()
         .help(aurora_i18n::tr!("ui-environment-adjusts-the-sky-for-your-view-only-other-people"))
         .show(ctx, p, open, |ui| {
+            reference_line(ui, p, self.reference);
             let Some(mut s) = eep.personal_sky() else {
                 ui.label(
                     RichText::new(aurora_i18n::tr!("ui-environment-no-local-sky-to-edit"))
@@ -1232,6 +1237,13 @@ pub(crate) fn colour_names() -> [&'static str; 4] {
         aurora_i18n::tr!("ui-weather-northern-lights-red"),
         aurora_i18n::tr!("ui-weather-northern-lights-aurora"),
     ]
+}
+
+/// The state of the Calibration Reference, while it is on.
+fn reference_line(ui: &mut egui::Ui, p: &Palette, state: crate::looks::ReferenceState) {
+    if state != crate::looks::ReferenceState::Prior {
+        ui.label(RichText::new(state.name()).size(12.0).color(p.muted));
+    }
 }
 
 #[cfg(test)]

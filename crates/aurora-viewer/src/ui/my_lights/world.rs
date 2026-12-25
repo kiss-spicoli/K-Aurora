@@ -230,7 +230,7 @@ impl MyLightsUi {
         if self.editing.is_some_and(|id| !set.lights.iter().any(|l| l.id == id)) {
             self.stop_editing();
         }
-        if !set.master {
+        if !set.master_on() {
             self.stop_editing();
             return;
         }

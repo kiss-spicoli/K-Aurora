@@ -104,6 +104,7 @@ fn for_sharing(look: LookFile) -> Result<(LookFile, Vec<String>), NotLoaded> {
         differences,
         sky,
         water,
+        my_lights_on: look.my_lights_on,
     };
     Ok((shared, left_out))
 }
@@ -125,6 +126,7 @@ pub fn export(s: &Settings, store: &Store, name: &str) -> Result<(Vec<u8>, Vec<S
                 differences,
                 sky: old.sky.clone(),
                 water: None,
+                my_lights_on: None,
             };
             (look, left_out)
         }

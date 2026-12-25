@@ -21,6 +21,8 @@ pub struct State {
     /// The sky, the water the look last saved or loaded lacks (set by the
     /// app).
     pub not_kept: (bool, bool),
+    /// The Reference's state (set by the app).
+    pub reference: crate::looks::ReferenceState,
     /// What the last save, load or delete could not do (set by the app).
     pub notice: Option<String>,
     /// The saved look whose differences are shown.
@@ -44,6 +46,9 @@ type Comparison = (String, Option<String>, u64, [Option<SavedLook>; 2]);
 pub struct Outcome {
     /// A setting changed.
     pub changed: bool,
+    /// The Reference's switch was turned off: the app asks first when it was
+    /// changed.
+    pub switch_off: bool,
     /// Save the look shown under this name (the app adds the sky).
     pub save: Option<String>,
     /// Load this saved look (the app applies its sky).
@@ -73,9 +78,14 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
     // the reference first, at the very top
     let mut on = crate::looks::reference_on(s);
     if widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("looks-reference")).changed() {
-        crate::looks::set_reference(s, on);
-        changed = true;
+        if on {
+            crate::looks::set_reference(s, on);
+            changed = true;
+        } else {
+            switch_off = true;
+        }
     }
+    ui.label(state.reference.name());
     ui.weak(aurora_i18n::tr!("looks-reference-hint"));
     ui.add_space(8.0);
     widgets::divider(ui, p);
@@ -107,6 +117,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
         let export = differences(ui, p, s, store, state, &name).then_some(name);
         return Outcome {
             changed,
+            switch_off,
             export,
             ..Outcome::default()
         };
@@ -175,6 +186,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
         });
     Outcome {
         changed,
+        switch_off,
         save,
         apply,
         delete,
@@ -323,12 +335,15 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
         }
     };
     not_kept(ui, found.not_kept);
-    if found.rows.is_empty() && !found.skies_differ && !found.waters_differ {
+    if found.rows.is_empty() && !found.skies_differ && !found.waters_differ && !found.lights_differ {
         ui.weak(aurora_i18n::tr!("looks-no-difference"));
     }
     crate::ui::scroll_area::ScrollArea::vertical()
         .auto_shrink([false, true])
         .show(ui, |ui| {
+            if found.lights_differ {
+                ui.weak(aurora_i18n::tr!("looks-lights-differ"));
+            }
             if found.skies_differ {
                 ui.label(aurora_i18n::tr!("looks-skies-differ"));
             }

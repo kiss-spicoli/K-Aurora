@@ -52,6 +52,11 @@ impl App {
             water = crate::looks::water_to_keep(&self.world.eep.current().1, flags);
         }
         crate::looks::save(&self.settings, &mut self.looks_store, name, sky, water);
+        // the lights' switch is part of a look (the lights themselves are not)
+        if let Some(mut look) = self.looks_store.get(name.trim()).cloned() {
+            look.my_lights_on = Some(self.world.my_lights.lights.master_on());
+            self.looks_store.put(look);
+        }
         self.panels.looks_state.not_kept = crate::looks::not_kept(&self.settings, &self.looks_store, name.trim());
         self.panels.looks_state.notice = None;
     }
@@ -82,6 +87,9 @@ impl App {
     /// the Reference was switched off (not after a look, which states its).
     fn sync_reference_side(&mut self, restore_preset: bool) -> bool {
         let on = crate::looks::reference_on(&self.settings);
+        // My Lights start off under the Reference, whoever holds the sky
+        let lights = &mut self.world.my_lights.lights;
+        lights.reference_master = on.then(|| lights.reference_master.unwrap_or(false));
         // under @setenv the environment is the script's choice
         let live = on && !self.rlva_environment_windows_locked();
         if live == self.world.eep.reference_live() {
@@ -92,7 +100,8 @@ impl App {
             return false;
         }
         if live {
-            self.world.eep.take_reference(crate::looks::reference_time_of_day());
+            // no preset: the Reference's own sky is none of the time buttons'
+            self.world.eep.take_reference(0);
         } else {
             let preset = (restore_preset && !on).then_some(self.settings.time_of_day);
             self.world.eep.release_reference(on, preset);
@@ -230,6 +239,9 @@ impl App {
             .iter()
             .map(|row| format!("{}: {} / {}", row.path, shown(&row.left), shown(&row.right)))
             .collect();
+        if found.lights_differ {
+            parts.push("my lights: differs".to_owned());
+        }
         if found.skies_differ {
             parts.push("sky: differs".to_owned());
         }
@@ -315,6 +327,12 @@ impl App {
         }
         self.panels.looks_state.not_kept = crate::looks::not_kept(&self.settings, &self.looks_store, name);
         self.look_env = Some(Box::new(before));
+        let stated = self.looks_store.get(name).and_then(|look| look.my_lights_on);
+        self.look_lights = stated.map(|on| {
+            let master = &mut self.world.my_lights.lights.master;
+            std::mem::replace(master, on)
+        });
+        self.world.my_lights.save_changes();
         true
     }
 
@@ -339,6 +357,10 @@ impl App {
         if let Some(env) = self.look_env.take() {
             self.look_env = Some(Box::new(self.world.eep.put_back(*env)));
             self.panels.time_of_day = self.world.eep.local_preset();
+        }
+        if let Some(master) = &mut self.look_lights {
+            std::mem::swap(master, &mut self.world.my_lights.lights.master);
+            self.world.my_lights.save_changes();
         }
         true
     }

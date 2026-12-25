@@ -374,13 +374,13 @@ impl MyLightsUi {
         let set = &mut world.my_lights.lights;
         // the two switches side by side, in the list's two columns
         ui.columns(2, |cols| {
-            widgets::switch_labeled(&mut cols[0], p, &mut set.master, aurora_i18n::tr!("my-lights-master"))
+            widgets::switch_labeled(&mut cols[0], p, set.master_mut(), aurora_i18n::tr!("my-lights-master"))
                 .on_hover_text(aurora_i18n::tr!("my-lights-master-help"));
-            cols[1].add_enabled_ui(set.master, |ui| {
+            cols[1].add_enabled_ui(set.master_on(), |ui| {
                 widgets::switch_labeled(ui, p, &mut set.only_mine, aurora_i18n::tr!("my-lights-only-mine"))
                     .on_hover_text(aurora_i18n::tr!("my-lights-only-mine-help"));
             });
-            cols[0].add_enabled_ui(set.master, |ui| {
+            cols[0].add_enabled_ui(set.master_on(), |ui| {
                 widgets::switch_labeled(ui, p, &mut set.beacons, aurora_i18n::tr!("my-lights-beacons"))
                     .on_hover_text(aurora_i18n::tr!("my-lights-beacons-help"));
             });

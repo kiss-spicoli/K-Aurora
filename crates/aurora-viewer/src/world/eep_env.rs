@@ -839,6 +839,11 @@ impl EnvSelector {
         }
     }
 
+    /// A sky, water or day is picked over what is shown, by the photo tools.
+    pub fn photo_chosen(&self) -> bool {
+        !self.photo.choice.is_empty()
+    }
+
     /// The live local sky and water are the untouched Reference's.
     pub fn local_is_reference(&self) -> bool {
         self.pending.is_empty() && is_reference(self.local.as_ref())

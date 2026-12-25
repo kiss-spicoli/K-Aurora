@@ -362,11 +362,11 @@ impl Scene {
         // Viewer's calcNearbyLights and renderDeferredLighting skip them all
         // at RenderLocalLightCount 0); Only My Lights leaves every prim and
         // worn light out (KStorm's KSLightRigOnlyMyLights)
-        if view.max_lights > 0 && !(my_lights.master && my_lights.only_mine) {
+        if view.max_lights > 0 && !(my_lights.master_on() && my_lights.only_mine) {
             objects.extend(self.light_objects.iter().copied());
         }
         self.light_candidates(world, view, now, &mut objects, &mut lights);
-        if view.max_lights > 0 && my_lights.master {
+        if view.max_lights > 0 && my_lights.master_on() {
             self.my_light_candidates(world, view, now, &mut mine);
         }
         select_with_mine(&mut lights, &mut mine, view.max_lights, view.aim.is_some());

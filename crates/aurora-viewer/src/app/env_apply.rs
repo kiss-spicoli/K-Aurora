@@ -206,6 +206,7 @@ impl App {
         if open && (!self.lighting_was_open || self.world.eep.personal_sky().is_none()) {
             self.world.eep.capture_personal();
         }
+        self.env_ui.reference = self.reference_state();
         self.env_ui.beacons = [self.settings.sun_beacon, self.settings.moon_beacon];
         self.env_ui.night =
             (self.settings.night_sky == crate::world::night_sky::NightSky::Real).then_some(crate::ui::environment::NightSkyPick {

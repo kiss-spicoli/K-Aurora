@@ -29,6 +29,9 @@ pub struct LookFile {
     /// The water it was saved with, kept under the sky's rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub water: Option<String>,
+    /// The My Lights master switch; None: a load leaves it as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub my_lights_on: Option<bool>,
 }
 
 /// The looks read at start, and where they are written. The default one has
@@ -125,6 +128,11 @@ impl Store {
 
     pub fn names(&self) -> impl Iterator<Item = &str> {
         self.looks.keys().map(String::as_str)
+    }
+
+    /// The looks have a folder that is never written.
+    pub fn read_only(&self) -> bool {
+        self.dir.is_some() && !self.writable
     }
 
     /// Keep `look`, in place of one of its name.
@@ -311,6 +319,7 @@ mod tests {
             differences: Map::new(),
             sky: None,
             water: None,
+            my_lights_on: None,
         }
     }
 

@@ -60,6 +60,15 @@ pub enum LookVerb {
     /// What a saved look changes (`compare`), against another one or the
     /// Reference.
     Differences(String, Option<String>),
+    /// The Reference's state, the time button lit and My Lights.
+    State,
+    /// A time of day button (`time <1-4>`), or the shared sky (`time 0`).
+    Time(u8),
+    /// The My Lights switch.
+    Lights(bool),
+    /// The save question answered: save under a name, skip (`Some(None)`) or
+    /// keep the Reference on (None).
+    Answer(Option<Option<String>>),
 }
 
 /// What a `camera` line asks of the view. Units are in the names: compass
@@ -172,6 +181,13 @@ fn parse(line: &str) -> Result<Command, String> {
             ("reference", "off") => Ok(Command::Look(LookVerb::Reference(false))),
             ("shared", "") => Ok(Command::Look(LookVerb::Shared)),
             ("undo", "") => Ok(Command::Look(LookVerb::Undo)),
+            ("state", "") => Ok(Command::Look(LookVerb::State)),
+            ("time", n) if n.parse::<u8>().is_ok_and(|n| n <= 4) => Ok(Command::Look(LookVerb::Time(n.parse().unwrap_or_default()))),
+            ("lights", "on") => Ok(Command::Look(LookVerb::Lights(true))),
+            ("lights", "off") => Ok(Command::Look(LookVerb::Lights(false))),
+            ("answer", "skip") => Ok(Command::Look(LookVerb::Answer(Some(None)))),
+            ("answer", "cancel") => Ok(Command::Look(LookVerb::Answer(None))),
+            ("answer", rest) if rest.starts_with("save ") => Ok(Command::Look(LookVerb::Answer(Some(Some(rest[5..].trim().to_owned()))))),
             ("apply", name) if !name.is_empty() => Ok(Command::Look(LookVerb::Apply(name.to_owned()))),
             ("save", name) if !name.is_empty() => Ok(Command::Look(LookVerb::Save(name.to_owned()))),
             ("delete", name) if !name.is_empty() => Ok(Command::Look(LookVerb::Delete(name.to_owned()))),
@@ -188,7 +204,7 @@ fn parse(line: &str) -> Result<Command, String> {
                 Ok(Command::Look(LookVerb::Differences(name.to_owned(), other)))
             }
             _ => Err(
-                "look reference on|off, look apply|save|delete <name>, look differences <name> [| <other>], look export <name> | <file>, look import <file>, look shared, look undo"
+                "look reference on|off, look apply|save|delete <name>, look differences <name> [| <other>], look export <name> | <file>, look import <file>, look shared, look undo, look state, look time <0-4>, look lights on|off, look answer save <name>|skip|cancel"
                     .to_owned(),
             ),
         },

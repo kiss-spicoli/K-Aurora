@@ -416,6 +416,7 @@ pub fn save(s: &Settings, store: &mut Store, name: &str, sky: Option<String>, wa
     let Some(base) = base(REFERENCE_VERSION) else {
         return;
     };
+    let values = under_reference(s, values, &base);
     store.put(LookFile {
         format: store::FORMAT,
         name: name.to_owned(),
@@ -423,6 +424,7 @@ pub fn save(s: &Settings, store: &mut Store, name: &str, sky: Option<String>, wa
         differences: differences::between(&base, &values),
         sky,
         water,
+        my_lights_on: None,
     });
 }
 
@@ -448,6 +450,8 @@ pub struct Compared {
     /// The skies they were saved with are not the same.
     pub skies_differ: bool,
     pub waters_differ: bool,
+    /// One holds My Lights on and the other off (the Reference: off).
+    pub lights_differ: bool,
     /// The sky, the water the first look lacks ([`not_kept`]).
     pub not_kept: (bool, bool),
 }
@@ -471,7 +475,11 @@ pub fn compare(s: &Settings, store: &Store, name: &str, other: Option<&str>) -> 
         // against the Reference a side that kept none is "not kept" instead
         None => (sky.is_some_and(|s| s != reference_sky), water.is_some_and(|w| w != reference_water)),
     };
+    let lights = |look: &str| store.get(look).and_then(|look| look.my_lights_on);
+    let theirs = other.map_or(Some(false), lights);
+    let lights_differ = lights(name).zip(theirs).is_some_and(|(a, b)| a != b);
     Ok(Compared {
+        lights_differ,
         rows,
         skies_differ,
         waters_differ,
@@ -664,10 +672,58 @@ pub fn reference_environment() -> (SkyFrame, WaterFrame) {
     (sky, water)
 }
 
-/// The Reference's time of day preset: what the time controls show under it.
-pub fn reference_time_of_day() -> u8 {
-    let preset = reference().get("time_of_day").and_then(Value::as_u64);
-    preset.and_then(|p| u8::try_from(p).ok()).unwrap_or_default()
+/// The three states of the Calibration Reference.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub enum ReferenceState {
+    /// Off: the person's own settings.
+    #[default]
+    Prior,
+    /// On, nothing changed.
+    Reference,
+    /// On, something changed.
+    Based,
+}
+
+impl ReferenceState {
+    pub fn name(self) -> String {
+        match self {
+            ReferenceState::Prior => aurora_i18n::tr!("looks-state-prior").to_string(),
+            ReferenceState::Reference => aurora_i18n::tr!("looks-state-reference").to_string(),
+            ReferenceState::Based => aurora_i18n::tr!("looks-state-based").to_string(),
+        }
+    }
+}
+
+/// `values` shown under the Reference: its own sky has no time of day preset
+/// (no button is lit), which counts as the value the Reference states.
+fn under_reference(s: &Settings, mut values: Map<String, Value>, base: &Map<String, Value>) -> Map<String, Value> {
+    if reference_on(s)
+        && s.reference_sky
+        && values.get("time_of_day").and_then(Value::as_u64) == Some(0)
+        && let Some(stated) = base.get("time_of_day")
+    {
+        values.insert("time_of_day".to_owned(), stated.clone());
+    }
+    values
+}
+
+/// With the Reference on: a setting of the look is not the Reference's. The sky
+/// and water are not judged here (`EnvSelector::local_is_reference`).
+pub fn changed_from_reference(s: &Settings) -> bool {
+    let Some(base) = base(REFERENCE_VERSION) else {
+        return false;
+    };
+    let mut values = under_reference(s, at_rest(s), &base);
+    if let Some(stated) = base.get("reference_sky") {
+        values.insert("reference_sky".to_owned(), stated.clone());
+    }
+    // the preset went with a sky of its own, judged with the sky
+    if !s.reference_sky
+        && let Some(stated) = base.get("time_of_day")
+    {
+        values.insert("time_of_day".to_owned(), stated.clone());
+    }
+    !differences::between(&base, &values).is_empty()
 }
 
 /// Sunlight over ambient light, in stops, from the two gains: how far they
@@ -1142,6 +1198,7 @@ mod tests {
             differences: differences.as_object().unwrap().clone(),
             sky: None,
             water: None,
+            my_lights_on: None,
         };
         store.put(look.clone());
         let mut skipped = apply(&mut s, &store, "New").unwrap();
