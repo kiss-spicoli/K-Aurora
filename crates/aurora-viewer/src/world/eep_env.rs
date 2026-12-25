@@ -286,6 +286,9 @@ struct Person {
     /// What was shown when it was set aside: what a half missing from a
     /// local environment restored meanwhile is filled with.
     shown: Option<Shown>,
+    /// A script chose or cleared their environment meanwhile: the preset in
+    /// the settings is older than that.
+    forced: bool,
 }
 
 /// The local environment set aside by a look load, for its undo: the live
@@ -451,6 +454,8 @@ pub struct EnvSelector {
     /// What the last frame was picked from, for a change that is asked
     /// about before the next one.
     last_input: Option<FrameInput>,
+    /// An undone look load is to be saved once nothing is loading.
+    save_owed: bool,
     /// FSEnvironmentManualTransitionTime (s): crossfade of manual changes.
     manual_transition: f32,
     /// Next local change without crossfade (TRANSITION_INSTANT).
@@ -500,14 +505,16 @@ impl EnvSelector {
     /// at `pos` on the ground-level sky track
     /// (LLTrackBlenderLoopingManual(sky, day, 1): track 1 of the Legacy
     /// Viewer is the first sky track, 0 here), whatever the altitude.
-    pub fn rlva_daytime_sky(&self, pos: f32) -> Option<SkyFrame> {
-        self.local
-            .as_ref()
-            .and_then(|l| l.day.as_ref().map(|(_, d)| d))
-            .or_else(|| self.push.day())
-            .or_else(|| self.parcel.as_ref().map(|s| &s.day))
-            .or_else(|| self.region.as_ref().map(|s| &s.day))
-            .map(|day| day.sky_at(pos, 0))
+    pub fn rlva_daytime_sky(&mut self, pos: f32) -> Option<SkyFrame> {
+        self.on_person(|s| {
+            s.local
+                .as_ref()
+                .and_then(|l| l.day.as_ref().map(|(_, d)| d))
+                .or_else(|| s.push.day())
+                .or_else(|| s.parcel.as_ref().map(|slot| &slot.day))
+                .or_else(|| s.region.as_ref().map(|slot| &slot.day))
+                .map(|day| day.sky_at(pos, 0))
+        })
     }
 
     /// RlvEnvironment::getTargetSky (rlvenvironment.cpp) without `@setenv=n`:
@@ -515,11 +522,13 @@ impl EnvSelector {
     /// otherwise. Read from the local environment itself, not from the
     /// frame shown, so that several forces in one message build on each
     /// other.
-    pub fn rlva_target_sky(&self) -> SkyFrame {
-        self.local
-            .as_ref()
-            .and_then(|l| l.sky.as_ref().map(|(_, sky)| *sky))
-            .unwrap_or_else(|| self.current().0)
+    pub fn rlva_target_sky(&mut self) -> SkyFrame {
+        self.on_person(|s| {
+            s.local
+                .as_ref()
+                .and_then(|l| l.sky.as_ref().map(|(_, sky)| *sky))
+                .unwrap_or_else(|| s.current().0)
+        })
     }
 
     /// RlvEnvironment writes a force made without `@setenv=n` into ENV_LOCAL
@@ -531,12 +540,28 @@ impl EnvSelector {
     /// it. Not refused by `rlva_locked`: a lock later in the same message
     /// came after it.
     pub fn rlva_local_sky(&mut self, sky: SkyFrame) {
-        // under the Calibration Reference also the person's: what `@setenv=n`
-        // freezes, and what stands when the Reference is switched off
-        if self.person.is_some() {
-            self.on_person(|s| s.force_sky(sky));
+        self.script_acts(|s| s.force_sky(sky));
+    }
+
+    /// Under the Calibration Reference a script acts on the person's own
+    /// environment, as it did before the Reference had a side of its own:
+    /// what `@setenv=n` freezes, and what stands when the Reference is
+    /// switched off. The Reference's side keeps what its controls set.
+    fn script_acts(&mut self, f: impl FnOnce(&mut Self)) {
+        let Some(person) = &mut self.person else {
+            return f(self);
+        };
+        person.forced = true;
+        let kept = person.photo;
+        let live = self.photo.choice;
+        // what the change takes from the photo light, it takes from theirs
+        self.photo.set(kept);
+        self.on_person(f);
+        let theirs = self.photo.choice;
+        self.photo.set(live);
+        if let Some(person) = &mut self.person {
+            person.photo = theirs;
         }
-        self.force_sky(sky);
     }
 
     fn force_sky(&mut self, sky: SkyFrame) {
@@ -551,19 +576,13 @@ impl EnvSelector {
     /// `@setenv_asset`, `preset` and `daycycle` without `@setenv=n`:
     /// LLEnvironment::setEnvironment(ENV_LOCAL, asset), by its type.
     pub fn rlva_local_settings(&mut self, asset: Uuid, settings: &Settings) {
-        if self.person.is_some() {
-            self.on_person(|s| s.force_settings(asset, settings));
-        }
-        self.force_settings(asset, settings);
+        self.script_acts(|s| s.force_settings(asset, settings));
     }
 
     /// `@setenv_daytime` -1 without `@setenv=n`: back to the shared
-    /// environment, on both sides as a force above.
+    /// environment, on the side a force above goes to.
     pub fn rlva_clear_local(&mut self) {
-        if self.person.is_some() {
-            self.on_person(Self::clear_local);
-        }
-        self.clear_local();
+        self.script_acts(Self::clear_local);
     }
 
     fn force_settings(&mut self, asset: Uuid, settings: &Settings) {
@@ -691,14 +710,9 @@ impl EnvSelector {
         self.install(outside);
         self.drain_pending();
         // the person's side may have changed too, so the session's file is
-        // written again; while theirs is still loading it would lack that
-        let loading = match &self.person {
-            Some(person) => !person.outside.pending.is_empty(),
-            None => !self.pending.is_empty(),
-        };
-        if !loading {
-            self.local_dirty = true;
-        }
+        // written again, once it lacks nothing still loading
+        self.local_dirty = true;
+        self.save_owed = true;
         self.retarget();
         now
     }
@@ -736,6 +750,7 @@ impl EnvSelector {
             outside: self.outside_now(),
             photo: self.photo.choice,
             shown: self.shown,
+            forced: false,
         };
         if !self.photo.choice.is_empty() {
             self.photo.set(PhotoChoice::default());
@@ -781,7 +796,7 @@ impl EnvSelector {
         self.preset_moved = false;
         self.cut = true;
         self.drain_pending();
-        if let Some(preset) = preset.filter(|p| *p != 0) {
+        if let Some(preset) = preset.filter(|p| *p != 0 && !person.forced) {
             self.restore_session_preset(preset);
         }
         self.retarget();
@@ -817,10 +832,12 @@ impl EnvSelector {
 
     /// With the Calibration Reference off: a look's Reference sky and water
     /// are no longer the person's. On a saved parcel they may be what is
-    /// shown (loaded there) or what was put aside; something loading for the
-    /// person is their pick, which replaces them.
+    /// shown (loaded there) or what was put aside. A time of day preset still
+    /// loading replaces them already (it always arrives, the built-in sky
+    /// standing in); an item may fail to, and leaves them.
     pub fn reference_replaced(&self) -> bool {
-        let replaced = |local, pending: &VecDeque<Pending>| !pending.is_empty() || !is_reference(local);
+        let replaced =
+            |local, pending: &VecDeque<Pending>| pending.iter().any(|p| p.preset != 0) || (pending.is_empty() && !is_reference(local));
         match &self.held {
             Some(outside) => !is_reference(self.local.as_ref()) && replaced(outside.local.as_ref(), &outside.pending),
             None => replaced(self.local.as_ref(), &self.pending),
@@ -830,13 +847,7 @@ impl EnvSelector {
     /// The person's own sky and water, also while the Reference's side is the
     /// live one (what `@setenv=n` freezes).
     pub fn own_current(&mut self) -> (SkyFrame, WaterFrame) {
-        match self.last_input {
-            Some(input) if self.person.is_some() => self.on_person(|s| {
-                let (_, _, _, sky, water) = s.beneath(&input);
-                (sky, water)
-            }),
-            _ => self.current(),
-        }
+        self.on_person(|s| s.current())
     }
 
     /// The sides were swapped: `current` answers for the new one at once,
@@ -893,7 +904,9 @@ impl EnvSelector {
         self.local = person.outside.local.take();
         self.pending = std::mem::take(&mut person.outside.pending);
         self.local_preset = person.outside.preset;
-        self.shown = person.shown;
+        // picked afresh: the region may have changed since it was set aside
+        self.shown = person.shown.or(flags.2);
+        self.retarget();
         let out = f(self);
         person.outside = self.outside_now();
         self.local = live.local;
@@ -1440,6 +1453,16 @@ impl EnvSelector {
     pub fn take_local_dirty(&mut self) -> bool {
         if self.held.as_ref().is_some_and(|o| !o.pending.is_empty()) {
             return false;
+        }
+        if self.save_owed {
+            let loading = match &self.person {
+                Some(person) => !person.outside.pending.is_empty(),
+                None => !self.pending.is_empty(),
+            };
+            if loading {
+                return false;
+            }
+            self.save_owed = false;
         }
         std::mem::take(&mut self.local_dirty)
     }
@@ -3005,9 +3028,13 @@ pub(super) mod tests {
     fn a_scripts_force_under_the_reference_is_the_persons_too() {
         let mut sel = arrived(1.1);
         sel.take_reference(1);
-        let (ref_sky, _) = crate::looks::reference_environment();
-        sel.rlva_local_sky(SkyFrame { gamma: 3.0, ..ref_sky });
-        assert!((gamma(&mut sel, 2.0) - 3.0).abs() < 1e-6, "shown");
+        let reference = gamma(&mut sel, 2.0);
+        // one value forced: the rest is theirs
+        let mut sky = sel.rlva_target_sky();
+        assert!((sky.gamma - 1.1).abs() < 1e-6);
+        sky.gamma = 3.0;
+        sel.rlva_local_sky(sky);
+        assert!((gamma(&mut sel, 2.5) - reference).abs() < 1e-6, "the Reference stays");
         assert!((sel.own_current().0.gamma - 3.0).abs() < 1e-6, "what a lock freezes");
         // the person's preset in the settings does not replace it
         sel.release_reference(false, Some(2));
@@ -3645,10 +3672,8 @@ pub(super) mod tests {
         let mut sel = EnvSelector::default();
         sel.on_answer(REGION, -1, answer(-1, Some(0.7)), ctx(None));
         gamma(&mut sel, 0.0);
-        sel.rlva_local_sky(SkyFrame {
-            gamma: 2.0,
-            ..sel.rlva_target_sky()
-        });
+        let target = sel.rlva_target_sky();
+        sel.rlva_local_sky(SkyFrame { gamma: 2.0, ..target });
         assert!((sel.rlva_target_sky().gamma - 2.0).abs() < 1e-6);
         assert!(sel.has_local());
         // the user's next choice replaces it
