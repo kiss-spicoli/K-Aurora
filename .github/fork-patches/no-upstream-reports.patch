@@ -31,7 +31,7 @@ index 58df7c277..423c2776b 100644
          log::info!("bug report: opening the GitHub issue chooser");
          self.egui_ctx.open_url(egui::OpenUrl::new_tab(crate::links::NEW_ISSUE));
      }
-@@ -20993,11 +20997,12 @@ impl App {
+@@ -20993,9 +20997,10 @@ impl App {
                  }
                  let status = ui::bars::StatusInfo {
                      location_hidden: self.world.rlva.has("showloc"),
@@ -47,8 +47,6 @@ index 58df7c277..423c2776b 100644
 +                            self.settings.show_bug_report
 +                        },
                      show_huds: self.settings.show_huds,
-                     hud_zoom: self.world.hud_zoom,
-                     ban_lines: self.settings.maps.ban_lines,
 diff --git a/crates/aurora-viewer/src/crash/window.rs b/crates/aurora-viewer/src/crash/window.rs
 index 60ce95714..ab66086fc 100644
 --- a/crates/aurora-viewer/src/crash/window.rs
