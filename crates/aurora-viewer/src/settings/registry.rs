@@ -278,6 +278,8 @@ impl Settings {
         // the user's and be saved)
         self.look_held = current.look_held.clone();
         self.look_undo = current.look_undo.clone();
+        // (without it, the photo's lens would become the user's)
+        self.photo_fov_before = current.photo_fov_before;
         self.draw_stepping = current.draw_stepping;
         // (Autotune's hold: without it, the tuned values would become the
         // user's and be saved)
@@ -542,6 +544,21 @@ mod tests {
         assert_eq!((s.draw_distance, s.max_avatars), (64.0, 6), "still tuned");
         let saved = s.to_saved();
         assert_eq!((saved.draw_distance, saved.max_avatars), (256.0, 16), "the file keeps the user's");
+    }
+
+    /// Without the user's view angle, the photo's lens would become theirs
+    /// once the photo mode closes, and be saved.
+    #[test]
+    fn the_view_angle_the_photo_mode_holds_survives_a_change() {
+        let mut s = Settings {
+            photo_fov_before: Some(1.0),
+            ..Settings::default()
+        };
+        s.camera.fov = 0.6;
+        set(&mut s, "show_huds", json!(false)).expect("set");
+        assert_eq!(s.photo_fov_before, Some(1.0));
+        assert_eq!(s.camera.fov, 0.6, "still the photo's");
+        assert_eq!(s.to_saved().camera.fov, 1.0, "the file keeps the user's");
     }
 
     #[test]
