@@ -50,6 +50,10 @@ pub struct Outcome {
     pub apply: Option<String>,
     /// Forget this saved look.
     pub delete: Option<String>,
+    /// Save this saved look to a file of the user's choosing.
+    pub export: Option<String>,
+    /// Load a look from a file.
+    pub import: bool,
 }
 
 /// Draw the window.
@@ -100,12 +104,11 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
     widgets::divider(ui, p);
 
     if let Some(name) = state.comparing.clone() {
-        differences(ui, p, s, store, state, &name);
+        let export = differences(ui, p, s, store, state, &name).then_some(name);
         return Outcome {
             changed,
-            save,
-            apply,
-            delete,
+            export,
+            ..Outcome::default()
         };
     }
 
@@ -127,6 +130,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
             state.name.clear();
         }
     });
+    let import = ui.button(aurora_i18n::tr!("looks-import")).clicked();
     not_kept(ui, state.not_kept);
     if let Some(notice) = &state.notice {
         ui.weak(notice);
@@ -174,6 +178,8 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
         save,
         apply,
         delete,
+        export: None,
+        import,
     }
 }
 
@@ -188,8 +194,8 @@ fn not_kept(ui: &mut egui::Ui, (sky, water): (bool, bool)) {
 }
 
 /// What the saved look `name` changes, against the Reference or another
-/// saved look.
-fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, state: &mut State, name: &str) {
+/// saved look. True: save the look to a file.
+fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, state: &mut State, name: &str) -> bool {
     let language = aurora_i18n::language().to_string();
     if state.words.is_empty() || state.words_language != language {
         state.words = crate::ui::options::describe_settings()
@@ -205,6 +211,10 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
         }
         ui.strong(name);
     });
+    let export = ui
+        .button(aurora_i18n::tr!("looks-export"))
+        .on_hover_text(aurora_i18n::tr!("looks-export-tip"))
+        .clicked();
     let reference = aurora_i18n::tr!("looks-reference");
     let other = state.against.clone().unwrap_or_else(|| reference.to_string());
     ui.horizontal(|ui| {
@@ -239,13 +249,13 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
         state.compared = Some((key, found));
     }
     let Some((_, found)) = &state.compared else {
-        return;
+        return export;
     };
     let found = match found {
         Ok(found) => found,
         &Err(NotLoaded::Base(version)) => {
             ui.weak(aurora_i18n::tr!("looks-unknown-reference", version = version.to_string()));
-            return;
+            return export;
         }
         Err(NotLoaded::Unknown) => {
             // deleted while shown: the look itself, or only the other
@@ -254,7 +264,7 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
             } else {
                 state.comparing = None;
             }
-            return;
+            return export;
         }
     };
     not_kept(ui, found.not_kept);
@@ -277,6 +287,7 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
                 }
             }
         });
+    export
 }
 
 /// A value as the list shows it.

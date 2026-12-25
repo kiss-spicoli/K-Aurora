@@ -1545,6 +1545,8 @@ pub struct App {
     env_scan: bool,
     /// The local environment the last look load replaced, for its undo.
     look_env: Option<Box<crate::world::eep_env::LocalAside>>,
+    /// A file dialog of the looks still open.
+    look_dialog: Option<std::sync::mpsc::Receiver<look_load::LookFileDone>>,
     /// The saved looks' files.
     looks_store: crate::looks::store::Store,
     /// "Personal lighting" was open last frame (captures on opening).
@@ -3021,6 +3023,7 @@ impl App {
             env_ui: Default::default(),
             env_scan: false,
             look_env: None,
+            look_dialog: None,
             looks_store,
             lighting_was_open: false,
             night_sky_unsaved: false,
@@ -3134,6 +3137,14 @@ impl App {
                         Err(e) => control.answer(&format!("error look differences {e}")),
                     }
                 }
+                Command::Look(crate::demo_control::LookVerb::Export(name, path)) => match self.export_look(&name, &path) {
+                    Ok(done) => control.answer(&format!("ok look {done}")),
+                    Err(e) => control.answer(&format!("error look export {e}")),
+                },
+                Command::Look(crate::demo_control::LookVerb::Import(path)) => match self.import_look(&path) {
+                    Ok(done) => control.answer(&format!("ok look {done}")),
+                    Err(e) => control.answer(&format!("error look import {e}")),
+                },
                 Command::Look(verb) => {
                     use crate::demo_control::LookVerb;
                     let known = match &verb {
@@ -3157,7 +3168,7 @@ impl App {
                             known
                         }
                         // answered above
-                        LookVerb::Differences(..) => true,
+                        LookVerb::Differences(..) | LookVerb::Export(..) | LookVerb::Import(..) => true,
                     };
                     if known {
                         self.snapshots.settings_changed = true;
@@ -25479,6 +25490,12 @@ impl App {
                 }
                 if let Some(name) = &looks.delete {
                     self.delete_look(name);
+                }
+                if let Some(name) = &looks.export {
+                    self.export_look_dialog(name);
+                }
+                if looks.import {
+                    self.import_look_dialog();
                 }
                 if looks.changed || looks.save.is_some() || looks.apply.is_some() || looks.delete.is_some() {
                     self.folders.settings_changed = true;

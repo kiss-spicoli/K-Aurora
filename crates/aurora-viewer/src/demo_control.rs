@@ -53,6 +53,10 @@ pub enum LookVerb {
     Save(String),
     /// A saved look forgotten (`delete`).
     Delete(String),
+    /// A saved look, saved to this file (`share::export`).
+    Export(String, PathBuf),
+    /// This look file, loaded into the saved looks (`share::import`).
+    Import(PathBuf),
     /// What a saved look changes (`compare`), against another one or the
     /// Reference.
     Differences(String, Option<String>),
@@ -171,6 +175,11 @@ fn parse(line: &str) -> Result<Command, String> {
             ("apply", name) if !name.is_empty() => Ok(Command::Look(LookVerb::Apply(name.to_owned()))),
             ("save", name) if !name.is_empty() => Ok(Command::Look(LookVerb::Save(name.to_owned()))),
             ("delete", name) if !name.is_empty() => Ok(Command::Look(LookVerb::Delete(name.to_owned()))),
+            ("export", rest) if rest.contains('|') => {
+                let (name, path) = rest.split_once('|').unwrap_or_default();
+                Ok(Command::Look(LookVerb::Export(name.trim().to_owned(), PathBuf::from(path.trim()))))
+            }
+            ("import", path) if !path.is_empty() => Ok(Command::Look(LookVerb::Import(PathBuf::from(path)))),
             ("differences", names) if !names.is_empty() => {
                 let (name, other) = match names.split_once('|') {
                     Some((name, other)) => (name.trim(), Some(other.trim().to_owned())),
@@ -179,7 +188,7 @@ fn parse(line: &str) -> Result<Command, String> {
                 Ok(Command::Look(LookVerb::Differences(name.to_owned(), other)))
             }
             _ => Err(
-                "look reference on|off, look apply|save|delete <name>, look differences <name> [| <other>], look shared, look undo"
+                "look reference on|off, look apply|save|delete <name>, look differences <name> [| <other>], look export <name> | <file>, look import <file>, look shared, look undo"
                     .to_owned(),
             ),
         },
@@ -646,6 +655,15 @@ mod tests {
             Ok(Command::Look(LookVerb::Differences("Mine".into(), Some("Harder sun".into()))))
         );
         assert!(parse("look apply").is_err());
+        assert_eq!(
+            parse("look export Harder sun | C:/a b.json"),
+            Ok(Command::Look(LookVerb::Export("Harder sun".into(), "C:/a b.json".into())))
+        );
+        assert_eq!(
+            parse("look import C:/a b.json"),
+            Ok(Command::Look(LookVerb::Import("C:/a b.json".into())))
+        );
+        assert!(parse("look export Harder sun").is_err());
         assert!(parse("look reference").is_err());
         assert!(parse("look bogus").is_err());
         assert!(parse("set camera.fov").is_err());

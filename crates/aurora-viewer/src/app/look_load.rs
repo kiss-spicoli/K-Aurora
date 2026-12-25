@@ -3,7 +3,41 @@
 
 use super::App;
 use crate::looks::NotLoaded;
+use crate::looks::share::{self, NotImported};
 use crate::world::env_select::SettingsKind;
+use std::path::Path;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+/// What a file dialog of the looks ended with; None: nothing was chosen.
+pub(super) enum LookFileDone {
+    /// The write, and the settings the file leaves out.
+    Saved(Option<std::io::Result<()>>, Vec<String>),
+    /// The bytes of the file chosen.
+    Picked(Option<std::io::Result<Vec<u8>>>),
+}
+
+fn not_loaded(e: NotLoaded) -> String {
+    match e {
+        NotLoaded::Unknown => "no such look".to_owned(),
+        NotLoaded::Base(version) => aurora_i18n::tr!("looks-unknown-reference", version = version.to_string()).to_string(),
+    }
+}
+
+fn not_imported(e: NotImported) -> String {
+    match e {
+        NotImported::NotALook => aurora_i18n::tr!("looks-not-a-look").to_string(),
+        NotImported::Base(version) => aurora_i18n::tr!("looks-unknown-reference", version = version.to_string()).to_string(),
+    }
+}
+
+/// `said`, and the settings left out.
+fn with_left_out(said: String, left_out: &[String]) -> String {
+    if left_out.is_empty() {
+        return said;
+    }
+    let rest = aurora_i18n::tr!("looks-file-left-out", settings = left_out.join(", "));
+    format!("{said} {rest}")
+}
 
 impl App {
     /// Keep the look shown as `name`, with its sky and water when the rights
@@ -25,6 +59,85 @@ impl App {
     /// RLVa holds the environment.
     fn environment_held(&self) -> bool {
         self.world.rlva.has("setenv") || self.world.rlva.has("setsphere")
+    }
+
+    /// Ask where to save the look `name`, and save it there.
+    pub(super) fn export_look_dialog(&mut self, name: &str) {
+        if self.look_dialog.is_some() {
+            return;
+        }
+        let (bytes, left_out) = match share::export(&self.settings, &self.looks_store, name) {
+            Ok(made) => made,
+            Err(e) => {
+                let error = not_loaded(e);
+                self.panels.looks_state.notice = Some(aurora_i18n::tr!("looks-export-failed", error = error).to_string());
+                return;
+            }
+        };
+        let slug: String = name.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).take(40).collect();
+        let (tx, rx) = channel();
+        self.look_dialog = Some(rx);
+        std::thread::spawn(move || {
+            let written = rfd::FileDialog::new()
+                .add_filter("JSON", &["json"])
+                .set_file_name(format!("look-{slug}.json"))
+                .save_file()
+                .map(|path| crate::atomic_file::write(&path, &bytes));
+            let _ = tx.send(LookFileDone::Saved(written, left_out));
+        });
+    }
+
+    /// Ask for a look file, to load it into the saved looks.
+    pub(super) fn import_look_dialog(&mut self) {
+        if self.look_dialog.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        self.look_dialog = Some(rx);
+        std::thread::spawn(move || {
+            let read = rfd::FileDialog::new()
+                .add_filter("JSON", &["json"])
+                .pick_file()
+                .map(|path| share::read_file(&path));
+            let _ = tx.send(LookFileDone::Picked(read));
+        });
+    }
+
+    /// Save the look `name` to `path` (the `look export` verb).
+    pub(super) fn export_look(&self, name: &str, path: &Path) -> Result<String, String> {
+        let (bytes, left_out) = share::export(&self.settings, &self.looks_store, name).map_err(not_loaded)?;
+        crate::atomic_file::write(path, &bytes).map_err(|e| e.to_string())?;
+        Ok(format!("export {name}; left out: {}", left_out.join(", ")))
+    }
+
+    /// Load the look file `path` into the saved looks (`look import`).
+    pub(super) fn import_look(&mut self, path: &Path) -> Result<String, String> {
+        let bytes = share::read_file(path).map_err(|e| e.to_string())?;
+        let (name, left_out) = share::import(&bytes, &self.settings, &mut self.looks_store).map_err(not_imported)?;
+        Ok(format!("import {name}; left out: {}", left_out.join(", ")))
+    }
+
+    /// Take in what a file dialog of the looks ended with.
+    fn poll_look_dialog(&mut self) {
+        let done = match self.look_dialog.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => return,
+            Some(done) => done.ok(),
+        };
+        self.look_dialog = None;
+        let notice = match done {
+            None | Some(LookFileDone::Saved(None, _) | LookFileDone::Picked(None)) => return,
+            Some(LookFileDone::Saved(Some(Ok(())), left_out)) => with_left_out(aurora_i18n::tr!("looks-exported").to_string(), &left_out),
+            Some(LookFileDone::Saved(Some(Err(e)), _)) => aurora_i18n::tr!("looks-export-failed", error = e.to_string()).to_string(),
+            Some(LookFileDone::Picked(Some(Err(e)))) => aurora_i18n::tr!("looks-import-failed", error = e.to_string()).to_string(),
+            Some(LookFileDone::Picked(Some(Ok(bytes)))) => match share::import(&bytes, &self.settings, &mut self.looks_store) {
+                Ok((name, left_out)) => {
+                    self.panels.looks_state.not_kept = crate::looks::not_kept(&self.settings, &self.looks_store, &name);
+                    with_left_out(aurora_i18n::tr!("looks-imported", name = name).to_string(), &left_out)
+                }
+                Err(e) => aurora_i18n::tr!("looks-import-failed", error = not_imported(e)).to_string(),
+            },
+        };
+        self.panels.looks_state.notice = Some(notice);
     }
 
     /// Forget the saved look `name`.
@@ -71,6 +184,7 @@ impl App {
 
     /// Take in how the looks' files were written.
     pub(super) fn poll_looks(&mut self) {
+        self.poll_look_dialog();
         let (failed, changed) = crate::looks::written(&mut self.settings, &mut self.looks_store);
         self.folders.settings_changed |= changed;
         for done in failed {

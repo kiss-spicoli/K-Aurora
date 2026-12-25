@@ -7,6 +7,7 @@
 //! Reference (`differences`), in a file of its own (`store`).
 
 mod differences;
+pub mod share;
 pub mod store;
 
 pub use differences::Held;

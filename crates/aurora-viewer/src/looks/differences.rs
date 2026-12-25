@@ -332,6 +332,18 @@ fn drop_own_filters(look: &mut Map<String, Value>) {
     }
 }
 
+/// An older look's `values` as differences from `base`, and what of them
+/// that leaves out: unreadable, or moving and away from the base's.
+pub(super) fn of_older(base: &Map<String, Value>, values: &Map<String, Value>) -> (Map<String, Value>, Vec<String>) {
+    let look = older_side(base, values).look;
+    let mut left_out = unreadable(values);
+    let moved = STILL
+        .iter()
+        .filter(|path| at(&look, path).is_some() && at(&look, path) != at(base, path));
+    left_out.extend(moved.map(|path| (*path).to_owned()));
+    (between(base, &look), left_out)
+}
+
 /// What `values` shows that `base` does not.
 pub(super) fn between(base: &Map<String, Value>, values: &Map<String, Value>) -> Map<String, Value> {
     let (mut base, mut values) = (base.clone(), values.clone());
