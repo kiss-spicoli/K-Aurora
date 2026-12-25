@@ -275,6 +275,9 @@ struct Outside {
     local: Option<LocalEnv>,
     preset: u8,
     pending: VecDeque<Pending>,
+    /// A script chose or cleared this sky: the preset in the settings is
+    /// older than that.
+    script_sky: bool,
 }
 
 /// The person's local environment and photo light, set aside while the
@@ -453,9 +456,7 @@ pub struct EnvSelector {
     last_input: Option<FrameInput>,
     /// An undone look load is to be saved once nothing is loading.
     save_owed: bool,
-    /// A script chose or cleared the person's sky: the preset in the settings
-    /// is older than that. Kept for the session, so a `@setenv` lock and
-    /// unlock does not forget it.
+    /// `Outside::script_sky` of the live local environment.
     script_sky: bool,
     /// FSEnvironmentManualTransitionTime (s): crossfade of manual changes.
     manual_transition: f32,
@@ -541,8 +542,10 @@ impl EnvSelector {
     /// it. Not refused by `rlva_locked`: a lock later in the same message
     /// came after it.
     pub fn rlva_local_sky(&mut self, sky: SkyFrame) {
-        self.script_sky = true;
-        self.script_acts(|s| s.force_sky(sky));
+        self.script_acts(|s| {
+            s.force_sky(sky);
+            s.script_sky = true;
+        });
     }
 
     /// Under the Calibration Reference a script acts on the person's own
@@ -580,15 +583,19 @@ impl EnvSelector {
     /// `@setenv_asset`, `preset` and `daycycle` without `@setenv=n`:
     /// LLEnvironment::setEnvironment(ENV_LOCAL, asset), by its type.
     pub fn rlva_local_settings(&mut self, asset: Uuid, settings: &Settings) {
-        self.script_sky |= !matches!(settings, Settings::Water(_));
-        self.script_acts(|s| s.force_settings(asset, settings));
+        self.script_acts(|s| {
+            s.force_settings(asset, settings);
+            s.script_sky |= !matches!(settings, Settings::Water(_));
+        });
     }
 
     /// `@setenv_daytime` -1 without `@setenv=n`: back to the shared
     /// environment, on the side a force above goes to.
     pub fn rlva_clear_local(&mut self) {
-        self.script_sky = true;
-        self.script_acts(Self::clear_local);
+        self.script_acts(|s| {
+            s.clear_local();
+            s.script_sky = true;
+        });
     }
 
     fn force_settings(&mut self, asset: Uuid, settings: &Settings) {
@@ -732,6 +739,7 @@ impl EnvSelector {
         });
         self.pending = outside.pending;
         self.local_preset = outside.preset;
+        self.script_sky = outside.script_sky;
     }
 
     /// The Calibration Reference's side is the live one.
@@ -773,6 +781,7 @@ impl EnvSelector {
                 local: Some(local),
                 preset,
                 pending: VecDeque::new(),
+                script_sky: false,
             }
         });
         self.install(reference);
@@ -801,10 +810,7 @@ impl EnvSelector {
         self.preset_moved = false;
         self.cut = true;
         self.drain_pending();
-        // on a saved parcel the preset waits behind it, which no script
-        // touched
-        let stale = self.script_sky && self.held.is_none();
-        if let Some(preset) = preset.filter(|p| *p != 0 && !stale) {
+        if let Some(preset) = preset.filter(|p| *p != 0) {
             self.restore_session_preset(preset);
         }
         self.retarget();
@@ -821,12 +827,12 @@ impl EnvSelector {
         };
         match &mut self.held {
             None => {
-                if preset != self.local_preset && lacks_own_sky(self.local.as_ref(), &self.pending) {
+                if preset != self.local_preset && !self.script_sky && lacks_own_sky(self.local.as_ref(), &self.pending) {
                     self.push_preset(preset, asset);
                 }
             }
             Some(outside) => {
-                if outside.preset == 0 && lacks_own_sky(outside.local.as_ref(), &outside.pending) {
+                if outside.preset == 0 && !outside.script_sky && lacks_own_sky(outside.local.as_ref(), &outside.pending) {
                     outside.preset = preset;
                 }
             }
@@ -912,6 +918,7 @@ impl EnvSelector {
         self.local = person.outside.local.take();
         self.pending = std::mem::take(&mut person.outside.pending);
         self.local_preset = person.outside.preset;
+        self.script_sky = person.outside.script_sky;
         // picked afresh: the region may have changed since it was set aside
         self.shown = person.shown.or(flags.2);
         self.retarget();
@@ -920,6 +927,7 @@ impl EnvSelector {
         self.local = live.local;
         self.pending = live.pending;
         self.local_preset = live.preset;
+        self.script_sky = live.script_sky;
         (self.preset_dropped, self.preset_moved, self.shown) = flags;
         self.person = Some(person);
         out
@@ -1518,6 +1526,7 @@ impl EnvSelector {
             local: self.local.clone(),
             preset: self.local_preset,
             pending: self.pending.clone(),
+            script_sky: self.script_sky,
         }
     }
 
@@ -1554,6 +1563,7 @@ impl EnvSelector {
             self.held = Some(self.outside_now());
         }
         self.arrival = None;
+        self.script_sky = false;
         let dirty = self.local_dirty;
         self.pending.clear();
         self.local = None;
