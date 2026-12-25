@@ -3067,7 +3067,8 @@ pub(super) mod tests {
 
     #[test]
     fn a_scripts_water_leaves_the_persons_preset_in_the_settings() {
-        let mut sel = arrived(1.1);
+        // no sky of their own: the preset in the settings is theirs
+        let mut sel = region_selector();
         sel.take_reference(1);
         sel.rlva_local_settings(Uuid::from_u128(9), &water_asset(3.0));
         sel.release_reference(false, Some(2));
