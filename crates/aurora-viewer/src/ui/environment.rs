@@ -927,6 +927,7 @@ pub fn settings_list(
             .unwrap_or(aurora_i18n::tr!("common-time-of-day"))
             .to_owned(),
         Shown::Personal => aurora_i18n::tr!("ui-environment-personal-lighting").to_owned(),
+        Shown::Reference => aurora_i18n::tr!("looks-reference").to_owned(),
     };
     let mut picked = None;
     // `width` at most: a long name is cut, never widening its window

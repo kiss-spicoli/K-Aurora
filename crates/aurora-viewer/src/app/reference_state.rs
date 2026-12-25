@@ -39,23 +39,40 @@ impl App {
     /// Derived every time: nothing of it is stored.
     pub(super) fn reference_state(&self) -> ReferenceState {
         if !crate::looks::reference_on(&self.settings) {
-            return ReferenceState::Prior;
-        }
-        let eep = &self.world.eep;
-        let changed = self.world.my_lights.lights.master_on()
-            || eep.photo_chosen()
-            || (eep.reference_live() && !eep.local_is_reference())
-            || crate::looks::changed_from_reference(&self.settings);
-        if changed {
+            ReferenceState::Prior
+        } else if self.changed_to_lose() || self.photo_light_differs() {
             ReferenceState::Based
         } else {
             ReferenceState::Reference
         }
     }
 
+    /// Something was changed under the Reference that switching it off drops.
+    pub(super) fn changed_to_lose(&self) -> bool {
+        let eep = &self.world.eep;
+        crate::looks::reference_on(&self.settings)
+            && (self.world.my_lights.lights.master_on()
+                || eep.photo_chosen()
+                || (eep.reference_live() && !eep.local_is_reference())
+                || crate::looks::changed_from_reference(&self.settings))
+    }
+
+    /// The photo's Light section draws something else than the settings.
+    fn photo_light_differs(&self) -> bool {
+        let s = &self.settings;
+        let light = &self.snapshots.ui.light;
+        let differs = |a: f32, b: f32| (a - b).abs() > 1e-4;
+        let (softness, intensity) = self.photo_shadows();
+        !light.attached_lights
+            || differs(self.photo_exposure(), s.exposure)
+            || differs(softness, s.shadow_softness)
+            || differs(intensity, s.shadow_intensity)
+            || (self.photo_shadow_quality(), self.photo_ambient_occlusion()) != (s.shadow_quality, s.ssao)
+    }
+
     /// Leave the Reference, asking first when it was changed.
     pub(super) fn leave_reference(&mut self, by: Leave) {
-        if self.reference_state() == ReferenceState::Based {
+        if self.changed_to_lose() {
             self.reference_question = Some(Question {
                 by,
                 name: String::new(),

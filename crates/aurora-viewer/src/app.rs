@@ -8914,10 +8914,7 @@ impl App {
         }
         // a changed Calibration Reference is asked about first; not of
         // someone away, whom the question would only keep logged in
-        if action != ui::exit::Action::Cancel
-            && !self.world.away_too_long(Instant::now())
-            && self.reference_state() == crate::looks::ReferenceState::Based
-        {
+        if action != ui::exit::Action::Cancel && !self.world.away_too_long(Instant::now()) && self.changed_to_lose() {
             self.exit_prompt.open = false;
             self.leave_reference(reference_state::Leave::Exit(action));
             return;
@@ -25576,7 +25573,7 @@ impl App {
                     &p,
                     self.world.eep.local_view(),
                     self.world.eep.local_loading(),
-                    self.panels.time_of_day,
+                    self.world.eep.drawn_preset(self.panels.time_of_day),
                     &mut open,
                     &mut lighting,
                     &mut self.settings.weather,

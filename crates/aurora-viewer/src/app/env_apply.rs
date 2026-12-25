@@ -271,7 +271,11 @@ impl App {
                     self.world.eep.clear_local();
                     self.panels.time_of_day = 0;
                 }
-                EnvAction::Preset(n) => self.panels.time_of_day = n,
+                EnvAction::Preset(n) => {
+                    // the photo's own sky would stay over it
+                    self.world.eep.photo_yield_sky();
+                    self.panels.time_of_day = n;
+                }
                 EnvAction::SaveParcel => self.world.save_parcel_environment(),
                 EnvAction::ForgetParcel => self.world.parcel_env.forget_here(),
             }
@@ -299,9 +303,12 @@ impl App {
         }
         let saved_here = self.world.parcel_env.saved_here();
         // (under the Calibration Reference what is shown is not kept for a parcel)
-        let savable =
-            !self.world.eep.reference_live() && self.world.parcel.is_some() && (self.world.eep.has_local() || self.panels.time_of_day != 0);
-        self.env_ui.parcel_choice = if saved_here && !(savable && self.world.parcel_environment_changed()) {
+        let savable = self.world.parcel.is_some() && (self.world.eep.has_local() || self.panels.time_of_day != 0);
+        // nor is the pin lit: what it stands for is not what is drawn, and a
+        // press would forget the person's save
+        self.env_ui.parcel_choice = if self.world.eep.reference_live() {
+            ParcelChoice::Nothing
+        } else if saved_here && !(savable && self.world.parcel_environment_changed()) {
             ParcelChoice::Saved
         } else if savable {
             ParcelChoice::Save

@@ -1555,8 +1555,12 @@ pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::
             (Some(4), aurora_i18n::tr!("common-midnight")),
         ];
         for (time, label) in times {
-            if chip(ui, p, label, None, l.env.time == time, true).clicked() {
+            let own = l.env.sky.is_none() && l.env.day.is_none();
+            if chip(ui, p, label, None, l.env.time == time && (time.is_some() || own), true).clicked() {
                 l.env.set_time(time);
+                if time.is_none() {
+                    (l.env.sky, l.env.day) = (None, None);
+                }
             }
         }
     });

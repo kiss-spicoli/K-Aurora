@@ -267,6 +267,8 @@ pub fn scan_step(inv: &mut Inventory) -> usize {
 pub enum Shown {
     /// "Shared environment" (PRESET_NAME_REGION_DEFAULT).
     Shared,
+    /// The Calibration Reference's own sky or water, untouched.
+    Reference,
     /// Sky and water lists: "Based on day cycle" (PRESET_NAME_DAY_CYCLE);
     /// the day list: "Nothing" (PRESET_NAME_NONE).
     DayBased,
@@ -285,7 +287,7 @@ pub fn shown_index(list: &[SettingsChoice], shown: Shown) -> usize {
     match shown {
         Shown::DayBased => 1,
         Shown::Item(id) => list.iter().position(|c| c.asset == id).map_or(0, |i| i + 2),
-        Shown::Shared | Shown::Preset(_) | Shown::Personal => 0,
+        Shown::Shared | Shown::Reference | Shown::Preset(_) | Shown::Personal => 0,
     }
 }
 

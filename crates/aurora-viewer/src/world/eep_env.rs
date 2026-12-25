@@ -1306,7 +1306,26 @@ impl EnvSelector {
 
     /// What the selector's lists show.
     pub fn local_view(&self) -> LocalView {
-        self.local.as_ref().map_or(LocalView::SHARED, LocalEnv::shown)
+        let mut view = self.local.as_ref().map_or(LocalView::SHARED, LocalEnv::shown);
+        if self.reference_live() && self.local_is_reference() {
+            (view.sky, view.water) = (ListShown::Reference, ListShown::Reference);
+        }
+        view
+    }
+
+    /// The time button to light: the time of day preset whose sky is drawn,
+    /// `own` unless the photo has a time, a sky or a day over it.
+    pub fn drawn_preset(&self, own: u8) -> u8 {
+        let photo = self.photo.choice;
+        photo
+            .time
+            .unwrap_or(if photo.sky.is_some() || photo.day.is_some() { 0 } else { own })
+    }
+
+    /// A time button was pressed: the photo's own sky no longer covers it.
+    pub fn photo_yield_sky(&mut self) {
+        self.photo_yield(SettingsKind::Sky);
+        self.photo_yield(SettingsKind::Day);
     }
 
     /// Assets that could not be loaded since the last call.
@@ -2910,6 +2929,8 @@ pub(super) mod tests {
         let mut time = 0;
         sel.sync_time_of_day(&mut time);
         assert!(sel.local_is_reference());
+        assert_eq!(sel.local_view().sky, ListShown::Reference);
+        assert_eq!(sel.drawn_preset(0), 0);
         // what opening Personal Lighting does
         sel.capture_personal();
         assert!(sel.local_is_reference());
