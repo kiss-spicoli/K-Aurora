@@ -296,6 +296,9 @@ pub struct ProbeManager {
     pub level: u8,
     /// Cube slots including the default probe's.
     pub slots: u32,
+    /// The renderer's probe set the captures were drawn in
+    /// (`Renderer::probe_set`).
+    set: u32,
     /// "HDR and Emissive" the captures were drawn with: when it changes
     /// they are all drawn again (`refresh`).
     pub hdr: bool,
@@ -356,6 +359,7 @@ impl Default for ProbeManager {
         ProbeManager {
             level: level::FULL,
             slots: 32,
+            set: 0,
             hdr: true,
             probes: HashMap::new(),
             default_complete: false,
@@ -451,6 +455,17 @@ fn next_anchor(previous: Option<Vec3>, eye: Vec3) -> Vec3 {
 }
 
 impl ProbeManager {
+    /// The slots, the level and the renderer's probe set of this frame: a
+    /// change of any forgets every capture. The set counts on its own: fewer
+    /// slots, refused by a full card and made later, are as many as the
+    /// probes were already placed in, but hold no capture.
+    pub fn follow(&mut self, slots: u32, level: u8, set: u32) {
+        if (self.slots, self.level, self.set) != (slots, level, set) {
+            (self.slots, self.level, self.set) = (slots, level, set);
+            self.reset();
+        }
+    }
+
     /// Forget every capture (settings change, teleport).
     pub fn reset(&mut self) {
         self.probes.clear();
@@ -1383,6 +1398,24 @@ mod tests {
             m.probes.insert(cell_key(x), p);
         }
         (m, (0..n).map(cell_key).collect())
+    }
+
+    #[test]
+    fn a_set_made_late_is_captured_again_though_the_slots_stay() {
+        let start = Instant::now();
+        let (mut m, _) = settled(start, 3);
+        (m.slots, m.level) = (256, level::FULL);
+        // fewer asked for: refused, so the 256 stay, and 64 of them are used
+        m.follow(64, level::FULL, 0);
+        assert!(m.probes.is_empty(), "placed again in the slots left");
+        // captured meanwhile in the set that stayed
+        let (captured, _) = settled(start, 3);
+        (m.probes, m.default_complete) = (captured.probes, true);
+        m.follow(64, level::FULL, 0);
+        assert_eq!(m.probes.len(), 3, "nothing changed: the captures stay");
+        // the 64 are made after all: as many slots, and nothing in them
+        m.follow(64, level::FULL, 1);
+        assert!(m.probes.is_empty() && !m.default_complete, "the new set is captured from the start");
     }
 
     /// The (slot, face) captured on each of `frames` frames of `dt` after `t`.

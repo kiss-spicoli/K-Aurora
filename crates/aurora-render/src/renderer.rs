@@ -3488,6 +3488,8 @@ pub(crate) struct Backend {
     /// the set made before, and these are asked again once an extra may be
     /// made.
     probes_wanted: Option<u32>,
+    /// `RenderStats::probe_set`.
+    probe_set: u32,
     /// The video memory refused the shadow atlas the settings ask for: the
     /// one made before is drawn in until it can be made (`make_shadows`).
     shadows_refused: bool,
@@ -8312,6 +8314,7 @@ impl Backend {
             capture_ended: None,
             settings_applied: false,
             probes_wanted: None,
+            probe_set: 0,
             shadows_refused: false,
             shader_paths,
             path_use: PathUse::new(shader_paths, Instant::now(), keep_all),
@@ -11697,6 +11700,7 @@ impl Backend {
             log::info!("reflection probes: {slots} slot(s) made after a refusal");
         }
         self.probes = probes;
+        self.probe_set = self.probe_set.wrapping_add(1);
         true
     }
 
@@ -15899,6 +15903,7 @@ impl Backend {
         );
         stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
         stats.probe_slots = self.probes.slots;
+        stats.probe_set = self.probe_set;
         // (the last upscale's: set here, so that a skipped frame says it too)
         stats.dlss_drawing = self.dlss_drew;
         // the tiled photo is done: its context goes with the targets that
