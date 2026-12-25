@@ -263,6 +263,11 @@ fn is_reference(local: Option<&LocalEnv>) -> bool {
     local.is_some_and(|l| l.sky.is_some_and(|s| s.1 == sky) && l.water.is_some_and(|w| w.1 == water))
 }
 
+/// No sky chosen, shown or loading: only the filler beneath a water, or none.
+fn lacks_own_sky(local: Option<&LocalEnv>, pending: &VecDeque<Pending>) -> bool {
+    !pending.iter().any(|p| p.kind == SettingsKind::Sky) && matches!(local.and_then(|l| l.sky), None | Some((LocalOrigin::Inherited(_), _)))
+}
+
 /// The local environment put aside by a parcel's saved one
 /// (`world/parcel_env.rs`), with what was still loading for it.
 #[derive(Debug, Clone, Default)]
@@ -526,6 +531,15 @@ impl EnvSelector {
     /// it. Not refused by `rlva_locked`: a lock later in the same message
     /// came after it.
     pub fn rlva_local_sky(&mut self, sky: SkyFrame) {
+        // under the Calibration Reference also the person's: what `@setenv=n`
+        // freezes, and what stands when the Reference is switched off
+        if self.person.is_some() {
+            self.on_person(|s| s.force_sky(sky));
+        }
+        self.force_sky(sky);
+    }
+
+    fn force_sky(&mut self, sky: SkyFrame) {
         let rights = self.current_rights_pair().0;
         self.photo_yield(SettingsKind::Sky);
         self.local_mut().sky = Some((LocalOrigin::Personal(rights), sky));
@@ -537,6 +551,22 @@ impl EnvSelector {
     /// `@setenv_asset`, `preset` and `daycycle` without `@setenv=n`:
     /// LLEnvironment::setEnvironment(ENV_LOCAL, asset), by its type.
     pub fn rlva_local_settings(&mut self, asset: Uuid, settings: &Settings) {
+        if self.person.is_some() {
+            self.on_person(|s| s.force_settings(asset, settings));
+        }
+        self.force_settings(asset, settings);
+    }
+
+    /// `@setenv_daytime` -1 without `@setenv=n`: back to the shared
+    /// environment, on both sides as a force above.
+    pub fn rlva_clear_local(&mut self) {
+        if self.person.is_some() {
+            self.on_person(Self::clear_local);
+        }
+        self.clear_local();
+    }
+
+    fn force_settings(&mut self, asset: Uuid, settings: &Settings) {
         self.photo_yield(match settings {
             Settings::Sky(_) => SettingsKind::Sky,
             Settings::Water(_) => SettingsKind::Water,
@@ -659,10 +689,16 @@ impl EnvSelector {
         self.person = person;
         self.preset_moved |= self.local_preset != outside.preset;
         self.install(outside);
-        // the person's side may have changed too, so the session's file is
-        // written again
-        self.local_dirty = true;
         self.drain_pending();
+        // the person's side may have changed too, so the session's file is
+        // written again; while theirs is still loading it would lack that
+        let loading = match &self.person {
+            Some(person) => !person.outside.pending.is_empty(),
+            None => !self.pending.is_empty(),
+        };
+        if !loading {
+            self.local_dirty = true;
+        }
         self.retarget();
         now
     }
@@ -751,33 +787,26 @@ impl EnvSelector {
         self.retarget();
     }
 
-    /// The person's time of day preset, from the settings. On a parcel with a
-    /// saved environment the preset shown is the parcel's, and theirs waits
-    /// with what the parcel put aside (where a session started under the
-    /// Reference has none yet).
+    /// The person's time of day preset, from the settings, where their side
+    /// does not know it (a session started under the Reference): never over a
+    /// sky of their own. On a parcel with a saved environment the preset
+    /// shown is the parcel's, and theirs waits with what the parcel put aside
+    /// (its sky is asked when that comes back, `settle_parcel`).
     fn restore_session_preset(&mut self, preset: u8) {
         let Some(asset) = super::env::time_of_day_sky(preset) else {
             return;
         };
         match &mut self.held {
             None => {
-                if preset != self.local_preset {
+                if preset != self.local_preset && lacks_own_sky(self.local.as_ref(), &self.pending) {
                     self.push_preset(preset, asset);
                 }
             }
-            Some(outside) if outside.preset == 0 => {
-                outside.preset = preset;
-                if outside.local.is_none() && outside.pending.is_empty() {
-                    outside.pending.push_back(Pending {
-                        asset,
-                        kind: SettingsKind::Sky,
-                        state: PendingState::Waiting,
-                        timing: None,
-                        preset,
-                    });
+            Some(outside) => {
+                if outside.preset == 0 && lacks_own_sky(outside.local.as_ref(), &outside.pending) {
+                    outside.preset = preset;
                 }
             }
-            Some(_) => {}
         }
     }
 
@@ -786,15 +815,16 @@ impl EnvSelector {
         self.pending.is_empty() && is_reference(self.local.as_ref())
     }
 
-    /// With the Calibration Reference off: the person's own environment (on a
-    /// saved parcel, the one put aside) is no longer the Reference's sky and
-    /// water. False while something is still loading for it.
+    /// With the Calibration Reference off: a look's Reference sky and water
+    /// are no longer the person's. On a saved parcel they may be what is
+    /// shown (loaded there) or what was put aside; something loading for the
+    /// person is their pick, which replaces them.
     pub fn reference_replaced(&self) -> bool {
-        let (local, pending) = match &self.held {
-            Some(outside) => (outside.local.as_ref(), &outside.pending),
-            None => (self.local.as_ref(), &self.pending),
-        };
-        pending.is_empty() && !is_reference(local)
+        let replaced = |local, pending: &VecDeque<Pending>| !pending.is_empty() || !is_reference(local);
+        match &self.held {
+            Some(outside) => !is_reference(self.local.as_ref()) && replaced(outside.local.as_ref(), &outside.pending),
+            None => replaced(self.local.as_ref(), &self.pending),
+        }
     }
 
     /// The person's own sky and water, also while the Reference's side is the
@@ -1463,6 +1493,12 @@ impl EnvSelector {
                 s.preset_moved |= s.local_preset != outside.preset;
                 s.install(outside);
                 s.drain_pending();
+                // a preset known by its number only (`restore_session_preset`)
+                if let Some(asset) = super::env::time_of_day_sky(s.local_preset)
+                    && lacks_own_sky(s.local.as_ref(), &s.pending)
+                {
+                    s.push_preset(s.local_preset, asset);
+                }
             }
             s.arrival = Some(s.outside_now());
         });
@@ -2961,6 +2997,21 @@ pub(super) mod tests {
         assert_eq!(sel.session_time_of_day(4), 2);
         sel.settle_parcel();
         assert_eq!(sel.local_preset(), 2);
+        let sky = crate::world::env::time_of_day_sky(2).expect("a library sky");
+        assert!(sel.wanted_settings().contains(&sky), "and its sky is asked");
+    }
+
+    #[test]
+    fn a_scripts_force_under_the_reference_is_the_persons_too() {
+        let mut sel = arrived(1.1);
+        sel.take_reference(1);
+        let (ref_sky, _) = crate::looks::reference_environment();
+        sel.rlva_local_sky(SkyFrame { gamma: 3.0, ..ref_sky });
+        assert!((gamma(&mut sel, 2.0) - 3.0).abs() < 1e-6, "shown");
+        assert!((sel.own_current().0.gamma - 3.0).abs() < 1e-6, "what a lock freezes");
+        // the person's preset in the settings does not replace it
+        sel.release_reference(false, Some(2));
+        assert!((gamma(&mut sel, 3.0) - 3.0).abs() < 1e-6);
     }
 
     #[test]
@@ -3003,7 +3054,13 @@ pub(super) mod tests {
         assert!(!sel.reference_replaced(), "a parcel's saved environment is not theirs");
         sel.settle_parcel();
         sel.set_time_of_day(2);
-        assert!(!sel.reference_replaced(), "still loading");
+        assert!(sel.reference_replaced(), "their pick, still loading");
+        // loaded on a saved parcel, it is what is shown there
+        sel.hold_parcel(None, 4);
+        assert!(sel.apply_look_sky(sky));
+        sel.apply_look_water(water);
+        sel.frame(&input(2.0));
+        assert!(!sel.reference_replaced());
     }
 
     #[test]

@@ -425,7 +425,7 @@ impl World {
         } else {
             // a later `@setenv=n` in the same message already locked it
             let held = std::mem::replace(&mut self.eep.rlva_locked, false);
-            self.eep.clear_local();
+            self.eep.rlva_clear_local();
             self.eep.rlva_locked = held;
         }
     }
