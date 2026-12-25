@@ -728,6 +728,7 @@ mod tests {
             differences: Default::default(),
             sky: None,
             water: None,
+            my_lights_on: None,
         };
         Store::load(from.join("looks"), true).put(look.clone());
         let mut backup = Backup::new(&Settings::default(), None);

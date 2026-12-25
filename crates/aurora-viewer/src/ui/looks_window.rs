@@ -73,7 +73,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, s: &mut Settings, store: &Store, s
 }
 
 fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: &mut State) -> Outcome {
-    let mut changed = false;
+    let (mut changed, mut switch_off) = (false, false);
     let (mut save, mut apply, mut delete) = (None, None, None);
     // the reference first, at the very top
     let mut on = crate::looks::reference_on(s);
