@@ -130,6 +130,12 @@ impl Store {
         self.looks.keys().map(String::as_str)
     }
 
+    /// Until the looks asked so far are written, `timeout` at most. False:
+    /// some are not yet.
+    pub fn settle(&self, timeout: Duration) -> bool {
+        self.dir.as_deref().is_none_or(|dir| Self::wait(dir, timeout))
+    }
+
     /// The looks have a folder that is never written.
     pub fn read_only(&self) -> bool {
         self.dir.is_some() && !self.writable

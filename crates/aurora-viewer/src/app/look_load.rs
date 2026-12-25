@@ -339,6 +339,7 @@ impl App {
     /// Load the shared environment over the Reference.
     pub(super) fn load_shared_look(&mut self) {
         let before = self.world.eep.aside();
+        self.look_lights = None;
         crate::looks::load_shared(&mut self.settings);
         // the Reference starts afresh, then what the Shared action does to
         // the world

@@ -14,7 +14,8 @@ pub(super) enum Leave {
     /// A saved look is loaded.
     Look(String),
     /// Quit or log out.
-    Exit(exit::Action),
+    /// The exit that was asked, and whether a restart follows it.
+    Exit(exit::Action, bool),
 }
 
 /// The question while it is open.
@@ -92,11 +93,13 @@ impl App {
             Leave::Look(name) => {
                 self.take_look(&name);
             }
-            Leave::Exit(action) => {
+            Leave::Exit(action, restart) => {
                 // off first: the restart keeps the settings, not the sky
                 self.reference_off();
                 self.exit_prompt.request();
+                self.restart_after_exit = restart;
                 self.confirm_exit(action);
+                self.restart_after_exit = restart && self.exit_prompt.quitting();
             }
         }
     }
@@ -136,7 +139,12 @@ impl App {
             return false;
         };
         match answer {
-            Answer::Cancel => {}
+            Answer::Cancel => {
+                // no restart is left waiting for a later quit
+                if matches!(q.by, Leave::Exit(..)) {
+                    (self.restart_after_exit, self.restart_into_vr) = (false, false);
+                }
+            }
             Answer::Skip => self.do_leave(q.by),
             Answer::Save(name) => {
                 let name = name.trim().to_owned();
@@ -161,7 +169,23 @@ impl App {
                     self.reference_question = Some(q);
                     return true;
                 }
+                // a sky, water or day picked in the photo tools is what is
+                // shown: kept, so that the look holds it
+                if self.world.eep.photo_chosen() {
+                    self.keep_photo_light();
+                    self.sync_reference_environment();
+                }
+                let failures = self.looks_store.failures();
+                let before = failures.load(std::sync::atomic::Ordering::SeqCst);
                 self.save_look(&name);
+                if !self.looks_store.settle(std::time::Duration::from_secs(5))
+                    || failures.load(std::sync::atomic::Ordering::SeqCst) != before
+                {
+                    q.error = Some(aurora_i18n::tr!("looks-question-not-written").to_string());
+                    q.replace = Some(name);
+                    self.reference_question = Some(q);
+                    return true;
+                }
                 let (sky, water) = self.panels.looks_state.not_kept;
                 if sky || water {
                     // the look holds the rest; Skip it leaves the Reference

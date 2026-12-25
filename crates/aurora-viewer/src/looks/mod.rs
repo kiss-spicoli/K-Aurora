@@ -293,7 +293,9 @@ fn base(version: u32) -> Option<Map<String, Value>> {
 }
 
 fn reference() -> Map<String, Value> {
-    serde_json::from_str(REFERENCE).unwrap_or_default()
+    static PARSED: std::sync::LazyLock<Map<String, Value>> =
+        std::sync::LazyLock::new(|| serde_json::from_str(REFERENCE).unwrap_or_default());
+    PARSED.clone()
 }
 
 /// Is the Calibration Reference on?

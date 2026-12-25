@@ -8916,7 +8916,8 @@ impl App {
         // someone away, whom the question would only keep logged in
         if action != ui::exit::Action::Cancel && !self.world.away_too_long(Instant::now()) && self.changed_to_lose() {
             self.exit_prompt.open = false;
-            self.leave_reference(reference_state::Leave::Exit(action));
+            let restart = self.restart_after_exit;
+            self.leave_reference(reference_state::Leave::Exit(action, restart));
             return;
         }
         if !self.exit_prompt.confirm(action, Instant::now()) {
@@ -13061,7 +13062,12 @@ impl App {
         self.mouselook_alt_cursor();
         // (not under a first-person VR entry, mouselook only underneath:
         // the cursor would stay hidden after VR ends)
-        if !self.exit_prompt.open && self.mouselook_capture_enabled() && self.focused && !self.cursor_hold.held() && !self.alt_cursor.free()
+        if !self.exit_prompt.open
+            && self.reference_question.is_none()
+            && self.mouselook_capture_enabled()
+            && self.focused
+            && !self.cursor_hold.held()
+            && !self.alt_cursor.free()
         {
             self.set_mouselook_grab(true);
         }
@@ -13466,9 +13472,9 @@ impl App {
             // ask); asked once per time away
             if self.world.away_too_long(Instant::now()) {
                 log::info!("quitting: away for longer than the setting");
-                self.world.status.away_since = None;
                 self.exit_prompt.request();
                 self.confirm_exit(ui::exit::Action::Quit);
+                self.world.status.away_since = None;
             }
             self.world.tick_social();
             self.update_gestures();
@@ -16358,7 +16364,7 @@ impl App {
         if let Some(anchor) = self.numeric_drag.after(
             &ctx,
             &full.platform_output.events,
-            self.focused && !self.cursor_hold.held() && !self.exit_prompt.open,
+            self.focused && !self.cursor_hold.held() && !self.exit_prompt.open && self.reference_question.is_none(),
         ) {
             let position = winit::dpi::PhysicalPosition::new(anchor.x * ctx.pixels_per_point(), anchor.y * ctx.pixels_per_point());
             if (self.cursor_pos.0 - position.x).abs() > 0.5 || (self.cursor_pos.1 - position.y).abs() > 0.5 {
@@ -20217,6 +20223,7 @@ impl App {
         if time == 0 {
             self.world.eep.clear_local();
         }
+        self.world.eep.photo_yield_sky();
         self.panels.time_of_day = time;
     }
 
@@ -25521,7 +25528,9 @@ impl App {
                 }
                 let time_of_day = self.settings.time_of_day;
                 self.poll_looks();
-                self.panels.looks_state.reference = self.reference_state();
+                if self.panels.looks {
+                    self.panels.looks_state.reference = self.reference_state();
+                }
                 let looks = ui::looks_window::show(
                     &ctx,
                     &p,
@@ -25563,7 +25572,9 @@ impl App {
                 let mut open = self.panels.environment;
                 let mut lighting = self.panels.personal_lighting;
                 self.env_ui.rlva_locked = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
-                self.env_ui.reference = self.reference_state();
+                if open || lighting {
+                    self.env_ui.reference = self.reference_state();
+                }
                 let water_before = self.settings.water_effects.clone();
                 // (the Fog card's "Set to my level": about our feet, the
                 // agent's position being the body's middle)
@@ -25632,7 +25643,10 @@ impl App {
                 self.settings.show_ao = self.panels.ao;
                 // (the photo's time of day is its own layer, never saved)
                 let time_of_day = self.world.eep.session_time_of_day(self.panels.time_of_day);
-                if time_of_day != self.settings.time_of_day {
+                // (under @setenv the panels show the person's own side, which
+                // is not what the Reference's settings state)
+                let locked = crate::looks::reference_on(&self.settings) && !self.world.eep.reference_live();
+                if !locked && time_of_day != self.settings.time_of_day {
                     self.settings.time_of_day = time_of_day;
                 }
                 if let Some(msg) = self.world.alerts.pop_front() {
