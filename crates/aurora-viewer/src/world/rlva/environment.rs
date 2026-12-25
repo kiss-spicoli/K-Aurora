@@ -444,7 +444,10 @@ impl World {
         let Some(holder) = self.rlva.rules_for("setenv", Uuid::nil()).next().map(|(id, _)| id) else {
             return;
         };
-        let (sky, water) = self.rlva_environment_frames(self.eep.current());
+        // the person's own, also with the Calibration Reference still on:
+        // the script has no hold on the Reference's side
+        let own = self.eep.own_current();
+        let (sky, water) = self.rlva_environment_frames(own);
         self.rlva.environment = Some((holder, sky));
         self.rlva.environment_water = Some(water);
         self.rlva.environment_day = None;

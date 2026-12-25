@@ -69,7 +69,7 @@ impl App {
         } else if !on
             && self.settings.reference_sky
             && (matches!(self.screen, Screen::World) || self.world.eep.has_local())
-            && !self.world.eep.local_is_reference()
+            && self.world.eep.reference_replaced()
         {
             // a look's Reference sky, since replaced
             self.settings.reference_sky = false;
@@ -280,8 +280,14 @@ impl App {
         };
         self.panels.looks_state.notice = (!skipped.is_empty()).then(|| aurora_i18n::tr!("looks-left-out", settings = skipped.join(", ")));
         let reference_sky = self.settings.reference_sky;
-        self.sync_reference_side(false);
+        let swapped = self.sync_reference_side(false);
         if !self.environment_held() {
+            // the other side came with its own preset on the panels, so a
+            // look stating the one shown before would be no change to them
+            if swapped && sky.is_none() && water.is_none() && !reference_sky {
+                self.world.eep.set_time_of_day(self.settings.time_of_day);
+                self.panels.time_of_day = self.settings.time_of_day;
+            }
             // water alone: the look's time of day preset is taken first, as
             // a later change to none would clear the water with it
             if sky.is_none() && water.is_some() {

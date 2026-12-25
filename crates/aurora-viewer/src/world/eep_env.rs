@@ -257,6 +257,12 @@ struct Pending {
     preset: u8,
 }
 
+/// Fixed sky and water, both the Reference's (they cover a day beneath).
+fn is_reference(local: Option<&LocalEnv>) -> bool {
+    let (sky, water) = crate::looks::reference_environment();
+    local.is_some_and(|l| l.sky.is_some_and(|s| s.1 == sky) && l.water.is_some_and(|w| w.1 == water))
+}
+
 /// The local environment put aside by a parcel's saved one
 /// (`world/parcel_env.rs`), with what was still loading for it.
 #[derive(Debug, Clone, Default)]
@@ -278,9 +284,10 @@ struct Person {
 }
 
 /// The local environment set aside by a look load, for its undo: the live
-/// one and, under the Calibration Reference, the person's.
+/// one and, under the Calibration Reference, the person's; and the photo
+/// light chosen then.
 #[derive(Debug, Clone)]
-pub struct LocalAside(Outside, Option<Person>);
+pub struct LocalAside(Outside, Option<Person>, PhotoChoice);
 
 /// LOCAL_ENV_STORAGE_FILE of LLEnvironment (in the account folder).
 pub const LOCAL_ENV_FILE: &str = "local_environment_data.bin";
@@ -436,6 +443,9 @@ pub struct EnvSelector {
     /// The next frame changes at once, without a fade (the Reference
     /// switched on or off).
     cut: bool,
+    /// What the last frame was picked from, for a change that is asked
+    /// about before the next one.
+    last_input: Option<FrameInput>,
     /// FSEnvironmentManualTransitionTime (s): crossfade of manual changes.
     manual_transition: f32,
     /// Next local change without crossfade (TRANSITION_INSTANT).
@@ -626,7 +636,7 @@ impl EnvSelector {
 
     /// The local environment as it is, before a look load.
     pub fn aside(&self) -> LocalAside {
-        LocalAside(self.outside_now(), self.person.clone())
+        LocalAside(self.outside_now(), self.person.clone(), self.photo.choice)
     }
 
     /// Put `aside` back and return what it replaced. Under RLVa nothing
@@ -637,13 +647,23 @@ impl EnvSelector {
             return aside;
         }
         let now = self.aside();
-        let LocalAside(outside, person) = aside;
-        self.cut |= self.person.is_some() != person.is_some();
+        let LocalAside(outside, person, photo) = aside;
+        let swaps = self.person.is_some() != person.is_some();
+        self.cut |= swaps;
+        // the photo light goes with the side; a later choice on the same
+        // side is not undone
+        if swaps && self.photo.choice != photo {
+            self.photo.set(photo);
+            self.photo_changed = true;
+        }
         self.person = person;
         self.preset_moved |= self.local_preset != outside.preset;
         self.install(outside);
-        self.note_local_choice();
+        // the person's side may have changed too, so the session's file is
+        // written again
+        self.local_dirty = true;
         self.drain_pending();
+        self.retarget();
         now
     }
 
@@ -703,6 +723,7 @@ impl EnvSelector {
         self.preset_dropped = false;
         self.preset_moved = false;
         self.cut = true;
+        self.retarget();
     }
 
     /// The person's side comes back. `keep`: RLVa takes the environment with
@@ -724,23 +745,111 @@ impl EnvSelector {
         self.preset_moved = false;
         self.cut = true;
         self.drain_pending();
-        // on a parcel with a saved environment the preset shown is the
-        // parcel's, and the settings hold the session's
-        if let Some(preset) = preset.filter(|p| *p != 0 && *p != self.local_preset && self.held.is_none())
-            && let Some(asset) = super::env::time_of_day_sky(preset)
-        {
-            self.push_preset(preset, asset);
+        if let Some(preset) = preset.filter(|p| *p != 0) {
+            self.restore_session_preset(preset);
+        }
+        self.retarget();
+    }
+
+    /// The person's time of day preset, from the settings. On a parcel with a
+    /// saved environment the preset shown is the parcel's, and theirs waits
+    /// with what the parcel put aside (where a session started under the
+    /// Reference has none yet).
+    fn restore_session_preset(&mut self, preset: u8) {
+        let Some(asset) = super::env::time_of_day_sky(preset) else {
+            return;
+        };
+        match &mut self.held {
+            None => {
+                if preset != self.local_preset {
+                    self.push_preset(preset, asset);
+                }
+            }
+            Some(outside) if outside.preset == 0 => {
+                outside.preset = preset;
+                if outside.local.is_none() && outside.pending.is_empty() {
+                    outside.pending.push_back(Pending {
+                        asset,
+                        kind: SettingsKind::Sky,
+                        state: PendingState::Waiting,
+                        timing: None,
+                        preset,
+                    });
+                }
+            }
+            Some(_) => {}
         }
     }
 
     /// The live local sky and water are the untouched Reference's.
     pub fn local_is_reference(&self) -> bool {
-        let (sky, water) = crate::looks::reference_environment();
-        self.pending.is_empty()
-            && self
-                .local
-                .as_ref()
-                .is_some_and(|l| l.day.is_none() && l.sky.is_some_and(|s| s.1 == sky) && l.water.is_some_and(|w| w.1 == water))
+        self.pending.is_empty() && is_reference(self.local.as_ref())
+    }
+
+    /// With the Calibration Reference off: the person's own environment (on a
+    /// saved parcel, the one put aside) is no longer the Reference's sky and
+    /// water. False while something is still loading for it.
+    pub fn reference_replaced(&self) -> bool {
+        let (local, pending) = match &self.held {
+            Some(outside) => (outside.local.as_ref(), &outside.pending),
+            None => (self.local.as_ref(), &self.pending),
+        };
+        pending.is_empty() && !is_reference(local)
+    }
+
+    /// The person's own sky and water, also while the Reference's side is the
+    /// live one (what `@setenv=n` freezes).
+    pub fn own_current(&mut self) -> (SkyFrame, WaterFrame) {
+        match self.last_input {
+            Some(input) if self.person.is_some() => self.on_person(|s| {
+                let (_, _, _, sky, water) = s.beneath(&input);
+                (sky, water)
+            }),
+            _ => self.current(),
+        }
+    }
+
+    /// The sides were swapped: `current` answers for the new one at once,
+    /// not only after the next frame.
+    fn retarget(&mut self) {
+        let Some(input) = self.last_input else {
+            return;
+        };
+        let (source, _, _, sky, water) = self.beneath(&input);
+        if let Some(shown) = &mut self.shown {
+            shown.target_source = source;
+            shown.target_sky = sky;
+            shown.target_water = water;
+        }
+    }
+
+    /// The environment beneath an open editor and the photo's layer: where
+    /// it comes from, where its sky does, the sky track, sky and water.
+    fn beneath(&self, input: &FrameInput) -> (Source, Source, usize, SkyFrame, WaterFrame) {
+        if let Some(l) = &self.local {
+            let (track, sky, water) = l.frames(&self.altitudes, input);
+            let source = Source::Local(l.generation);
+            return (source, source, track, sky, water);
+        }
+        let (source, slot) = self.selected(input);
+        let pushed_day = self.push.day();
+        let (track, sky, water) = match slot {
+            Some(s) => {
+                let pos = s.position(input.unix_secs);
+                let day = pushed_day.unwrap_or(&s.day);
+                let track = day.track_for_altitude(&self.altitudes, input.altitude);
+                (track, day.sky_at(pos, track), day.water_at(pos))
+            }
+            None if source == Source::Legacy => (0, SkyFrame::with_sun(input.legacy_sun), WaterFrame::default()),
+            None => (0, SkyFrame::default(), WaterFrame::default()),
+        };
+        if self.push.is_active() {
+            let (sky, water) = self.push.apply(sky, water);
+            let pushed = Source::Push(self.push.generation());
+            (pushed, if self.push.hides_sky() { pushed } else { source }, track, sky, water)
+        } else {
+            (source, source, track, sky, water)
+        }
     }
 
     /// Run `f` on the person's local environment, whichever side is live:
@@ -1604,7 +1713,8 @@ impl EnvSelector {
         }
         self.drop_photo();
         self.clear_local();
-        self.restore_local(data);
+        // the live side's: under the Reference, its own
+        self.restore_local_live(data);
         self.note_local_choice();
     }
 
@@ -1701,33 +1811,11 @@ impl EnvSelector {
     /// Sky and water for this frame, crossfading when the source or the
     /// sky track changes.
     pub fn frame(&mut self, input: &FrameInput) -> (SkyFrame, WaterFrame) {
+        self.last_input = Some(*input);
         // under the Reference an editor's work is not drawn
-        let (source, sky_source, track, sky, water) = if let Some((sky, water)) = self.edit.filter(|_| self.person.is_none()) {
-            (Source::Edit, Source::Edit, 0, sky, water)
-        } else if let Some(l) = &self.local {
-            let (track, sky, water) = l.frames(&self.altitudes, input);
-            let source = Source::Local(l.generation);
-            (source, source, track, sky, water)
-        } else {
-            let (source, slot) = self.selected(input);
-            let pushed_day = self.push.day();
-            let (track, sky, water) = match slot {
-                Some(s) => {
-                    let pos = s.position(input.unix_secs);
-                    let day = pushed_day.unwrap_or(&s.day);
-                    let track = day.track_for_altitude(&self.altitudes, input.altitude);
-                    (track, day.sky_at(pos, track), day.water_at(pos))
-                }
-                None if source == Source::Legacy => (0, SkyFrame::with_sun(input.legacy_sun), WaterFrame::default()),
-                None => (0, SkyFrame::default(), WaterFrame::default()),
-            };
-            if self.push.is_active() {
-                let (sky, water) = self.push.apply(sky, water);
-                let pushed = Source::Push(self.push.generation());
-                (pushed, if self.push.hides_sky() { pushed } else { source }, track, sky, water)
-            } else {
-                (source, source, track, sky, water)
-            }
+        let (source, sky_source, track, sky, water) = match self.edit.filter(|_| self.person.is_none()) {
+            Some((sky, water)) => (Source::Edit, Source::Edit, 0, sky, water),
+            None => self.beneath(input),
         };
         // the photo's layer, under an open editor only (`eep_photo`); the
         // targets stay those beneath it, for what a local change inherits
@@ -2865,12 +2953,76 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_session_started_under_the_reference_keeps_its_preset_on_a_saved_parcel() {
+        let mut sel = region_selector();
+        sel.take_reference(1);
+        sel.hold_parcel(None, 4);
+        sel.release_reference(false, Some(2));
+        assert_eq!(sel.session_time_of_day(4), 2);
+        sel.settle_parcel();
+        assert_eq!(sel.local_preset(), 2);
+    }
+
+    #[test]
+    fn the_persons_frames_are_at_hand_right_after_a_swap() {
+        let mut sel = arrived(1.1);
+        // switched on before any frame
+        sel.take_reference(1);
+        gamma(&mut sel, 2.0);
+        let reference = sel.current().0;
+        assert!((sel.own_current().0.gamma - 1.1).abs() < 1e-6);
+        assert_eq!(sel.current().0, reference, "asking leaves the live side");
+        sel.release_reference(false, None);
+        assert!((sel.current().0.gamma - 1.1).abs() < 1e-6, "before the next frame");
+        sel.take_reference(1);
+        assert_eq!(sel.current().0, reference);
+    }
+
+    #[test]
+    fn a_saved_preset_under_the_reference_changes_its_side_only() {
+        let mut sel = arrived(1.1);
+        sel.take_reference(1);
+        sel.apply_saved(&llsd_map! {"water_id" => WATER});
+        sel.on_settings(WATER, Some(water_asset(8.0)));
+        assert!(!sel.local_is_reference());
+        sel.release_reference(false, None);
+        assert_eq!(sel.local_view().sky, ListShown::Item(SKY));
+        assert!(sel.local_view().water != ListShown::Item(WATER));
+    }
+
+    #[test]
+    fn the_references_sky_is_replaced_only_by_the_persons_own_choice() {
+        let mut sel = region_selector();
+        let (sky, water) = crate::looks::reference_environment();
+        assert!(sel.apply_look_sky(sky));
+        sel.apply_look_water(water);
+        sel.frame(&input(1.0));
+        assert!(!sel.reference_replaced());
+        sel.settle_parcel();
+        sel.hold_parcel(Some(&llsd_map! {"water_id" => WATER}), 0);
+        assert!(!sel.reference_replaced(), "a parcel's saved environment is not theirs");
+        sel.settle_parcel();
+        sel.set_time_of_day(2);
+        assert!(!sel.reference_replaced(), "still loading");
+    }
+
+    #[test]
     fn a_load_over_the_reference_can_be_undone() {
         let mut sel = arrived(1.1);
+        let turned = Quat::from_rotation_z(1.0);
+        sel.photo.set(PhotoChoice {
+            sun: Some(turned),
+            ..PhotoChoice::default()
+        });
         let before = sel.aside();
         sel.take_reference(1);
+        assert!(sel.photo.choice.is_empty());
+        sel.take_local_dirty();
         let after = sel.put_back(before);
         assert!(!sel.reference_live());
+        assert_eq!(sel.photo.choice.sun, Some(turned), "the photo light comes back");
+        assert!(sel.take_local_dirty());
+        sel.drop_photo();
         assert!((gamma(&mut sel, 2.0) - 1.1).abs() < 1e-6);
         sel.put_back(after);
         assert!(sel.reference_live() && sel.local_is_reference());

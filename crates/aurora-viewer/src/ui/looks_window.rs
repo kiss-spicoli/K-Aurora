@@ -193,6 +193,60 @@ fn not_kept(ui: &mut egui::Ui, (sky, water): (bool, bool)) {
     }
 }
 
+/// The sky and water rows of a comparison, in the environment editors' words.
+fn environment_words() -> impl Iterator<Item = (String, String)> {
+    use aurora_i18n::tr;
+    let of = |section: String, label: String| format!("{section} · {label}");
+    let sun = |label: String| of(tr!("ui-environment-sun").to_string(), label);
+    let moon = |label: String| of(tr!("ui-environment-moon").to_string(), label);
+    let sky = [
+        ("ambient", tr!("common-ambient").to_string()),
+        ("sunlight", tr!("ui-env-editor-sun-color").to_string()),
+        ("blue_horizon", tr!("ui-environment-blue-horizon").to_string()),
+        ("blue_density", tr!("ui-environment-blue-density").to_string()),
+        ("cloud_color", tr!("ui-env-editor-cloud-color").to_string()),
+        ("haze_horizon", tr!("ui-environment-haze-horizon").to_string()),
+        ("haze_density", tr!("ui-environment-haze-density").to_string()),
+        ("cloud_shadow", tr!("ui-environment-cloud-coverage").to_string()),
+        ("cloud_scale", tr!("ui-environment-cloud-size").to_string()),
+        ("gamma", tr!("common-brightness").to_string()),
+        ("sun_scale", sun(tr!("common-scale").to_string())),
+        ("star_brightness", tr!("ui-environment-star-brightness").to_string()),
+        ("probe_ambiance", tr!("ui-environment-probe-ambiance").to_string()),
+        ("sun_azimuth", sun(tr!("ui-environment-azimuth").to_string())),
+        ("sun_elevation", sun(tr!("ui-environment-elevation").to_string())),
+        ("moon_azimuth", moon(tr!("ui-environment-azimuth").to_string())),
+        ("moon_elevation", moon(tr!("ui-environment-elevation").to_string())),
+        ("glare_sharpness", tr!("ui-environment-glare-sharpness").to_string()),
+        ("glow_size", tr!("ui-environment-glow-size").to_string()),
+        ("density_multiplier", tr!("ui-env-editor-density-multiplier").to_string()),
+        ("distance_multiplier", tr!("ui-env-editor-distance-multiplier").to_string()),
+        ("max_y", tr!("ui-env-editor-max-altitude").to_string()),
+        ("moon_brightness", tr!("ui-env-editor-moon-brightness").to_string()),
+        ("moon_scale", moon(tr!("common-scale").to_string())),
+        ("cloud_pos_density1", tr!("ui-env-editor-cloud-density").to_string()),
+        ("cloud_pos_density2", tr!("ui-env-editor-cloud-detail").to_string()),
+        ("cloud_scroll_rate", tr!("ui-env-editor-cloud-scroll").to_string()),
+        ("cloud_variance", tr!("ui-env-editor-cloud-variance").to_string()),
+        ("moisture_level", tr!("ui-env-editor-moisture").to_string()),
+        ("droplet_radius", tr!("ui-env-editor-droplet-radius").to_string()),
+        ("ice_level", tr!("ui-env-editor-ice-level").to_string()),
+    ];
+    let water = [
+        ("fog_color", tr!("ui-env-editor-fog-color").to_string()),
+        ("fog_density", tr!("ui-env-editor-fog-density").to_string()),
+        ("underwater_fog_mod", tr!("ui-env-editor-underwater-mod").to_string()),
+        ("fresnel_scale", tr!("ui-env-editor-fresnel-scale").to_string()),
+        ("fresnel_offset", tr!("ui-env-editor-fresnel-offset").to_string()),
+        ("blur_multiplier", tr!("ui-env-editor-blur").to_string()),
+        ("normal_scale", tr!("ui-env-editor-wavelet-scale").to_string()),
+        ("wave1", tr!("ui-env-editor-large-wave").to_string()),
+        ("wave2", tr!("ui-env-editor-small-wave").to_string()),
+    ];
+    let sky = sky.into_iter().map(|(field, label)| (format!("sky.{field}"), label));
+    sky.chain(water.into_iter().map(|(field, label)| (format!("water.{field}"), label)))
+}
+
 /// What the saved look `name` changes, against the Reference or another
 /// saved look. True: save the look to a file.
 fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, state: &mut State, name: &str) -> bool {
@@ -201,6 +255,7 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
         state.words = crate::ui::options::describe_settings()
             .into_iter()
             .map(|(path, label, _)| (path, label))
+            .chain(environment_words())
             .collect();
         state.words_language = language;
     }
