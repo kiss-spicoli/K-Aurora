@@ -555,10 +555,8 @@ impl EnvSelector {
         };
         // what the change takes from the photo light, it takes from theirs:
         // the live layer and its loaded assets stand aside meanwhile
-        let theirs = PhotoLayer {
-            choice: person.photo,
-            ..PhotoLayer::default()
-        };
+        let mut theirs = PhotoLayer::default();
+        theirs.choice = person.photo;
         let live = std::mem::replace(&mut self.photo, theirs);
         let changed = self.photo_changed;
         self.on_person(f);
