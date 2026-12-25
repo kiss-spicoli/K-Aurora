@@ -1,0 +1,223 @@
+//! The Calibration Reference's three states, and the question asked before a
+//! changed Reference is left: save it as a look, or skip.
+
+use super::App;
+use crate::looks::ReferenceState;
+use crate::theme::Palette;
+use crate::ui::{exit, widgets};
+
+/// The person's act that would leave a changed Reference.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum Leave {
+    /// The switch.
+    Off,
+    /// A saved look is loaded.
+    Look(String),
+    /// Quit or log out.
+    Exit(exit::Action),
+}
+
+/// The question while it is open.
+#[derive(Debug)]
+pub(super) struct Question {
+    by: Leave,
+    name: String,
+    /// The name already taken that a second press replaces.
+    replace: Option<String>,
+    error: Option<String>,
+    focus: bool,
+}
+
+/// An answer to the question.
+pub(super) enum Answer {
+    Save(String),
+    Skip,
+    Cancel,
+}
+
+impl App {
+    /// Derived every time: nothing of it is stored.
+    pub(super) fn reference_state(&self) -> ReferenceState {
+        if !crate::looks::reference_on(&self.settings) {
+            return ReferenceState::Prior;
+        }
+        let eep = &self.world.eep;
+        let changed = self.world.my_lights.lights.master_on()
+            || eep.photo_chosen()
+            || (eep.reference_live() && !eep.local_is_reference())
+            || crate::looks::changed_from_reference(&self.settings);
+        if changed {
+            ReferenceState::Based
+        } else {
+            ReferenceState::Reference
+        }
+    }
+
+    /// Leave the Reference, asking first when it was changed.
+    pub(super) fn leave_reference(&mut self, by: Leave) {
+        if self.reference_state() == ReferenceState::Based {
+            self.reference_question = Some(Question {
+                by,
+                name: String::new(),
+                replace: None,
+                error: None,
+                focus: true,
+            });
+        } else {
+            self.reference_question = None;
+            self.do_leave(by);
+        }
+    }
+
+    fn do_leave(&mut self, by: Leave) {
+        match by {
+            Leave::Off => self.reference_off(),
+            Leave::Look(name) => {
+                self.take_look(&name);
+            }
+            Leave::Exit(action) => {
+                // off first: the restart keeps the settings, not the sky
+                self.reference_off();
+                self.exit_prompt.request();
+                self.confirm_exit(action);
+            }
+        }
+    }
+
+    fn reference_off(&mut self) {
+        crate::looks::set_reference(&mut self.settings, false);
+        self.sync_reference_environment();
+        self.folders.settings_changed = true;
+    }
+
+    /// Load a saved look; the panels follow its time of day.
+    pub(super) fn take_look(&mut self, name: &str) -> bool {
+        let time_of_day = self.settings.time_of_day;
+        if !self.apply_look(name) {
+            return false;
+        }
+        self.folders.settings_changed = true;
+        // a look's time of day goes to the panels, which are written back to
+        // the settings later in the frame (as for Preferences, #742). Not for
+        // a look's Reference sky: loading that preset would replace it
+        if !self.sync_reference_environment()
+            && self.settings.time_of_day != time_of_day
+            && (!self.settings.reference_sky || self.world.eep.reference_live())
+        {
+            self.panels.time_of_day = self.settings.time_of_day;
+        }
+        true
+    }
+
+    fn look_name_taken(&self, name: &str) -> bool {
+        self.settings.looks.contains_key(name) || self.looks_store.get(name).is_some()
+    }
+
+    /// Answer the question; false: none is open.
+    pub(super) fn answer_reference_question(&mut self, answer: Answer) -> bool {
+        let Some(mut q) = self.reference_question.take() else {
+            return false;
+        };
+        match answer {
+            Answer::Cancel => {}
+            Answer::Skip => self.do_leave(q.by),
+            Answer::Save(name) => {
+                let name = name.trim().to_owned();
+                q.error = None;
+                if name.is_empty() {
+                    self.reference_question = Some(q);
+                    return true;
+                }
+                if self.look_name_taken(&name) && q.replace.as_ref() != Some(&name) {
+                    q.error = Some(aurora_i18n::tr!("looks-question-taken", name = name.clone()).to_string());
+                    q.replace = Some(name);
+                    self.reference_question = Some(q);
+                    return true;
+                }
+                if self.world.eep.local_loading() {
+                    q.error = Some(aurora_i18n::tr!("looks-question-loading").to_string());
+                    self.reference_question = Some(q);
+                    return true;
+                }
+                if self.looks_store.read_only() {
+                    q.error = Some(aurora_i18n::tr!("looks-question-not-written").to_string());
+                    self.reference_question = Some(q);
+                    return true;
+                }
+                self.save_look(&name);
+                let (sky, water) = self.panels.looks_state.not_kept;
+                if sky || water {
+                    // the look holds the rest; Skip it leaves the Reference
+                    q.error = Some(aurora_i18n::tr!("looks-question-not-kept").to_string());
+                    q.replace = Some(name);
+                    self.reference_question = Some(q);
+                } else {
+                    self.do_leave(q.by);
+                }
+            }
+        }
+        true
+    }
+
+    /// The question, drawn wherever the exit's dialog is.
+    pub(super) fn show_reference_question(&mut self, ctx: &egui::Context, p: &Palette) {
+        let taken = self
+            .reference_question
+            .as_ref()
+            .is_some_and(|q| self.look_name_taken(q.name.trim()));
+        let Some(q) = self.reference_question.as_mut() else {
+            return;
+        };
+        let mut answer = None;
+        let response = widgets::Modal::new(egui::Id::unique("reference_save_question")).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.label(
+                egui::RichText::new(aurora_i18n::tr!("looks-question-title"))
+                    .size(17.0)
+                    .strong()
+                    .color(p.ink),
+            );
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(aurora_i18n::tr!("looks-question-body")).wrap());
+            ui.add_space(6.0);
+            ui.label(aurora_i18n::tr!("looks-question-name"));
+            let field = widgets::text_field(ui, true, &mut q.name, |b, _| {
+                egui::TextEdit::singleline(b)
+                    .hint_text(aurora_i18n::tr!("looks-name-hint"))
+                    .desired_width(360.0)
+            });
+            if std::mem::take(&mut q.focus) {
+                field.request_focus();
+            }
+            let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if let Some(error) = &q.error {
+                ui.add(egui::Label::new(egui::RichText::new(error).color(p.danger)).wrap());
+            }
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                let name = q.name.trim();
+                let save = if taken {
+                    aurora_i18n::tr!("looks-replace")
+                } else {
+                    aurora_i18n::tr!("looks-save")
+                };
+                if ui.add_enabled(!name.is_empty(), egui::Button::new(save)).clicked() || enter && !name.is_empty() {
+                    answer = Some(Answer::Save(q.name.clone()));
+                }
+                if ui.button(aurora_i18n::tr!("looks-question-skip")).clicked() {
+                    answer = Some(Answer::Skip);
+                }
+                if ui.button(aurora_i18n::tr!("common-cancel")).clicked() {
+                    answer = Some(Answer::Cancel);
+                }
+            });
+        });
+        // Escape keeps the Reference on, also out of the name field
+        if answer.is_none() && (response.should_close() || ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape))) {
+            answer = Some(Answer::Cancel);
+        }
+        if let Some(answer) = answer {
+            self.answer_reference_question(answer);
+        }
+    }
+}
