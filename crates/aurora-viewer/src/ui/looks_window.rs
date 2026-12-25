@@ -3,7 +3,7 @@
 
 use super::widgets;
 use crate::looks::store::Store;
-use crate::looks::{Compared, NotLoaded, SavedLook};
+use crate::looks::{Compared, Held, NotLoaded, SavedLook};
 use crate::settings::Settings;
 use crate::theme::Palette;
 use serde_json::Value;
@@ -259,20 +259,22 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
             }
             for row in &found.rows {
                 ui.label(state.words.get(&row.path).unwrap_or(&row.path));
-                if row.unreadable {
-                    ui.weak(aurora_i18n::tr!("looks-unreadable"));
-                    continue;
-                }
                 for (side, value) in [(name, &row.left), (other.as_str(), &row.right)] {
-                    ui.weak(aurora_i18n::tr!("looks-value", look = side, value = shown(value.as_ref())));
+                    ui.weak(aurora_i18n::tr!("looks-value", look = side, value = shown(value)));
                 }
             }
         });
 }
 
 /// A value as the list shows it.
-pub fn shown(value: Option<&Value>) -> String {
+pub fn shown(held: &Held) -> String {
     const LONGEST: usize = 40;
+    let value = match held {
+        Held::Value(value) => Some(value),
+        Held::NotSet => None,
+        Held::Unreadable => return aurora_i18n::tr!("looks-unreadable").to_string(),
+        Held::Still => return aurora_i18n::tr!("looks-still").to_string(),
+    };
     match value {
         None => aurora_i18n::tr!("looks-not-set").to_string(),
         Some(Value::Null) => aurora_i18n::tr!("looks-empty").to_string(),

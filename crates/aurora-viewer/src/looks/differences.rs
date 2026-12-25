@@ -41,12 +41,20 @@ const OPTIONAL: &[&str] = &["draw_distance", LENS_FOV];
 /// The photo filters that are files of the person's own.
 const OWN_FILTER: &str = "lut:";
 
-/// Is `path` one held back, or a member of one?
-fn held_back(path: &str) -> bool {
-    STILL
-        .iter()
-        .chain(PRIVATE)
-        .any(|held| path.strip_prefix(held).is_some_and(|rest| rest.is_empty() || rest.starts_with('.')))
+/// Is `path` the setting `held`, or a member of it?
+fn under(path: &str, held: &str) -> bool {
+    path.strip_prefix(held).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+/// Is `path` one of the moving settings, or a member of one?
+fn still(path: &str) -> bool {
+    STILL.iter().any(|held| under(path, held))
+}
+
+/// Is `path` one of the private settings, or a member of one? Nothing names
+/// such a path: it may hold the person's file paths.
+fn private(path: &str) -> bool {
+    PRIVATE.iter().any(|held| under(path, held))
 }
 
 /// Is `key` a private setting as a whole?
@@ -143,24 +151,37 @@ fn changed(look: &Map<String, Value>, path: &str, new: &Value) -> Option<(String
     replace(&mut value, &rest, new).then(|| (key.to_owned(), value))
 }
 
+/// What one side of a row holds.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Held {
+    Value(Value),
+    /// The side does not set it (the draw distance and the field of view).
+    NotSet,
+    /// Stated by the look and not loaded: this build cannot read it.
+    Unreadable,
+    /// Stated by the look and not loaded: a look holds it still.
+    Still,
+}
+
+impl From<Option<&Value>> for Held {
+    fn from(value: Option<&Value>) -> Held {
+        value.map_or(Held::NotSet, |v| Held::Value(v.clone()))
+    }
+}
+
 /// One setting two sides of a comparison do not hold alike.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Row {
     pub path: String,
-    /// The value on each side; None: that side does not set it (the draw
-    /// distance and the field of view).
-    pub left: Option<Value>,
-    pub right: Option<Value>,
-    /// Stated by a look and not loaded: this build cannot read it.
-    pub unreadable: bool,
+    pub left: Held,
+    pub right: Held,
 }
 
 /// One side of a comparison: what loading it over the base gives.
 pub struct Side {
     look: Map<String, Value>,
-    /// What it states and the load leaves out.
-    left_out: Vec<String>,
-    stated: Map<String, Value>,
+    /// What it states and the load leaves out, and why.
+    left_out: Vec<(String, Held)>,
 }
 
 /// A look that is the base plus `stated`.
@@ -169,11 +190,14 @@ pub fn side(base: &Map<String, Value>, stated: &Map<String, Value>) -> Side {
     for path in OPTIONAL.iter().filter(|path| !stated.contains_key(**path)) {
         look.remove(*path);
     }
-    Side {
-        look,
-        left_out,
-        stated: stated.clone(),
-    }
+    let left_out = left_out
+        .into_iter()
+        .map(|path| {
+            let why = if still(&path) { Held::Still } else { Held::Unreadable };
+            (path, why)
+        })
+        .collect();
+    Side { look, left_out }
 }
 
 /// The keys of an older look's `values` that this build cannot read.
@@ -196,15 +220,11 @@ pub fn older_side(base: &Map<String, Value>, values: &Map<String, Value>) -> Sid
     write(&mut loaded, values);
     let mut look = read(&loaded);
     keep_private(&mut look, base);
-    let left_out = unreadable(values);
+    let left_out = unreadable(values).into_iter().map(|path| (path, Held::Unreadable)).collect();
     for path in OPTIONAL.iter().filter(|path| !values.contains_key(**path)) {
         look.remove(*path);
     }
-    Side {
-        look,
-        left_out,
-        stated: values.clone(),
-    }
+    Side { look, left_out }
 }
 
 /// What `left` and `right` hold differently once loaded; `right` None: the
@@ -226,10 +246,6 @@ pub fn rows(base: &Map<String, Value>, left: &Side, right: Option<&Side>) -> Vec
     for key in keys {
         walk(key, left.look.get(key), theirs.get(key), &mut found);
     }
-    let mut left_out = left.left_out.clone();
-    left_out.extend(right.iter().flat_map(|side| side.left_out.iter().cloned()));
-    left_out.sort();
-    left_out.dedup();
     // under the Reference's own sky the time of day is not shown, and what
     // the settings hold for it is whatever the panels last had
     if [&left.look, &theirs]
@@ -240,29 +256,42 @@ pub fn rows(base: &Map<String, Value>, left: &Side, right: Option<&Side>) -> Vec
     }
     // what a side leaves out has no value there to show; the other's stays
     for row in &mut found {
-        if covers(&left.left_out, &row.path) {
-            row.left = None;
+        if let Some(why) = why(&left.left_out, &row.path) {
+            row.left = why;
         }
-        if right.is_some_and(|side| covers(&side.left_out, &row.path)) {
-            row.right = None;
+        if let Some(why) = right.and_then(|side| why(&side.left_out, &row.path)) {
+            row.right = why;
         }
     }
-    found.retain(|row| row.left.is_some() || row.right.is_some());
-    found.extend(left_out.into_iter().map(|path| Row {
-        left: left.stated.get(&path).cloned(),
-        right: right.and_then(|side| side.stated.get(&path)).cloned(),
-        path,
-        unreadable: true,
-    }));
+    // a setting left out that shows no difference is listed too, once, with
+    // what the other side holds
+    let left_out: BTreeSet<&String> = left
+        .left_out
+        .iter()
+        .chain(right.iter().flat_map(|side| &side.left_out))
+        .map(|(path, _)| path)
+        .collect();
+    for path in left_out {
+        if found.iter().any(|row| under(&row.path, path)) {
+            continue;
+        }
+        let mine = why(&left.left_out, path).unwrap_or_else(|| at(&left.look, path).into());
+        let other = match right {
+            Some(side) => why(&side.left_out, path).unwrap_or_else(|| at(&side.look, path).into()),
+            None => at(base, path).into(),
+        };
+        found.push(Row {
+            path: path.clone(),
+            left: mine,
+            right: other,
+        });
+    }
     found
 }
 
-/// Is `path` one of `paths`, or a member of one?
-fn covers(paths: &[String], path: &str) -> bool {
-    paths.iter().any(|held| {
-        path.strip_prefix(held.as_str())
-            .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
-    })
+/// Why `path`, or what holds it, is among what a side leaves out.
+fn why(left_out: &[(String, Held)], path: &str) -> Option<Held> {
+    left_out.iter().find(|(held, _)| under(path, held)).map(|(_, why)| why.clone())
 }
 
 fn walk(path: &str, left: Option<&Value>, right: Option<&Value>, found: &mut Vec<Row>) {
@@ -277,9 +306,8 @@ fn walk(path: &str, left: Option<&Value>, right: Option<&Value>, found: &mut Vec
         (None, None) => {}
         _ => found.push(Row {
             path: path.to_owned(),
-            left: left.cloned(),
-            right: right.cloned(),
-            unreadable: false,
+            left: left.into(),
+            right: right.into(),
         }),
     }
 }
@@ -345,7 +373,8 @@ fn same(path: &str, a: &Value, b: &Value) -> bool {
 /// The values a look shows: `base` with its `stated` differences. The private
 /// ones stay as in `mine`, the person's own, and so do the optional ones,
 /// unless `shown`, what was on screen, had left the base's. Also returns the
-/// differences left out: unknown, unreadable or not a look's to set.
+/// differences left out: unknown, unreadable or held still; a private one is
+/// not named.
 pub(super) fn over(
     base: &Map<String, Value>,
     mine: &Map<String, Value>,
@@ -363,7 +392,7 @@ pub(super) fn over(
     let mut left_out = Vec::new();
     for (path, value) in stated {
         match changed(&look, path, value) {
-            Some((key, whole)) if !held_back(path) && accepts(&key, &whole) => {
+            Some((key, whole)) if !still(path) && !private(path) && accepts(&key, &whole) => {
                 look.insert(key, whole);
             }
             _ => left_out.push(path.clone()),
@@ -371,6 +400,7 @@ pub(super) fn over(
     }
     // a whole value may carry members that are held back
     left_out.extend(enforce(&mut look, base, mine));
+    left_out.retain(|path| !private(path));
     drop_own_filters(&mut look);
     (look, left_out)
 }
@@ -418,7 +448,48 @@ mod tests {
         let other = side(&base, serde_json::json!({"tonemapper": 0}).as_object().unwrap());
         let found = rows(&base, &older, Some(&other));
         let row = found.iter().find(|row| row.path == "tonemapper" && !row.unreadable).unwrap();
-        assert_eq!((row.left.clone(), row.right.clone()), (None, Some(Value::from(0))));
+        assert_eq!(
+            (row.left.clone(), row.right.clone()),
+            (Held::Unreadable, Held::Value(Value::from(0)))
+        );
+        assert_eq!(found.iter().filter(|row| row.path == "tonemapper").count(), 1);
+        // against the Reference: one row, with the Reference's value
+        let found = rows(&base, &older, None);
+        let row = found.iter().find(|row| row.path == "tonemapper").unwrap();
+        assert_eq!(row.right, Held::from(base.get("tonemapper")));
+        assert_eq!(found.iter().filter(|row| row.path == "tonemapper").count(), 1);
+    }
+
+    #[test]
+    fn a_moving_setting_a_file_states_is_listed_as_held_still() {
+        let base = super::super::base(super::super::REFERENCE_VERSION).unwrap();
+        let look = side(&base, serde_json::json!({"sea.enabled": true}).as_object().unwrap());
+        let found = rows(&base, &look, None);
+        let row = found.iter().find(|row| row.path == "sea.enabled").unwrap();
+        assert_eq!(row.left, Held::Still);
+    }
+
+    #[test]
+    fn no_private_setting_is_named() {
+        let base = super::super::base(super::super::REFERENCE_VERSION).unwrap();
+        let mut weather = base["weather"].clone();
+        weather["debris_pictures_leaves"] = serde_json::json!(["secret"]);
+        weather["saved"] = serde_json::json!(["secret"]);
+        let stated = serde_json::json!({
+            "weather": weather,
+            "weather.debris_pictures_paper": ["secret"],
+            "sea.saved": ["secret"],
+            "render_exceptions": {"secret": 1},
+        });
+        let stated = stated.as_object().unwrap();
+        let (_, left_out) = over(&base, &base, &base, stated);
+        assert!(!left_out.iter().any(|path| private(path)), "{left_out:?}");
+        for look in [side(&base, stated), older_side(&base, stated)] {
+            for found in [rows(&base, &look, None), rows(&base, &side(&base, &Map::new()), Some(&look))] {
+                assert!(!found.iter().any(|row| private(&row.path)), "{found:?}");
+                assert!(!format!("{found:?}").contains("secret"), "{found:?}");
+            }
+        }
     }
 
     #[test]

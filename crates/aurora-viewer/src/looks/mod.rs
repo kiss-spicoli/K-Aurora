@@ -9,6 +9,8 @@
 mod differences;
 pub mod store;
 
+pub use differences::Held;
+
 use crate::settings::Settings;
 use crate::world::eep::{SkyFrame, WaterFrame};
 use serde_json::{Map, Value};

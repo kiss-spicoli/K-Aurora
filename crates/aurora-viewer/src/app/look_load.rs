@@ -48,13 +48,7 @@ impl App {
         let mut parts: Vec<String> = found
             .rows
             .iter()
-            .map(|row| {
-                if row.unreadable {
-                    format!("{}: unreadable", row.path)
-                } else {
-                    format!("{}: {} / {}", row.path, shown(row.left.as_ref()), shown(row.right.as_ref()))
-                }
-            })
+            .map(|row| format!("{}: {} / {}", row.path, shown(&row.left), shown(&row.right)))
             .collect();
         if found.skies_differ {
             parts.push("sky: differs".to_owned());
