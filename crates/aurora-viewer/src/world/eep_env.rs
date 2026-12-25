@@ -266,9 +266,21 @@ struct Outside {
     pending: VecDeque<Pending>,
 }
 
-/// The local environment set aside by a look load, for its undo.
+/// The person's local environment and photo light, set aside while the
+/// Calibration Reference's side is the live one (`take_reference`).
+#[derive(Debug, Clone, Default)]
+struct Person {
+    outside: Outside,
+    photo: PhotoChoice,
+    /// What was shown when it was set aside: what a half missing from a
+    /// local environment restored meanwhile is filled with.
+    shown: Option<Shown>,
+}
+
+/// The local environment set aside by a look load, for its undo: the live
+/// one and, under the Calibration Reference, the person's.
 #[derive(Debug, Clone)]
-pub struct LocalAside(Outside);
+pub struct LocalAside(Outside, Option<Person>);
 
 /// LOCAL_ENV_STORAGE_FILE of LLEnvironment (in the account folder).
 pub const LOCAL_ENV_FILE: &str = "local_environment_data.bin";
@@ -415,6 +427,15 @@ pub struct EnvSelector {
     failed_local: Vec<Uuid>,
     /// The local environment changed since the last save.
     local_dirty: bool,
+    /// The person's side while the live local environment is the
+    /// Calibration Reference's: every control then acts on the latter.
+    person: Option<Person>,
+    /// The Reference's side as it was left when RLVa took the environment
+    /// (`@setenv`), for when it gives it back.
+    reference_kept: Option<Outside>,
+    /// The next frame changes at once, without a fade (the Reference
+    /// switched on or off).
+    cut: bool,
     /// FSEnvironmentManualTransitionTime (s): crossfade of manual changes.
     manual_transition: f32,
     /// Next local change without crossfade (TRANSITION_INSTANT).
@@ -605,7 +626,7 @@ impl EnvSelector {
 
     /// The local environment as it is, before a look load.
     pub fn aside(&self) -> LocalAside {
-        LocalAside(self.outside_now())
+        LocalAside(self.outside_now(), self.person.clone())
     }
 
     /// Put `aside` back and return what it replaced. Under RLVa nothing
@@ -616,18 +637,138 @@ impl EnvSelector {
             return aside;
         }
         let now = self.aside();
-        let LocalAside(outside) = aside;
+        let LocalAside(outside, person) = aside;
+        self.cut |= self.person.is_some() != person.is_some();
+        self.person = person;
+        self.preset_moved |= self.local_preset != outside.preset;
+        self.install(outside);
+        self.note_local_choice();
+        self.drain_pending();
+        now
+    }
+
+    /// Make `outside` the live local environment.
+    fn install(&mut self, outside: Outside) {
         self.generation += 1;
         self.local = outside.local.map(|mut l| {
             l.generation = self.generation;
             l
         });
         self.pending = outside.pending;
-        self.preset_moved |= self.local_preset != outside.preset;
         self.local_preset = outside.preset;
-        self.note_local_choice();
+    }
+
+    /// The Calibration Reference's side is the live one.
+    pub fn reference_live(&self) -> bool {
+        self.person.is_some()
+    }
+
+    /// The time of day preset the live local environment shows.
+    pub fn local_preset(&self) -> u8 {
+        self.local_preset
+    }
+
+    /// The Calibration Reference was switched on: the person's local
+    /// environment and photo light are set aside, and the live one becomes
+    /// the Reference's sky and water under its time of day `preset`, so that
+    /// every control starts there.
+    pub fn take_reference(&mut self, preset: u8) {
+        if self.person.is_some() {
+            return;
+        }
+        let person = Person {
+            outside: self.outside_now(),
+            photo: self.photo.choice,
+            shown: self.shown,
+        };
+        if !self.photo.choice.is_empty() {
+            self.photo.set(PhotoChoice::default());
+            self.photo_changed = true;
+        }
+        self.look_water = None;
+        self.person = Some(person);
+        let reference = self.reference_kept.take().unwrap_or_else(|| {
+            let (sky, water) = crate::looks::reference_environment();
+            let rights = SourceRights::Flags(0);
+            let mut local = LocalEnv::new(0);
+            local.sky = Some((LocalOrigin::Personal(rights), sky));
+            local.water = Some((LocalOrigin::Personal(rights), water));
+            Outside {
+                local: Some(local),
+                preset,
+                pending: VecDeque::new(),
+            }
+        });
+        self.install(reference);
+        self.preset_dropped = false;
+        self.preset_moved = false;
+        self.cut = true;
+    }
+
+    /// The person's side comes back. `keep`: RLVa takes the environment with
+    /// the Reference still on, so its side is kept. `preset`: the time of day
+    /// the person's settings hold, when the Reference was switched off.
+    pub fn release_reference(&mut self, keep: bool, preset: Option<u8>) {
+        let Some(person) = self.person.take() else {
+            self.reference_kept = self.reference_kept.take().filter(|_| keep);
+            return;
+        };
+        self.reference_kept = keep.then(|| self.outside_now());
+        self.look_water = None;
+        self.install(person.outside);
+        if self.photo.choice != person.photo {
+            self.photo.set(person.photo);
+            self.photo_changed = true;
+        }
+        self.preset_dropped = false;
+        self.preset_moved = false;
+        self.cut = true;
         self.drain_pending();
-        now
+        if let Some(preset) = preset.filter(|p| *p != 0 && *p != self.local_preset)
+            && let Some(asset) = super::env::time_of_day_sky(preset)
+        {
+            self.push_preset(preset, asset);
+        }
+    }
+
+    /// The live local sky and water are the untouched Reference's.
+    pub fn local_is_reference(&self) -> bool {
+        let (sky, water) = crate::looks::reference_environment();
+        self.pending.is_empty()
+            && self
+                .local
+                .as_ref()
+                .is_some_and(|l| l.day.is_none() && l.sky.is_some_and(|s| s.1 == sky) && l.water.is_some_and(|w| w.1 == water))
+    }
+
+    /// Run `f` on the person's local environment, whichever side is live:
+    /// what comes from the session or a parcel is theirs.
+    fn on_person<R>(&mut self, f: impl FnOnce(&mut Self) -> R) -> R {
+        let Some(mut person) = self.person.take() else {
+            return f(self);
+        };
+        let live = self.outside_now();
+        let flags = (self.preset_dropped, self.preset_moved, self.shown);
+        self.local = person.outside.local.take();
+        self.pending = std::mem::take(&mut person.outside.pending);
+        self.local_preset = person.outside.preset;
+        self.shown = person.shown;
+        let out = f(self);
+        person.outside = self.outside_now();
+        self.local = live.local;
+        self.pending = live.pending;
+        self.local_preset = live.preset;
+        (self.preset_dropped, self.preset_moved, self.shown) = flags;
+        self.person = Some(person);
+        out
+    }
+
+    /// The person's local environment and preset, whichever side is live.
+    fn own_local(&self) -> (Option<&LocalEnv>, u8) {
+        match &self.person {
+            Some(p) => (p.outside.local.as_ref(), p.outside.preset),
+            None => (self.local.as_ref(), self.local_preset),
+        }
     }
 
     pub fn apply_local_water(&mut self, water: WaterFrame, rights: SourceRights) {
@@ -745,7 +886,8 @@ impl EnvSelector {
         if self.default_pending.is_some() && self.default_day.is_none() && !self.default_failed {
             out.push(eep::DEFAULT_DAY_ASSET);
         }
-        for p in &self.pending {
+        let aside = self.person.iter().flat_map(|p| &p.outside.pending);
+        for p in self.pending.iter().chain(aside) {
             if matches!(p.state, PendingState::Waiting) && !out.contains(&p.asset) {
                 out.push(p.asset);
             }
@@ -781,18 +923,16 @@ impl EnvSelector {
         // onSetEnvAssetLoaded for a pushed environment: FailedToFindSettings
         let failed = self.push.on_settings(id, settings.as_ref());
         self.failed_local.extend(failed);
-        let mut local = false;
-        for p in self.pending.iter_mut().filter(|p| p.asset == id) {
-            if matches!(p.state, PendingState::Waiting) {
-                local = true;
-                p.state = match &settings {
-                    Some(s) => PendingState::Ready(s.clone(), (p.preset != 0).then_some(LocalOrigin::Preset(p.preset))),
-                    None => PendingState::Failed,
-                };
-            }
-        }
-        if local {
+        if arrived(&mut self.pending, id, settings.as_ref()) {
             self.drain_pending();
+        }
+        // and what waits on the side set aside by the Reference
+        if self.person.is_some() {
+            self.on_person(|s| {
+                if arrived(&mut s.pending, id, settings.as_ref()) {
+                    s.drain_pending();
+                }
+            });
         }
         if id != eep::DEFAULT_DAY_ASSET {
             return;
@@ -1163,9 +1303,12 @@ impl EnvSelector {
         std::mem::take(&mut self.local_dirty)
     }
 
-    /// A choice changed the local environment: to save.
+    /// A choice changed the local environment: to save. The Reference's
+    /// side is not kept for the next session.
     fn note_local_choice(&mut self) {
-        self.local_dirty = true;
+        if self.person.is_none() {
+            self.local_dirty = true;
+        }
     }
 
     /// `saved_local` for the next session: a parcel's saved environment
@@ -1173,17 +1316,22 @@ impl EnvSelector {
     pub fn saved_session(&self) -> Option<Llsd> {
         match &self.held {
             Some(outside) => outside.local.as_ref().and_then(saved_of),
-            None => self.saved_local(),
+            None => self.own_local().0.and_then(saved_of),
         }
     }
 
-    /// A parcel's saved environment is on.
+    /// A parcel's saved environment is what is shown.
     pub fn parcel_held(&self) -> bool {
-        self.held.is_some()
+        self.person.is_none() && self.held.is_some()
     }
 
     /// The time of day to keep in the settings, likewise.
+    /// Under the Reference the settings hold its values, the person's own
+    /// being kept aside with their look: what is shown stands.
     pub fn session_time_of_day(&self, shown: u8) -> u8 {
+        if self.person.is_some() {
+            return shown;
+        }
         self.held.as_ref().map_or(shown, |outside| outside.preset)
     }
 
@@ -1199,24 +1347,24 @@ impl EnvSelector {
     /// had set aside comes back, and this is what a save here would set
     /// aside.
     pub fn settle_parcel(&mut self) {
-        if let Some(outside) = self.held.take() {
-            self.generation += 1;
-            self.local = outside.local.map(|mut l| {
-                l.generation = self.generation;
-                l
-            });
-            self.pending = outside.pending;
-            self.preset_moved |= self.local_preset != outside.preset;
-            self.local_preset = outside.preset;
-            self.drain_pending();
-        }
-        self.arrival = Some(self.outside_now());
+        self.on_person(|s| {
+            if let Some(outside) = s.held.take() {
+                s.preset_moved |= s.local_preset != outside.preset;
+                s.install(outside);
+                s.drain_pending();
+            }
+            s.arrival = Some(s.outside_now());
+        });
     }
 
     /// The agent is on a parcel with a saved environment (`saved_local`
     /// form, time of day preset): it replaces the local one, set aside until
     /// the agent leaves. Over the photo's light, which stays.
     pub fn hold_parcel(&mut self, data: Option<&Llsd>, preset: u8) {
+        self.on_person(|s| s.hold_parcel_live(data, preset));
+    }
+
+    fn hold_parcel_live(&mut self, data: Option<&Llsd>, preset: u8) {
         if self.held.is_none() {
             // not the arrival: what was picked on the parcel left stands
             self.held = Some(self.outside_now());
@@ -1238,12 +1386,14 @@ impl EnvSelector {
 
     /// Changes with the local environment or its preset.
     pub fn local_stamp(&self) -> (u64, u8) {
-        (self.local.as_ref().map_or(0, |l| l.generation), self.local_preset)
+        let (local, preset) = self.own_local();
+        (local.map_or(0, |l| l.generation), preset)
     }
 
     /// What a save for a parcel would keep.
     pub fn parcel_form(&self) -> (Option<Llsd>, u8) {
-        (self.saved_local(), self.local_preset)
+        let (local, preset) = self.own_local();
+        (local.and_then(saved_of), preset)
     }
 
     /// A save for a parcel is asked: what fails from now on fails it.
@@ -1255,7 +1405,8 @@ impl EnvSelector {
     /// arrival set aside as if it had been saved all along. None with
     /// nothing to keep, or when the item picked for it could not load.
     pub fn capture_parcel(&mut self) -> Option<(Option<Llsd>, u8)> {
-        if self.failed_for_save {
+        // the Reference is on: what is shown is not the person's to keep
+        if self.failed_for_save || self.person.is_some() {
             return None;
         }
         let saved = self.saved_local();
@@ -1458,6 +1609,12 @@ impl EnvSelector {
     /// Restore the last session's local environment (loadFromSettings): the
     /// day first, then the fixed sky and water.
     pub fn restore_local(&mut self, data: &Llsd) {
+        self.on_person(|s| s.restore_local_live(data));
+        // restoring is not a change to save again
+        self.local_dirty = false;
+    }
+
+    fn restore_local_live(&mut self, data: &Llsd) {
         if data.has("day_id") && !data["day_id"].as_uuid().is_nil() {
             self.pending.push_back(Pending {
                 asset: data["day_id"].as_uuid(),
@@ -1499,8 +1656,6 @@ impl EnvSelector {
             }
         }
         self.drain_pending();
-        // restoring is not a change to save again
-        self.local_dirty = false;
     }
 
     /// The selected shared slot (getSelectedEnvironmentInstance below ENV_LOCAL).
@@ -1544,7 +1699,8 @@ impl EnvSelector {
     /// Sky and water for this frame, crossfading when the source or the
     /// sky track changes.
     pub fn frame(&mut self, input: &FrameInput) -> (SkyFrame, WaterFrame) {
-        let (source, sky_source, track, sky, water) = if let Some((sky, water)) = self.edit {
+        // under the Reference an editor's work is not drawn
+        let (source, sky_source, track, sky, water) = if let Some((sky, water)) = self.edit.filter(|_| self.person.is_none()) {
             (Source::Edit, Source::Edit, 0, sky, water)
         } else if let Some(l) = &self.local {
             let (track, sky, water) = l.frames(&self.altitudes, input);
@@ -1592,6 +1748,11 @@ impl EnvSelector {
         }
         // (an open editor hides the photo's light: nothing to fade from)
         let closing = std::mem::take(&mut self.photo_closing) && source != Source::Edit;
+        let cut = std::mem::take(&mut self.cut);
+        if cut {
+            self.fade = None;
+            self.sky_change = true;
+        }
         if let Some(prev) = self.shown
             && (closing || prev.source != source || prev.track != track)
         {
@@ -1601,7 +1762,9 @@ impl EnvSelector {
             // a live one at once: Aurora fades both, identical with the
             // default 0 s); going back to the shared environment fades over
             // TRANSITION_DEFAULT (setSelectedEnvironment's default).
-            let duration = if closing {
+            let duration = if cut {
+                0.0
+            } else if closing {
                 // the photo window closed (`close_photo`); otherwise a local
                 // environment beneath would come back as a manual change
                 TRANSITION_DEFAULT
@@ -1743,6 +1906,22 @@ fn local_rights(l: &LocalEnv, kind: SettingsKind) -> SourceRights {
         (None, Some((asset, _))) => day_rights(*asset),
         (None, None) => SourceRights::Flags(0),
     }
+}
+
+/// The pending items of asset `id` have it now (`None`: it could not be
+/// fetched). False: none waited for it.
+fn arrived(pending: &mut VecDeque<Pending>, id: Uuid, settings: Option<&Arc<Settings>>) -> bool {
+    let mut any = false;
+    for p in pending.iter_mut().filter(|p| p.asset == id) {
+        if matches!(p.state, PendingState::Waiting) {
+            any = true;
+            p.state = match settings {
+                Some(s) => PendingState::Ready(s.clone(), (p.preset != 0).then_some(LocalOrigin::Preset(p.preset))),
+                None => PendingState::Failed,
+            };
+        }
+    }
+    any
 }
 
 /// The saved form of a local environment (`EnvSelector::saved_local`).
@@ -2605,6 +2784,84 @@ pub(super) mod tests {
         sel.on_settings(sky, Some(sky_asset(1.1)));
         assert_eq!(sel.parcel_form().1, 4);
         assert_eq!(sel.local_view().sky, ListShown::Preset(4));
+    }
+
+    #[test]
+    fn the_controls_start_at_the_references_values_and_the_own_sky_comes_back() {
+        let mut sel = arrived(1.1);
+        sel.set_time_of_day(0);
+        sel.take_local_dirty();
+        let session = sel.saved_session();
+        sel.take_reference(1);
+        assert!(sel.reference_live() && sel.local_is_reference());
+        assert_eq!(sel.local_preset(), 1);
+        let (sky, water) = sel.frame(&input(2.0));
+        let (ref_sky, ref_water) = crate::looks::reference_environment();
+        assert!(sky == ref_sky && water == ref_water, "cut at once, no fade");
+        // a control moved
+        assert!(sel.apply_look_sky(SkyFrame { gamma: 2.0, ..ref_sky }));
+        assert!(!sel.local_is_reference());
+        assert!((gamma(&mut sel, 3.0) - 2.0).abs() < 1e-6);
+        assert_eq!(sel.saved_session(), session, "the session's file keeps the person's");
+        assert!(!sel.take_local_dirty());
+        assert!(sel.capture_parcel().is_none(), "nothing of it goes to a parcel");
+        // switched off
+        sel.release_reference(false, Some(0));
+        assert!(!sel.reference_live());
+        assert!((gamma(&mut sel, 4.0) - 1.1).abs() < 1e-6);
+        assert_eq!(sel.local_view().sky, ListShown::Item(SKY));
+        assert_eq!(sel.local_preset(), 0);
+        // and on again: the untouched Reference
+        sel.take_reference(1);
+        assert!(sel.local_is_reference());
+    }
+
+    #[test]
+    fn under_the_reference_the_session_and_parcels_still_reach_the_persons_side() {
+        let mut sel = arrived(1.1);
+        sel.take_reference(1);
+        sel.hold_parcel(Some(&llsd_map! {"water_id" => WATER}), 0);
+        assert!(sel.wanted_settings().contains(&WATER));
+        sel.on_settings(WATER, Some(water_asset(8.0)));
+        assert!(sel.local_is_reference(), "the Reference's side is untouched");
+        sel.release_reference(false, None);
+        assert_eq!(sel.local_view().water, ListShown::Item(WATER));
+        sel.take_reference(1);
+        sel.settle_parcel();
+        sel.release_reference(false, None);
+        assert!(sel.local_view().water != ListShown::Item(WATER));
+        assert_eq!(sel.local_view().sky, ListShown::Item(SKY));
+    }
+
+    #[test]
+    fn the_references_tuned_side_is_kept_while_rlva_holds_the_environment() {
+        let mut sel = arrived(1.1);
+        sel.take_reference(1);
+        let (ref_sky, _) = crate::looks::reference_environment();
+        assert!(sel.apply_look_sky(SkyFrame { gamma: 2.0, ..ref_sky }));
+        sel.release_reference(true, None);
+        assert!((gamma(&mut sel, 2.0) - 1.1).abs() < 1e-6);
+        sel.take_reference(1);
+        assert!((gamma(&mut sel, 3.0) - 2.0).abs() < 1e-6);
+        // switched off while RLVa held it: nothing of it is kept
+        sel.release_reference(true, None);
+        sel.release_reference(false, None);
+        sel.take_reference(1);
+        assert!(sel.local_is_reference());
+    }
+
+    #[test]
+    fn a_load_over_the_reference_can_be_undone() {
+        let mut sel = arrived(1.1);
+        let before = sel.aside();
+        sel.take_reference(1);
+        let after = sel.put_back(before);
+        assert!(!sel.reference_live());
+        assert!((gamma(&mut sel, 2.0) - 1.1).abs() < 1e-6);
+        sel.put_back(after);
+        assert!(sel.reference_live() && sel.local_is_reference());
+        sel.release_reference(false, None);
+        assert_eq!(sel.local_view().sky, ListShown::Item(SKY));
     }
 
     #[test]

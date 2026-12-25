@@ -18336,3 +18336,4 @@ looks-imported = { $name } として読み込みました。
 looks-import-failed = 読み込めませんでした: { $error }
 looks-not-a-look = このビューアーで読めるルックファイルではありません
 looks-file-left-out = 除外した設定: { $settings }
+looks-editor-not-drawn = キャリブレーション基準がオンの間は描画されません

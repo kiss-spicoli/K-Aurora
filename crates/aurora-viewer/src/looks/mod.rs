@@ -458,7 +458,8 @@ pub fn compare(s: &Settings, store: &Store, name: &str, other: Option<&str>) -> 
     let left = stated(s, store, name)?;
     // one version of the Reference for now: both sides are over it
     let right = other.map(|other| stated(s, store, other)).transpose()?;
-    let rows = differences::rows(&left.base, &left.side, right.as_ref().map(|look| &look.side));
+    let mut rows = differences::rows(&left.base, &left.side, right.as_ref().map(|look| &look.side));
+    rows.extend(frame_rows(&left, right.as_ref()));
     // as frames: a texture id left out and the default one are the same
     let sky = |look: &Stated| look.sky.as_deref().and_then(parse_sky);
     let water = |look: &Stated| look.water.as_deref().and_then(parse_water);
@@ -468,6 +469,58 @@ pub fn compare(s: &Settings, store: &Store, name: &str, other: Option<&str>) -> 
         waters_differ: water(&left) != right.as_ref().and_then(water),
         not_kept: left.not_kept(),
     })
+}
+
+/// The sky and water values two sides do not hold alike, named one by one
+/// (`right` None: the Reference). A side under the Reference's sky that keeps
+/// none of its own holds the Reference's; a side under the environment's that
+/// kept none has nothing to compare.
+fn frame_rows(left: &Stated, right: Option<&Stated>) -> Vec<differences::Row> {
+    let (reference_sky, reference_water) = reference_environment();
+    let reference = |look: &Stated| look.side.get("reference_sky") == Some(&Value::Bool(true));
+    let sky = |look: &Stated| {
+        look.sky
+            .as_deref()
+            .map_or_else(|| reference(look).then_some(reference_sky), parse_sky)
+    };
+    let water = |look: &Stated| {
+        look.water
+            .as_deref()
+            .map_or_else(|| reference(look).then_some(reference_water), parse_water)
+    };
+    let mut rows = Vec::new();
+    let mut add = |path: String, left: crate::demo_control::Reading, right: crate::demo_control::Reading| {
+        if let (Ok((left, _)), Ok((right, _))) = (left, right)
+            && left != right
+        {
+            rows.push(differences::Row {
+                path,
+                left: Held::Value(left),
+                right: Held::Value(right),
+            });
+        }
+    };
+    let theirs = right.map_or(Some(reference_sky), sky);
+    if let (Some(a), Some(b)) = (sky(left), theirs) {
+        for field in crate::demo_control::SKY_FIELDS {
+            add(
+                format!("sky.{field}"),
+                crate::demo_control::get_sky(&a, field),
+                crate::demo_control::get_sky(&b, field),
+            );
+        }
+    }
+    let theirs = right.map_or(Some(reference_water), water);
+    if let (Some(a), Some(b)) = (water(left), theirs) {
+        for field in crate::demo_control::WATER_FIELDS {
+            add(
+                format!("water.{field}"),
+                crate::demo_control::get_water(&a, field),
+                crate::demo_control::get_water(&b, field),
+            );
+        }
+    }
+    rows
 }
 
 /// A saved look as read: its base, what loading it gives, and its sky and
@@ -589,6 +642,12 @@ pub fn reference_environment() -> (SkyFrame, WaterFrame) {
         ..WaterFrame::default()
     };
     (sky, water)
+}
+
+/// The Reference's time of day preset: what the time controls show under it.
+pub fn reference_time_of_day() -> u8 {
+    let preset = reference().get("time_of_day").and_then(Value::as_u64);
+    preset.and_then(|p| u8::try_from(p).ok()).unwrap_or_default()
 }
 
 /// Sunlight over ambient light, in stops, from the two gains: how far they

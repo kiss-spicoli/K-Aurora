@@ -56,6 +56,59 @@ impl App {
         self.panels.looks_state.notice = None;
     }
 
+    /// Each frame, and after the Reference is switched: the sky, water and
+    /// time of day controls act on the Reference's own side while it is on,
+    /// and `reference_sky` says whether they still hold its sky and water.
+    pub(super) fn sync_reference_environment(&mut self) {
+        self.sync_reference_side(true);
+        let on = crate::looks::reference_on(&self.settings);
+        if self.world.eep.reference_live() {
+            self.settings.reference_sky = self.world.eep.local_is_reference();
+        } else if !on
+            && self.settings.reference_sky
+            && (self.in_world() || self.world.eep.has_local())
+            && !self.world.eep.local_is_reference()
+        {
+            // a look's Reference sky, since replaced
+            self.settings.reference_sky = false;
+        }
+    }
+
+    /// The swap between the person's environment and the Reference's.
+    /// `restore_preset`: the settings hold the person's own time of day when
+    /// the Reference was switched off (not after a look, which states its).
+    fn sync_reference_side(&mut self, restore_preset: bool) {
+        let on = crate::looks::reference_on(&self.settings);
+        // under @setenv the environment is the script's choice
+        let live = on && !self.rlva_environment_windows_locked();
+        if live == self.world.eep.reference_live() {
+            if !on {
+                // switched off while locked: nothing of it is kept
+                self.world.eep.release_reference(false, None);
+            }
+            return;
+        }
+        if live {
+            self.world.eep.take_reference(crate::looks::reference_time_of_day());
+        } else {
+            let preset = (restore_preset && !on).then_some(self.settings.time_of_day);
+            self.world.eep.release_reference(on, preset);
+        }
+        self.panels.time_of_day = self.world.eep.local_preset();
+    }
+
+    /// The Reference's sky and water as the person's own environment: a look
+    /// loaded with them, or a session that ended with them.
+    pub(super) fn show_reference_sky(&mut self) {
+        let (sky, water) = crate::looks::reference_environment();
+        if self.world.eep.apply_look_sky(sky) {
+            self.world.eep.apply_look_water(water);
+            self.settings.reference_sky = true;
+            self.settings.time_of_day = 0;
+            self.panels.time_of_day = 0;
+        }
+    }
+
     /// RLVa holds the environment.
     fn environment_held(&self) -> bool {
         self.world.rlva.has("setenv") || self.world.rlva.has("setsphere")
@@ -222,6 +275,8 @@ impl App {
             }
         };
         self.panels.looks_state.notice = (!skipped.is_empty()).then(|| aurora_i18n::tr!("looks-left-out", settings = skipped.join(", ")));
+        let reference_sky = self.settings.reference_sky;
+        self.sync_reference_side(false);
         if !self.environment_held() {
             // water alone: the look's time of day preset is taken first, as
             // a later change to none would clear the water with it
@@ -244,6 +299,9 @@ impl App {
             if let Some(water) = water {
                 self.world.eep.apply_look_water(water);
             }
+            if reference_sky && sky.is_none() && water.is_none() {
+                self.show_reference_sky();
+            }
         }
         self.panels.looks_state.not_kept = crate::looks::not_kept(&self.settings, &self.looks_store, name);
         self.look_env = Some(Box::new(before));
@@ -254,7 +312,10 @@ impl App {
     pub(super) fn load_shared_look(&mut self) {
         let before = self.world.eep.aside();
         crate::looks::load_shared(&mut self.settings);
-        // then what the Shared action does to the world
+        // the Reference starts afresh, then what the Shared action does to
+        // the world
+        self.world.eep.release_reference(false, None);
+        self.sync_reference_side(false);
         self.world.eep.clear_local();
         self.panels.time_of_day = 0;
         self.look_env = Some(Box::new(before));
@@ -267,6 +328,7 @@ impl App {
         }
         if let Some(env) = self.look_env.take() {
             self.look_env = Some(Box::new(self.world.eep.put_back(*env)));
+            self.panels.time_of_day = self.world.eep.local_preset();
         }
         true
     }

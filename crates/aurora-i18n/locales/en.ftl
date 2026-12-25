@@ -18637,3 +18637,4 @@ looks-imported = Loaded as { $name }.
 looks-import-failed = Not loaded: { $error }
 looks-not-a-look = not a look file this viewer reads
 looks-file-left-out = Left out: { $settings }
+looks-editor-not-drawn = not drawn while the Calibration Reference is on

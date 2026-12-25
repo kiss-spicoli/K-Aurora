@@ -157,6 +157,7 @@ impl App {
         self.day_editor.extended = self.extended_environment();
         let access = self.env_editor_access();
         self.day_editor.beacons = [self.settings.sun_beacon, self.settings.moon_beacon];
+        self.day_editor.not_drawn = self.world.eep.reference_live();
         let actions = self.day_editor.show(ctx, p, &self.world.inventory, &self.ui_images, access);
         if self.day_editor.open {
             self.set_env_beacons(self.day_editor.beacons);

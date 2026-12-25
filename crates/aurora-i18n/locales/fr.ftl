@@ -18652,3 +18652,4 @@ looks-imported = Chargé sous le nom { $name }.
 looks-import-failed = Non chargé : { $error }
 looks-not-a-look = ce n’est pas un fichier de rendu lisible par ce client
 looks-file-left-out = Laissés de côté : { $settings }
+looks-editor-not-drawn = non affiché tant que la référence d’étalonnage est active

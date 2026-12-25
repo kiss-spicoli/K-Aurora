@@ -232,6 +232,11 @@ fn colour(value: &serde_json::Value) -> Result<Vec3, String> {
     Ok(Vec3::new(number(&list[0])?, number(&list[1])?, number(&list[2])?))
 }
 
+fn asset(value: &serde_json::Value) -> Result<uuid::Uuid, String> {
+    let id = value.as_str().and_then(|id| uuid::Uuid::parse_str(id).ok());
+    id.ok_or_else(|| "an asset id is expected".to_owned())
+}
+
 fn pair(value: &serde_json::Value) -> Result<Vec2, String> {
     let list = value.as_array().filter(|a| a.len() == 2).ok_or("[x, y] is expected")?;
     Ok(Vec2::new(number(&list[0])?, number(&list[1])?))
@@ -311,6 +316,10 @@ pub fn set_sky(sky: &mut SkyFrame, field: &str, value: &serde_json::Value) -> Re
         "moisture_level" => sky.moisture_level = number(value)?,
         "droplet_radius" => sky.droplet_radius = number(value)?,
         "ice_level" => sky.ice_level = number(value)?,
+        // the sky's own pictures, by asset id (no window of the demo picks them)
+        "sun_texture" => sky.sun_id = asset(value)?,
+        "moon_texture" => sky.moon_id = asset(value)?,
+        "cloud_texture" => sky.cloud_id = asset(value)?,
         _ => return Err("no such sky control".to_owned()),
     }
     Ok(())
@@ -599,9 +608,60 @@ pub fn get_sky(sky: &SkyFrame, field: &str) -> Reading {
         "moisture_level" => reading(sky.moisture_level, "-"),
         "droplet_radius" => reading(sky.droplet_radius, "-"),
         "ice_level" => reading(sky.ice_level, "-"),
+        "sun_texture" => Ok((serde_json::Value::String(sky.sun_id.to_string()), "-")),
+        "moon_texture" => Ok((serde_json::Value::String(sky.moon_id.to_string()), "-")),
+        "cloud_texture" => Ok((serde_json::Value::String(sky.cloud_id.to_string()), "-")),
         _ => Err(format!("unknown key {field}")),
     }
 }
+
+/// The sky values `get_sky` and `set_sky` name.
+pub const SKY_FIELDS: [&str; 31] = [
+    "ambient",
+    "sunlight",
+    "blue_horizon",
+    "blue_density",
+    "cloud_color",
+    "haze_horizon",
+    "haze_density",
+    "cloud_shadow",
+    "cloud_scale",
+    "gamma",
+    "sun_scale",
+    "star_brightness",
+    "probe_ambiance",
+    "sun_azimuth",
+    "sun_elevation",
+    "moon_azimuth",
+    "moon_elevation",
+    "glare_sharpness",
+    "glow_size",
+    "density_multiplier",
+    "distance_multiplier",
+    "max_y",
+    "moon_brightness",
+    "moon_scale",
+    "cloud_pos_density1",
+    "cloud_pos_density2",
+    "cloud_scroll_rate",
+    "cloud_variance",
+    "moisture_level",
+    "droplet_radius",
+    "ice_level",
+];
+
+/// The water values `get_water` and `set_water` name.
+pub const WATER_FIELDS: [&str; 9] = [
+    "fog_color",
+    "fog_density",
+    "underwater_fog_mod",
+    "fresnel_scale",
+    "fresnel_offset",
+    "blur_multiplier",
+    "normal_scale",
+    "wave1",
+    "wave2",
+];
 
 /// One value of `water` as `set_water` takes it.
 pub fn get_water(water: &WaterFrame, field: &str) -> Reading {

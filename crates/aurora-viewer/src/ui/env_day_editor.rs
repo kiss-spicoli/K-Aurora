@@ -147,6 +147,9 @@ pub struct DayEditorUi {
     /// app clears the setting).
     no_trans_dont_ask: bool,
     pub stop_asking_no_trans: bool,
+    /// The Calibration Reference is on: the editor's work is not drawn (set
+    /// by the app).
+    pub not_drawn: bool,
     /// The sun and moon beacons (kept by the app).
     pub beacons: [bool; 2],
     /// The region's sky altitudes for the track names (parcel and region
@@ -432,6 +435,9 @@ impl DayEditorUi {
         floater.min_size = Vec2::new(600.0, 600.0);
         floater.help(aurora_i18n::tr!("ui-day-editor-help")).show(ctx, p, &mut open, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+            if self.not_drawn {
+                ui.label(RichText::new(aurora_i18n::tr!("looks-editor-not-drawn")).color(p.warn));
+            }
             if self.doc.is_none() || self.loading.is_some() {
                 ui.add_space(30.0);
                 ui.vertical_centered(|ui| match &self.message {

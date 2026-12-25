@@ -668,8 +668,6 @@ pub struct App {
     force_agent_update: bool,
     scene: Scene,
     probes: crate::scene::probes::ProbeManager,
-    /// The Calibration Reference's sky was drawn at the last frame.
-    reference_sky_shown: bool,
     /// Throttle of the "sky frame" log line.
     sky_log: crate::world::env::SkyLog,
     camera: Camera,
@@ -2529,7 +2527,6 @@ impl App {
             force_agent_update: false,
             scene,
             probes: Default::default(),
-            reference_sky_shown: false,
             sky_log: Default::default(),
             camera: Camera::default(),
             avatar_studio: Default::default(),
@@ -3232,12 +3229,7 @@ impl App {
                 }
                 Command::Get(query) => {
                     use crate::demo_control::Query;
-                    #[allow(unused_mut)]
-                    let (mut sky, mut water) = self.world.eep.current();
-                    // the sky and water drawn: the Calibration Reference's own while it is on
-                    if self.settings.reference_sky && !self.rlva_environment_windows_locked() {
-                        (sky, water) = crate::looks::reference_environment();
-                    }
+                    let (sky, water) = self.world.eep.current();
                     let (key, found) = match &query {
                         Query::Setting(path) => (path.clone(), crate::demo_control::get_setting(&self.settings, path)),
                         Query::Sky(field) => (format!("sky {field}"), crate::demo_control::get_sky(&sky, field)),
@@ -3266,9 +3258,9 @@ impl App {
             }
             // a `set` or a look's time of day goes to the panels, which are
             // written back to the settings later in the frame (as #742)
-            // Not under the Reference's own sky: its time of day is not shown,
-            // and loading that preset would replace the person's local sky
-            if self.settings.time_of_day != time_of_day && !self.settings.reference_sky {
+            // Not for a look's Reference sky: loading that preset would replace it
+            self.sync_reference_environment();
+            if self.settings.time_of_day != time_of_day && (!self.settings.reference_sky || self.world.eep.reference_live()) {
                 self.panels.time_of_day = self.settings.time_of_day;
             }
         }
@@ -11873,6 +11865,9 @@ impl App {
             Ok((data, _)) if data.is_map() => {
                 log::info!("local environment of the last session restored");
                 self.world.eep.restore_local(&data);
+                if self.settings.reference_sky && !crate::looks::reference_on(&self.settings) {
+                    self.show_reference_sky();
+                }
             }
             _ => log::warn!("local environment unreadable: {}", path.display()),
         }
@@ -15073,25 +15068,17 @@ impl App {
         // ---- environment: local preset > parcel > region (or default day),
         // with crossfades; the simulator sun only for regions without EEP
         self.world.eep.set_manual_transition(self.settings.env_manual_transition);
-        let (mut sky_frame, mut water_frame) = self.world.environment_frames(&mut self.panels.time_of_day);
-        // the Calibration Reference's own sky and water; @setenv holds the
-        // environment the script chose
-        if self.settings.reference_sky && !self.rlva_environment_windows_locked() {
-            (sky_frame, water_frame) = crate::looks::reference_environment();
-        }
+        self.sync_reference_environment();
+        let (sky_frame, water_frame) = self.world.environment_frames(&mut self.panels.time_of_day);
         // another environment shown: the reflection probes hold the sky it
         // replaces, and the local ones wait out its crossfade (noted even
         // while the Avatar Studio draws instead of the world: they catch up
         // once the world is drawn again)
-        // (under the Reference's sky, the environment's changes are not on screen)
-        let reference_sky = self.settings.reference_sky && !self.rlva_environment_windows_locked();
-        let changed = self.world.eep.take_sky_change();
-        if reference_sky != self.reference_sky_shown || (changed && !reference_sky) {
+        if self.world.eep.take_sky_change() {
             log::info!("reflection probes: the sky changed, drawn again");
             self.probes.sky_changed();
-            self.reference_sky_shown = reference_sky;
         }
-        self.probes.set_crossfading(!reference_sky && self.world.eep.crossfading());
+        self.probes.set_crossfading(self.world.eep.crossfading());
         self.world.sky_directions = (sky_frame.sun_direction(), sky_frame.moon_direction());
         self.world.sky_bodies = crate::world::SkyBodies {
             sun: sky_frame.sun_id,
@@ -25502,9 +25489,9 @@ impl App {
                 }
                 // a look's time of day goes to the panels, which are written
                 // back to the settings later in the frame (as for Preferences, #742).
-                // Not under the Reference's own sky: its time of day is not shown,
-                // and loading that preset would replace the person's local sky
-                if self.settings.time_of_day != time_of_day && !self.settings.reference_sky {
+                // Not for a look's Reference sky: loading that preset would replace it
+                self.sync_reference_environment();
+                if self.settings.time_of_day != time_of_day && (!self.settings.reference_sky || self.world.eep.reference_live()) {
                     self.panels.time_of_day = self.settings.time_of_day;
                 }
                 let mut open = self.panels.environment;

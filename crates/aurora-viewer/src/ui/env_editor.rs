@@ -136,6 +136,9 @@ pub struct EnvEditorUi {
     pub wanted_images: HashSet<Uuid>,
     /// Demo: an item to open once its folder has loaded.
     pub wait_item: Option<Uuid>,
+    /// The Calibration Reference is on: the editor's work is not drawn (set
+    /// by the app).
+    pub not_drawn: bool,
     /// The sun and moon beacons (the sunbeacon / moonbeacon settings, kept
     /// by the app).
     pub beacons: [bool; 2],
@@ -235,6 +238,9 @@ impl EnvEditorUi {
         floater.min_size = Vec2::new(500.0, 480.0);
         floater.help(aurora_i18n::tr!("ui-env-editor-help")).show(ctx, p, &mut open, |ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+            if self.not_drawn {
+                ui.label(RichText::new(aurora_i18n::tr!("looks-editor-not-drawn")).color(p.warn));
+            }
             self.top_row(ui, p, inv, kind, &mut out);
             ui.add_space(4.0);
             if self.doc.is_none() || self.loading.is_some() {

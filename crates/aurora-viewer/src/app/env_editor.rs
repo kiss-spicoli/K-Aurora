@@ -187,6 +187,7 @@ impl App {
         }
         let access = self.env_editor_access();
         self.env_editor.beacons = [self.settings.sun_beacon, self.settings.moon_beacon];
+        self.env_editor.not_drawn = self.world.eep.reference_live();
         let actions = self.env_editor.show(ctx, p, &self.world.inventory, &self.ui_images, access);
         if self.env_editor.open {
             self.set_env_beacons(self.env_editor.beacons);

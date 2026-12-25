@@ -297,7 +297,9 @@ impl App {
             Outcome::Left => self.env_alert(aurora_i18n::tr!("common-environment"), aurora_i18n::tr!("parcel-environment-left")),
         }
         let saved_here = self.world.parcel_env.saved_here();
-        let savable = self.world.parcel.is_some() && (self.world.eep.has_local() || self.panels.time_of_day != 0);
+        // (under the Calibration Reference what is shown is not kept for a parcel)
+        let savable =
+            !self.world.eep.reference_live() && self.world.parcel.is_some() && (self.world.eep.has_local() || self.panels.time_of_day != 0);
         self.env_ui.parcel_choice = if saved_here && !(savable && self.world.parcel_environment_changed()) {
             ParcelChoice::Saved
         } else if savable {
