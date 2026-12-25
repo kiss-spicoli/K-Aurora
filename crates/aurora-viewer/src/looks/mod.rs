@@ -235,24 +235,50 @@ pub struct SavedLook {
     pub sky: Option<String>,
 }
 
-/// The sky to store in a look, None when it may not be kept: rights unknown
-/// or less than copy, modify and transfer (the strictest rule of AGENTS.md
-/// section 2), or a classic sky (no probe ambiance). `flags` are the settings
-/// flags of the shown sky's source.
-pub fn sky_to_keep(sky: &SkyFrame, flags: Option<u32>) -> Option<String> {
-    let rights = crate::world::env_edit::Rights::from_flags(flags?);
-    let full = rights.save && rights.copy && rights.modify && rights.transfer;
-    (full && !sky.can_auto_adjust).then(|| aurora_llsd::to_notation(&sky.settings_llsd()))
+/// May settings with these flags be stored: copy, modify and transfer (the
+/// strictest rule of AGENTS.md section 2). False with the rights unknown.
+fn full_rights(flags: Option<u32>) -> bool {
+    flags.is_some_and(|flags| {
+        let rights = crate::world::env_edit::Rights::from_flags(flags);
+        rights.save && rights.copy && rights.modify && rights.transfer
+    })
 }
 
-/// The sky stored in the saved look `name`.
-pub fn kept_sky(s: &Settings, store: &Store, name: &str) -> Option<SkyFrame> {
-    let text = match store.get(name) {
-        Some(look) => look.sky.as_ref()?,
-        None => s.looks.get(name)?.sky.as_ref()?,
-    };
+/// The sky to store in a look, None when it may not be kept: without full
+/// rights, or a classic sky (no probe ambiance). `flags` are the settings
+/// flags of the shown sky's source.
+pub fn sky_to_keep(sky: &SkyFrame, flags: Option<u32>) -> Option<String> {
+    (full_rights(flags) && !sky.can_auto_adjust).then(|| aurora_llsd::to_notation(&sky.settings_llsd()))
+}
+
+/// The water to store in a look, under the sky's rights rule.
+pub fn water_to_keep(water: &WaterFrame, flags: Option<u32>) -> Option<String> {
+    full_rights(flags).then(|| aurora_llsd::to_notation(&water.settings_llsd()))
+}
+
+fn parse_sky(text: &str) -> Option<SkyFrame> {
     let map = aurora_llsd::from_notation(text.as_bytes()).ok()?;
     crate::world::eep::sky_frame_over(&SkyFrame::default(), &map)
+}
+
+fn parse_water(text: &str) -> Option<WaterFrame> {
+    let map = aurora_llsd::from_notation(text.as_bytes()).ok()?;
+    crate::world::eep::water_frame(&map)
+}
+
+/// The sky and water stored in the saved look `name`.
+pub fn kept(s: &Settings, store: &Store, name: &str) -> (Option<SkyFrame>, Option<WaterFrame>) {
+    let (sky, water) = match store.get(name) {
+        Some(look) => (look.sky.as_deref(), look.water.as_deref()),
+        None => (s.looks.get(name).and_then(|look| look.sky.as_deref()), None),
+    };
+    (sky.and_then(parse_sky), water.and_then(parse_water))
+}
+
+/// Which of the sky and water the saved look `name` lacks, though it does not
+/// show the Reference's own: the server's or the person's, which was not kept.
+pub fn not_kept(s: &Settings, store: &Store, name: &str) -> (bool, bool) {
+    stated(s, store, name).map_or((false, false), |look| look.not_kept())
 }
 
 /// The values of the Reference's version `version`, as a look reads them.
@@ -380,7 +406,7 @@ pub fn names(s: &Settings, store: &Store) -> Vec<String> {
 
 /// Keep the look shown as `name` (a known name is replaced) in its file.
 /// The one in settings.json goes once the file is written (`written`).
-pub fn save(s: &Settings, store: &mut Store, name: &str, sky: Option<String>) {
+pub fn save(s: &Settings, store: &mut Store, name: &str, sky: Option<String>, water: Option<String>) {
     let name = name.trim();
     if name.is_empty() {
         return;
@@ -395,6 +421,7 @@ pub fn save(s: &Settings, store: &mut Store, name: &str, sky: Option<String>) {
         base: REFERENCE_VERSION,
         differences: differences::between(&base, &values),
         sky,
+        water,
     });
 }
 
@@ -419,32 +446,63 @@ pub struct Compared {
     pub rows: Vec<differences::Row>,
     /// The skies they were saved with are not the same.
     pub skies_differ: bool,
+    pub waters_differ: bool,
+    /// The sky, the water the first look lacks ([`not_kept`]).
+    pub not_kept: (bool, bool),
 }
 
 /// Compare the saved look `name` with the saved look `other`, or with the
 /// Reference (None).
 pub fn compare(s: &Settings, store: &Store, name: &str, other: Option<&str>) -> Result<Compared, NotLoaded> {
-    let (base, left, sky) = stated(s, store, name)?;
+    let left = stated(s, store, name)?;
     // one version of the Reference for now: both sides are over it
     let right = other.map(|other| stated(s, store, other)).transpose()?;
-    let rows = differences::rows(&base, &left, right.as_ref().map(|(_, side, _)| side));
-    let skies_differ = sky != right.and_then(|(_, _, sky)| sky);
-    Ok(Compared { rows, skies_differ })
+    let rows = differences::rows(&left.base, &left.side, right.as_ref().map(|look| &look.side));
+    // as frames: a texture id left out and the default one are the same
+    let sky = |look: &Stated| look.sky.as_deref().and_then(parse_sky);
+    let water = |look: &Stated| look.water.as_deref().and_then(parse_water);
+    Ok(Compared {
+        rows,
+        skies_differ: sky(&left) != right.as_ref().and_then(sky),
+        waters_differ: water(&left) != right.as_ref().and_then(water),
+        not_kept: left.not_kept(),
+    })
 }
 
-/// A saved look's base, what loading it gives and its sky: its file's, or
-/// those of one still in settings.json.
-#[allow(clippy::type_complexity)]
-fn stated(s: &Settings, store: &Store, name: &str) -> Result<(Map<String, Value>, differences::Side, Option<String>), NotLoaded> {
+/// A saved look as read: its base, what loading it gives, and its sky and
+/// water.
+struct Stated {
+    base: Map<String, Value>,
+    side: differences::Side,
+    sky: Option<String>,
+    water: Option<String>,
+}
+
+impl Stated {
+    fn not_kept(&self) -> (bool, bool) {
+        let shared = self.side.get("reference_sky") == Some(&Value::Bool(false));
+        (shared && self.sky.is_none(), shared && self.water.is_none())
+    }
+}
+
+/// The saved look `name`: its file's, or one still in settings.json.
+fn stated(s: &Settings, store: &Store, name: &str) -> Result<Stated, NotLoaded> {
     if let Some(look) = store.get(name) {
         let base = base(look.base).ok_or(NotLoaded::Base(look.base))?;
         let side = differences::side(&base, &look.differences);
-        return Ok((base, side, look.sky.clone()));
+        let (sky, water) = (look.sky.clone(), look.water.clone());
+        return Ok(Stated { base, side, sky, water });
     }
     let look = s.looks.get(name).ok_or(NotLoaded::Unknown)?;
     let base = base(REFERENCE_VERSION).ok_or(NotLoaded::Base(REFERENCE_VERSION))?;
     let side = differences::older_side(&base, &look.values);
-    Ok((base, side, look.sky.clone()))
+    let sky = look.sky.clone();
+    Ok(Stated {
+        base,
+        side,
+        sky,
+        water: None,
+    })
 }
 
 /// Forget the saved look `name`.
@@ -593,7 +651,7 @@ mod tests {
         set_reference(&mut s, true);
         crate::settings::registry::set(&mut s, "max_particles", 123.into()).unwrap();
         assert_eq!(s.to_saved().shadows, users);
-        save(&s, &mut store, "Mine", None);
+        save(&s, &mut store, "Mine", None, None);
         set_reference(&mut s, false);
         assert_eq!(s.to_saved().shadows, users);
     }
@@ -629,7 +687,7 @@ mod tests {
         let mut s = Settings::default();
         set_reference(&mut s, true);
         s.sun_gain = 1.5;
-        save(&s, &mut store, " Harder sun ", None);
+        save(&s, &mut store, " Harder sun ", None, None);
         set_reference(&mut s, false);
         assert_eq!(s.sun_gain, 1.0);
         apply(&mut s, &store, "Harder sun").unwrap();
@@ -717,7 +775,7 @@ mod tests {
         };
         set_reference(&mut s, true);
         s.sun_gain = 2.0;
-        save(&s, &mut store, "Mine", None);
+        save(&s, &mut store, "Mine", None, None);
         apply(&mut s, &store, "Mine").unwrap();
         assert!(!reference_on(&s));
         assert!(undo_load(&mut s));
@@ -765,8 +823,8 @@ mod tests {
         assert_eq!(sky_to_keep(&classic, Some(0)), None);
 
         let s = Settings::default();
-        save(&s, &mut store, "Sky", sky_to_keep(&sky, Some(0)));
-        let back = kept_sky(&s, &store, "Sky").expect("the stored sky");
+        save(&s, &mut store, "Sky", sky_to_keep(&sky, Some(0)), None);
+        let back = kept(&s, &store, "Sky").0.expect("the stored sky");
         assert_eq!((back.probe_ambiance, back.can_auto_adjust), (sky.probe_ambiance, false));
         assert_eq!(back.cloud_scroll_rate, sky.cloud_scroll_rate);
     }
@@ -789,9 +847,9 @@ mod tests {
     fn a_saved_look_states_the_field_of_view_only_when_changed() {
         let mut store = memory();
         let mut s = Settings::default();
-        save(&s, &mut store, "Plain", None);
+        save(&s, &mut store, "Plain", None, None);
         s.camera.fov = 0.8;
-        save(&s, &mut store, "Zoomed", None);
+        save(&s, &mut store, "Zoomed", None, None);
         apply(&mut s, &store, "Plain").unwrap();
         assert_eq!(s.camera.fov, 0.8);
         s.camera.fov = 1.2;
@@ -854,7 +912,7 @@ mod tests {
         let mut store = memory();
         let mut s = Settings::default();
         s.camera.fov = 0.8;
-        save(&s, &mut store, "Tele", None);
+        save(&s, &mut store, "Tele", None, None);
         s.camera.fov = 1.0;
         apply(&mut s, &store, "Tele").unwrap();
         assert_eq!(s.camera.fov, 0.8);
@@ -864,11 +922,11 @@ mod tests {
     fn looks_are_compared_with_the_reference_and_each_other() {
         let (mut s, mut store) = (Settings::default(), memory());
         set_reference(&mut s, true);
-        save(&s, &mut store, "Plain", None);
+        save(&s, &mut store, "Plain", None, None);
         s.exposure = 1.5;
         s.weather.fog_density = 0.9;
         s.draw_distance = 64.0;
-        save(&s, &mut store, "Fog", None);
+        save(&s, &mut store, "Fog", None, None);
         let paths = |found: Compared| found.rows.into_iter().map(|row| row.path).collect::<Vec<_>>();
         assert!(paths(compare(&s, &store, "Plain", None).unwrap()).is_empty());
         let changed = ["draw_distance", "exposure", "weather.fog_density"];
@@ -912,10 +970,36 @@ mod tests {
     }
 
     #[test]
+    fn water_is_kept_only_with_full_rights_and_its_loss_is_told() {
+        let (_, water) = reference_environment();
+        for flags in [
+            crate::world::env_edit::FLAG_NOCOPY,
+            crate::world::env_edit::FLAG_NOMOD,
+            crate::world::env_edit::FLAG_NOTRANS,
+        ] {
+            assert_eq!(water_to_keep(&water, Some(flags)), None);
+        }
+        assert_eq!(water_to_keep(&water, None), None);
+        let (mut s, mut store) = (Settings::default(), memory());
+        save(&s, &mut store, "Bare", None, None);
+        assert_eq!(not_kept(&s, &store, "Bare"), (true, true));
+        save(&s, &mut store, "Wet", None, water_to_keep(&water, Some(0)));
+        assert_eq!(not_kept(&s, &store, "Wet"), (true, false));
+        assert_eq!(kept(&s, &store, "Wet"), (None, Some(water)));
+        assert!(compare(&s, &store, "Bare", Some("Wet")).unwrap().waters_differ);
+        // the Reference's own sky and water are the look's `reference_sky`
+        set_reference(&mut s, true);
+        save(&s, &mut store, "Plain", None, None);
+        assert_eq!(not_kept(&s, &store, "Plain"), (false, false));
+        let old: LookFile = serde_json::from_str(r#"{"format":1,"name":"Old","base":1,"differences":{}}"#).unwrap();
+        assert_eq!(old.water, None);
+    }
+
+    #[test]
     fn a_look_without_differences_is_the_reference() {
         let (mut s, mut store) = (Settings::default(), memory());
         set_reference(&mut s, true);
-        save(&s, &mut store, "Plain", None);
+        save(&s, &mut store, "Plain", None, None);
         assert!(store.get("Plain").unwrap().differences.is_empty());
         set_reference(&mut s, false);
         s.exposure = 0.7;
@@ -933,7 +1017,7 @@ mod tests {
         set_reference(&mut s, true);
         s.weather.fog_density = 0.9;
         s.exposure = 1.5;
-        save(&s, &mut store, "Fog", None);
+        save(&s, &mut store, "Fog", None, None);
         let look = store.get("Fog").unwrap();
         let stated: Vec<&str> = look.differences.keys().map(String::as_str).collect();
         assert_eq!(stated, ["exposure", "weather.fog_density"]);
@@ -950,7 +1034,7 @@ mod tests {
         s.motion_blur.enabled = true;
         s.water_effects.enabled = true;
         s.weather.debris_pictures_paper = vec!["C:/mine.png".into()];
-        save(&s, &mut store, "Still", None);
+        save(&s, &mut store, "Still", None, None);
         let stated = &store.get("Still").unwrap().differences;
         for path in ["weather.precipitation_on", "weather.wind_on", "motion_blur", "water_effects"] {
             assert!(stated.keys().all(|k| !k.starts_with(path)), "{path} saved: {stated:?}");
@@ -977,6 +1061,7 @@ mod tests {
             base: 1,
             differences: differences.as_object().unwrap().clone(),
             sky: None,
+            water: None,
         };
         store.put(look.clone());
         let mut skipped = apply(&mut s, &store, "New").unwrap();
@@ -1008,7 +1093,7 @@ mod tests {
         s.exposure = 0.7;
         assert_eq!(apply(&mut s, &store, "Old"), Ok(Vec::new()));
         assert_eq!(s.exposure, 1.5);
-        save(&s, &mut store, "Old", None);
+        save(&s, &mut store, "Old", None, None);
         // in memory only, so the one in settings.json stays, behind it
         assert!(!written(&mut s, &mut store).1 && store.get("Old").is_some());
         assert_eq!(names(&s, &store), ["Old"]);
@@ -1020,9 +1105,9 @@ mod tests {
     fn a_saved_look_states_the_draw_distance_only_when_changed() {
         let (mut s, mut store) = (Settings::default(), memory());
         s.draw_distance = 128.0;
-        save(&s, &mut store, "Plain", None);
+        save(&s, &mut store, "Plain", None, None);
         s.draw_distance = 64.0;
-        save(&s, &mut store, "Near", None);
+        save(&s, &mut store, "Near", None, None);
         apply(&mut s, &store, "Plain").unwrap();
         assert_eq!(s.draw_distance, 64.0);
         s.draw_distance = 256.0;

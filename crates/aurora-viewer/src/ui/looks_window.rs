@@ -18,8 +18,9 @@ pub struct State {
     name: String,
     /// The saved look whose delete button was pressed once.
     deleting: Option<String>,
-    /// The last save left the sky out (set by the app).
-    pub sky_not_kept: bool,
+    /// The sky, the water the look last saved or loaded lacks (set by the
+    /// app).
+    pub not_kept: (bool, bool),
     /// What the last save, load or delete could not do (set by the app).
     pub notice: Option<String>,
     /// The saved look whose differences are shown.
@@ -126,9 +127,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
             state.name.clear();
         }
     });
-    if state.sky_not_kept {
-        ui.weak(aurora_i18n::tr!("looks-sky-not-kept"));
-    }
+    not_kept(ui, state.not_kept);
     if let Some(notice) = &state.notice {
         ui.weak(notice);
     }
@@ -175,6 +174,16 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
         save,
         apply,
         delete,
+    }
+}
+
+/// Say which of the sky and water a look lacks.
+fn not_kept(ui: &mut egui::Ui, (sky, water): (bool, bool)) {
+    if sky {
+        ui.weak(aurora_i18n::tr!("looks-sky-not-kept"));
+    }
+    if water {
+        ui.weak(aurora_i18n::tr!("looks-water-not-kept"));
     }
 }
 
@@ -248,7 +257,8 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
             return;
         }
     };
-    if found.rows.is_empty() && !found.skies_differ {
+    not_kept(ui, found.not_kept);
+    if found.rows.is_empty() && !found.skies_differ && !found.waters_differ {
         ui.weak(aurora_i18n::tr!("looks-no-difference"));
     }
     crate::ui::scroll_area::ScrollArea::vertical()
@@ -256,6 +266,9 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
         .show(ui, |ui| {
             if found.skies_differ {
                 ui.label(aurora_i18n::tr!("looks-skies-differ"));
+            }
+            if found.waters_differ {
+                ui.label(aurora_i18n::tr!("looks-waters-differ"));
             }
             for row in &found.rows {
                 ui.label(state.words.get(&row.path).unwrap_or(&row.path));

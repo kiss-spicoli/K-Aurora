@@ -6,21 +6,25 @@ use crate::looks::NotLoaded;
 use crate::world::env_select::SettingsKind;
 
 impl App {
-    /// Keep the look shown as `name`, with its sky when the rights allow it.
+    /// Keep the look shown as `name`, with its sky and water when the rights
+    /// allow it.
     pub(super) fn save_look(&mut self, name: &str) {
-        let mut sky = None;
-        let mut left_out = false;
+        let (mut sky, mut water) = (None, None);
         // the Reference's own sky is the look's `reference_sky`
-        if !self.settings.reference_sky {
-            if !(self.world.rlva.has("setenv") || self.world.rlva.has("setsphere")) {
-                let flags = self.source_flags(self.world.eep.current_rights(SettingsKind::Sky));
-                sky = crate::looks::sky_to_keep(&self.world.eep.current().0, flags);
-            }
-            left_out = sky.is_none();
+        if !self.settings.reference_sky && !self.environment_held() {
+            let flags = self.source_flags(self.world.eep.current_rights(SettingsKind::Sky));
+            sky = crate::looks::sky_to_keep(&self.world.eep.current().0, flags);
+            let flags = self.source_flags(self.world.eep.current_rights(SettingsKind::Water));
+            water = crate::looks::water_to_keep(&self.world.eep.current().1, flags);
         }
-        crate::looks::save(&self.settings, &mut self.looks_store, name, sky);
-        self.panels.looks_state.sky_not_kept = left_out;
+        crate::looks::save(&self.settings, &mut self.looks_store, name, sky, water);
+        self.panels.looks_state.not_kept = crate::looks::not_kept(&self.settings, &self.looks_store, name.trim());
         self.panels.looks_state.notice = None;
+    }
+
+    /// RLVa holds the environment.
+    fn environment_held(&self) -> bool {
+        self.world.rlva.has("setenv") || self.world.rlva.has("setsphere")
     }
 
     /// Forget the saved look `name`.
@@ -53,6 +57,15 @@ impl App {
         if found.skies_differ {
             parts.push("sky: differs".to_owned());
         }
+        if found.waters_differ {
+            parts.push("water: differs".to_owned());
+        }
+        if found.not_kept.0 {
+            parts.push("sky: not kept".to_owned());
+        }
+        if found.not_kept.1 {
+            parts.push("water: not kept".to_owned());
+        }
         Ok(format!("differences {name}: {}", parts.join("; ")))
     }
 
@@ -79,7 +92,7 @@ impl App {
     /// Load the saved look `name`. False: not loaded.
     pub(super) fn apply_look(&mut self, name: &str) -> bool {
         let before = self.world.eep.aside();
-        let sky = crate::looks::kept_sky(&self.settings, &self.looks_store, name);
+        let (sky, water) = crate::looks::kept(&self.settings, &self.looks_store, name);
         let skipped = match crate::looks::apply(&mut self.settings, &self.looks_store, name) {
             Ok(skipped) => skipped,
             Err(NotLoaded::Unknown) => return false,
@@ -89,15 +102,25 @@ impl App {
             }
         };
         self.panels.looks_state.notice = (!skipped.is_empty()).then(|| aurora_i18n::tr!("looks-left-out", settings = skipped.join(", ")));
-        let held = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
-        if let Some(sky) = sky
-            && !held
-            && self.world.eep.apply_look_sky(sky)
-        {
-            // the stored sky replaces the time of day preset
-            self.settings.time_of_day = 0;
-            self.panels.time_of_day = 0;
+        if !self.environment_held() {
+            // water alone: the look's time of day preset is taken first, as
+            // a later change to none would clear the water with it
+            if sky.is_none() && water.is_some() {
+                self.panels.time_of_day = self.settings.time_of_day;
+                self.world.eep.set_time_of_day(self.settings.time_of_day);
+            }
+            if let Some(sky) = sky
+                && self.world.eep.apply_look_sky(sky)
+            {
+                // the stored sky replaces the time of day preset
+                self.settings.time_of_day = 0;
+                self.panels.time_of_day = 0;
+            }
+            if let Some(water) = water {
+                self.world.eep.apply_look_water(water);
+            }
         }
+        self.panels.looks_state.not_kept = crate::looks::not_kept(&self.settings, &self.looks_store, name);
         self.look_env = Some(Box::new(before));
         true
     }

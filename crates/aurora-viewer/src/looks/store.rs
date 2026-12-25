@@ -26,6 +26,9 @@ pub struct LookFile {
     /// The sky the look was saved with (as `SavedLook::sky`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sky: Option<String>,
+    /// The water it was saved with, kept under the sky's rule.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub water: Option<String>,
 }
 
 /// The looks read at start, and where they are written. The default one has
@@ -307,6 +310,7 @@ mod tests {
             base: 1,
             differences: Map::new(),
             sky: None,
+            water: None,
         }
     }
 

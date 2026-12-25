@@ -580,6 +580,15 @@ impl EnvSelector {
         true
     }
 
+    /// The water a saved look kept, as its sky above.
+    pub fn apply_look_water(&mut self, water: WaterFrame) -> bool {
+        if self.rlva_locked {
+            return false;
+        }
+        self.apply_local_water(water, SourceRights::Flags(0));
+        true
+    }
+
     /// The local environment as it is, before a look load.
     pub fn aside(&self) -> LocalAside {
         LocalAside(self.outside_now())

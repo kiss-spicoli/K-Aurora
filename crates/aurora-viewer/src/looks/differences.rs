@@ -184,6 +184,13 @@ pub struct Side {
     left_out: Vec<(String, Held)>,
 }
 
+impl Side {
+    /// What loading this side gives for the setting `key`.
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.look.get(key)
+    }
+}
+
 /// A look that is the base plus `stated`.
 pub fn side(base: &Map<String, Value>, stated: &Map<String, Value>) -> Side {
     let (mut look, left_out) = over(base, base, base, stated);

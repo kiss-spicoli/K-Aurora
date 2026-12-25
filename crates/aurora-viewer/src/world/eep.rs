@@ -339,7 +339,7 @@ pub fn sky_frame_over(base: &SkyFrame, s: &Llsd) -> Option<SkyFrame> {
     })
 }
 
-fn water_frame(w: &Llsd) -> Option<WaterFrame> {
+pub(crate) fn water_frame(w: &Llsd) -> Option<WaterFrame> {
     water_frame_as_sent(w).map(WaterFrame::validated)
 }
 
