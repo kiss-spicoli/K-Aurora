@@ -286,9 +286,6 @@ struct Person {
     /// What was shown when it was set aside: what a half missing from a
     /// local environment restored meanwhile is filled with.
     shown: Option<Shown>,
-    /// A script chose or cleared their environment meanwhile: the preset in
-    /// the settings is older than that.
-    forced: bool,
 }
 
 /// The local environment set aside by a look load, for its undo: the live
@@ -456,6 +453,10 @@ pub struct EnvSelector {
     last_input: Option<FrameInput>,
     /// An undone look load is to be saved once nothing is loading.
     save_owed: bool,
+    /// A script chose or cleared the person's sky: the preset in the settings
+    /// is older than that. Kept for the session, so a `@setenv` lock and
+    /// unlock does not forget it.
+    script_sky: bool,
     /// FSEnvironmentManualTransitionTime (s): crossfade of manual changes.
     manual_transition: f32,
     /// Next local change without crossfade (TRANSITION_INSTANT).
@@ -540,6 +541,7 @@ impl EnvSelector {
     /// it. Not refused by `rlva_locked`: a lock later in the same message
     /// came after it.
     pub fn rlva_local_sky(&mut self, sky: SkyFrame) {
+        self.script_sky = true;
         self.script_acts(|s| s.force_sky(sky));
     }
 
@@ -548,17 +550,21 @@ impl EnvSelector {
     /// what `@setenv=n` freezes, and what stands when the Reference is
     /// switched off. The Reference's side keeps what its controls set.
     fn script_acts(&mut self, f: impl FnOnce(&mut Self)) {
-        let Some(person) = &mut self.person else {
+        let Some(person) = &self.person else {
             return f(self);
         };
-        person.forced = true;
-        let kept = person.photo;
-        let live = self.photo.choice;
-        // what the change takes from the photo light, it takes from theirs
-        self.photo.set(kept);
+        // what the change takes from the photo light, it takes from theirs:
+        // the live layer and its loaded assets stand aside meanwhile
+        let theirs = PhotoLayer {
+            choice: person.photo,
+            ..PhotoLayer::default()
+        };
+        let live = std::mem::replace(&mut self.photo, theirs);
+        let changed = self.photo_changed;
         self.on_person(f);
         let theirs = self.photo.choice;
-        self.photo.set(live);
+        self.photo = live;
+        self.photo_changed = changed;
         if let Some(person) = &mut self.person {
             person.photo = theirs;
         }
@@ -576,12 +582,14 @@ impl EnvSelector {
     /// `@setenv_asset`, `preset` and `daycycle` without `@setenv=n`:
     /// LLEnvironment::setEnvironment(ENV_LOCAL, asset), by its type.
     pub fn rlva_local_settings(&mut self, asset: Uuid, settings: &Settings) {
+        self.script_sky |= !matches!(settings, Settings::Water(_));
         self.script_acts(|s| s.force_settings(asset, settings));
     }
 
     /// `@setenv_daytime` -1 without `@setenv=n`: back to the shared
     /// environment, on the side a force above goes to.
     pub fn rlva_clear_local(&mut self) {
+        self.script_sky = true;
         self.script_acts(Self::clear_local);
     }
 
@@ -750,7 +758,6 @@ impl EnvSelector {
             outside: self.outside_now(),
             photo: self.photo.choice,
             shown: self.shown,
-            forced: false,
         };
         if !self.photo.choice.is_empty() {
             self.photo.set(PhotoChoice::default());
@@ -796,7 +803,10 @@ impl EnvSelector {
         self.preset_moved = false;
         self.cut = true;
         self.drain_pending();
-        if let Some(preset) = preset.filter(|p| *p != 0 && !person.forced) {
+        // on a saved parcel the preset waits behind it, which no script
+        // touched
+        let stale = self.script_sky && self.held.is_none();
+        if let Some(preset) = preset.filter(|p| *p != 0 && !stale) {
             self.restore_session_preset(preset);
         }
         self.retarget();
@@ -1270,6 +1280,12 @@ impl EnvSelector {
 
     pub fn has_local(&self) -> bool {
         self.local.is_some()
+    }
+
+    /// The person has a local environment of their own, the Reference's side
+    /// aside.
+    pub fn has_own_local(&self) -> bool {
+        self.own_local().0.is_some()
     }
 
     /// An item is still loading for the local environment.
@@ -3039,6 +3055,15 @@ pub(super) mod tests {
         // the person's preset in the settings does not replace it
         sel.release_reference(false, Some(2));
         assert!((gamma(&mut sel, 3.0) - 3.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_scripts_water_leaves_the_persons_preset_in_the_settings() {
+        let mut sel = arrived(1.1);
+        sel.take_reference(1);
+        sel.rlva_local_settings(Uuid::from_u128(9), &water_asset(3.0));
+        sel.release_reference(false, Some(2));
+        assert_eq!(sel.local_preset(), 2);
     }
 
     #[test]

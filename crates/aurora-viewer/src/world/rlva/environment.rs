@@ -359,7 +359,7 @@ impl World {
                 let exists = if self.rlva.has("setenv") {
                     self.rlva.environment.is_some() || self.rlva.environment_day.is_some()
                 } else {
-                    self.eep.has_local()
+                    self.eep.has_own_local()
                 };
                 self.rlva.reply(
                     channel,
