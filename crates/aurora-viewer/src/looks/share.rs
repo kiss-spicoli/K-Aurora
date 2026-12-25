@@ -17,9 +17,8 @@ const MAX_BYTES: u64 = 1 << 20;
 /// The longest name a file may give a look, in characters.
 const NAME_MAX: usize = 64;
 
-/// Where the person typed they are, for the night sky: in no file. A named
-/// place gives its own again when the look is loaded.
-const WHERE: &[&str] = &["night_sky_latitude", "night_sky_longitude"];
+/// Where the person typed they are, for the night sky: in no file.
+const WHERE: &[&str] = &["night_sky_place", "night_sky_latitude", "night_sky_longitude"];
 
 const SKY_TEXTURES: &[&str] = &["sun_id", "moon_id", "cloud_id", "rainbow_id", "halo_id", "bloom_id"];
 const WATER_TEXTURES: &[&str] = &["normal_map"];
@@ -51,7 +50,9 @@ fn shared_map(text: &str, mut written: Llsd, textures: &[&str]) -> Option<String
 
 /// `name` on one line, without control characters and of bounded length.
 fn plain_name(name: &str) -> String {
-    let name: String = name.trim().chars().filter(|c| !c.is_control()).take(NAME_MAX).collect();
+    // control characters, line separators and what reorders text
+    let hidden = |c: char| c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+    let name: String = name.trim().chars().filter(|c| !hidden(*c)).take(NAME_MAX).collect();
     name.trim().to_owned()
 }
 
@@ -63,16 +64,23 @@ fn for_sharing(look: LookFile) -> Result<(LookFile, Vec<String>), NotLoaded> {
     // within the ranges settings.json is held to when it is read
     let mut held = Settings::default();
     write(&mut held, &values);
-    let mut differences = differences::between(&base, &read(&held.sanitized()));
+    let stated = read(&held);
+    let held = read(&held.sanitized());
+    // a stated value brought back into range is not passed on as stated
+    for path in look.differences.keys() {
+        let key = path.split('.').next().unwrap_or(path);
+        if stated.get(key) != held.get(key) {
+            left_out.push(path.clone());
+        }
+    }
+    let mut differences = differences::between(&base, &held);
+    // a named place's coordinates are no one's secret
     let typed = serde_json::to_value(SkyPlace::Custom).ok();
     if typed.is_some() && differences.get("night_sky_place") == typed.as_ref() {
-        differences.remove("night_sky_place");
-        left_out.push("night_sky_place".to_owned());
-    }
-    for path in WHERE {
-        // a named place's own are no one's secret, and need no mention
-        if differences.remove(*path).is_some() && !differences.contains_key("night_sky_place") {
-            left_out.push((*path).to_owned());
+        for path in WHERE {
+            if differences.remove(*path).is_some() {
+                left_out.push((*path).to_owned());
+            }
         }
     }
     left_out.sort();

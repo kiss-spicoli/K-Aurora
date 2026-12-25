@@ -579,6 +579,8 @@ impl EnvSelector {
         }
         // a sky or day still loading must not replace it
         self.pending.retain(|p| p.kind == SettingsKind::Water);
+        // what waited behind one of those is taken in first
+        self.drain_pending();
         self.apply_local_sky(sky, SourceRights::Flags(0));
         true
     }
@@ -590,7 +592,8 @@ impl EnvSelector {
         }
         // a water or day still loading must not replace it
         self.pending.retain(|p| p.kind == SettingsKind::Sky);
-        if self.local.is_none() {
+        self.drain_pending();
+        if self.local.is_none() && self.edit.is_none() {
             // a new local environment takes its sky from what is shown, which
             // may still be the local one just cleared: after the next frame
             self.look_water = Some(water);
@@ -1680,9 +1683,7 @@ impl EnvSelector {
             photo_sky,
             unturned_sun,
         });
-        if self.edit.is_none()
-            && let Some(water) = self.look_water.take()
-        {
+        if let Some(water) = self.look_water.take() {
             self.apply_local_water(water, SourceRights::Flags(0));
         }
         (sky, water)

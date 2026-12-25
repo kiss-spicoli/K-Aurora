@@ -107,7 +107,11 @@ impl App {
 
     /// Save the look `name` to `path` (the `look export` verb).
     pub(super) fn export_look(&self, name: &str, path: &Path) -> Result<String, String> {
-        let (bytes, left_out) = share::export(&self.settings, &self.looks_store, name).map_err(not_loaded)?;
+        let (bytes, left_out) = share::export(&self.settings, &self.looks_store, name).map_err(|e| match e {
+            // the control answers in English
+            NotLoaded::Unknown => "no such look".to_owned(),
+            e => not_loaded(e),
+        })?;
         crate::atomic_file::write(path, &bytes).map_err(|e| e.to_string())?;
         Ok(format!("export {name}; left out: {}", left_out.join(", ")))
     }
