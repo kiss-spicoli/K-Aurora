@@ -4,7 +4,7 @@
 //! does not set, the person's own among it, whatever the file says.
 
 use super::store::{FORMAT, LookFile, Store};
-use super::{NotLoaded, REFERENCE_VERSION, base, differences, names, parse_sky, parse_water};
+use super::{NotLoaded, REFERENCE_VERSION, base, differences, names, parse_sky, parse_water, reference_environment};
 use crate::settings::Settings;
 use aurora_llsd::Llsd;
 use std::io::Read;
@@ -25,33 +25,48 @@ pub enum NotImported {
     Base(u32),
 }
 
-/// `map` without the members `textures`, in notation.
-fn without(mut map: Llsd, textures: &[&str]) -> String {
+/// The stored `text` with only the members a sky or water map is written
+/// with, the textures not among them. The values keep their text, so what is
+/// loaded equals what was saved.
+fn shared_map(text: &str, mut written: Llsd, textures: &[&str]) -> Option<String> {
+    written.insert("reflection_probe_ambiance", 0.0f32);
+    let mut map = aurora_llsd::from_notation(text.as_bytes()).ok()?;
+    let known = written.as_map()?;
     if let Llsd::Map(map) = &mut map {
-        for key in textures {
-            map.remove(*key);
+        map.retain(|key, _| known.contains_key(key) && !textures.contains(&key.as_str()));
+        if let Some(Llsd::Map(haze)) = map.get_mut("legacy_haze") {
+            haze.retain(|key, _| written["legacy_haze"].has(key));
         }
     }
-    aurora_llsd::to_notation(&map)
+    Some(aurora_llsd::to_notation(&map))
 }
 
 /// The look as a file may carry it, and the settings it states that this
-/// leaves out. The sky and water are written again from what this build reads
-/// of them.
+/// leaves out.
 fn for_sharing(look: LookFile) -> Result<(LookFile, Vec<String>), NotLoaded> {
     let base = base(look.base).ok_or(NotLoaded::Base(look.base))?;
     let (values, mut left_out) = differences::over(&base, &base, &base, &look.differences);
     left_out.sort();
     left_out.dedup();
-    let sky = look.sky.as_deref().and_then(parse_sky);
-    let water = look.water.as_deref().and_then(parse_water);
+    // one this build cannot read is not passed on
+    let (sky, water) = reference_environment();
+    let sky = look
+        .sky
+        .as_deref()
+        .filter(|text| parse_sky(text).is_some())
+        .and_then(|text| shared_map(text, sky.settings_llsd(), SKY_TEXTURES));
+    let water = look
+        .water
+        .as_deref()
+        .filter(|text| parse_water(text).is_some())
+        .and_then(|text| shared_map(text, water.settings_llsd(), WATER_TEXTURES));
     let shared = LookFile {
         format: FORMAT,
         name: look.name.trim().to_owned(),
         base: look.base,
         differences: differences::between(&base, &values),
-        sky: sky.map(|sky| without(sky.settings_llsd(), SKY_TEXTURES)),
-        water: water.map(|water| without(water.settings_llsd(), WATER_TEXTURES)),
+        sky,
+        water,
     };
     Ok((shared, left_out))
 }
@@ -115,7 +130,7 @@ pub fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{SavedLook, compare, kept, reference_environment, save, sky_to_keep, water_to_keep};
+    use super::super::{SavedLook, compare, kept, save, sky_to_keep, water_to_keep};
     use super::*;
 
     fn memory() -> Store {
