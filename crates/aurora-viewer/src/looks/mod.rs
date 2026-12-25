@@ -804,7 +804,7 @@ mod tests {
 
     fn apply_named(s: &mut Settings, store: &mut Store, name: &str, sun: f32) {
         s.sun_gain = sun;
-        save(s, store, name, None);
+        save(s, store, name, None, None);
         apply(s, store, name).unwrap();
     }
 
