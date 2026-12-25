@@ -874,7 +874,7 @@ mod tests {
         let changed = ["draw_distance", "exposure", "weather.fog_density"];
         assert_eq!(paths(compare(&s, &store, "Fog", None).unwrap()), changed);
         let found = compare(&s, &store, "Plain", Some("Fog")).unwrap();
-        assert_eq!(found.rows[0].left, None);
+        assert_eq!(found.rows[0].left, Held::NotSet);
         assert_eq!(paths(found), changed);
         assert_eq!(compare(&s, &store, "Gone", None), Err(NotLoaded::Unknown));
     }
@@ -904,7 +904,10 @@ mod tests {
         look.values.insert("tonemapper".into(), serde_json::json!("of a newer build"));
         s.looks.insert("Old".into(), look);
         let rows = compare(&s, &store, "Old", None).unwrap().rows;
-        assert!(rows.iter().any(|row| row.path == "tonemapper" && row.unreadable), "{rows:?}");
+        assert!(
+            rows.iter().any(|row| row.path == "tonemapper" && row.left == Held::Unreadable),
+            "{rows:?}"
+        );
         assert_eq!(apply(&mut s, &store, "Old"), Ok(vec!["tonemapper".to_owned()]));
     }
 
@@ -989,7 +992,8 @@ mod tests {
         );
         assert_eq!((s.exposure, s.sun_gain, s.weather.precipitation_on), (1.5, 1.0, false));
         let rows = compare(&s, &store, "New", None).unwrap().rows;
-        assert_eq!(rows.iter().filter(|row| row.unreadable).count(), skipped.len());
+        let left_out = |row: &&differences::Row| matches!(row.left, Held::Unreadable | Held::Still);
+        assert_eq!(rows.iter().filter(left_out).count(), skipped.len());
         store.put(LookFile { base: 2, ..look });
         s.exposure = 0.7;
         assert_eq!(apply(&mut s, &store, "New"), Err(NotLoaded::Base(2)));

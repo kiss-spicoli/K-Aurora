@@ -447,7 +447,7 @@ mod tests {
         let older = older_side(&base, serde_json::json!({"tonemapper": "newer"}).as_object().unwrap());
         let other = side(&base, serde_json::json!({"tonemapper": 0}).as_object().unwrap());
         let found = rows(&base, &older, Some(&other));
-        let row = found.iter().find(|row| row.path == "tonemapper" && !row.unreadable).unwrap();
+        let row = found.iter().find(|row| row.path == "tonemapper").unwrap();
         assert_eq!(
             (row.left.clone(), row.right.clone()),
             (Held::Unreadable, Held::Value(Value::from(0)))
