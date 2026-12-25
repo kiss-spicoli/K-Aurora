@@ -66,6 +66,7 @@ impl App {
         if self.look_dialog.is_some() {
             return;
         }
+        self.panels.looks_state.notice = None;
         let (bytes, left_out) = match share::export(&self.settings, &self.looks_store, name) {
             Ok(made) => made,
             Err(e) => {
@@ -92,6 +93,7 @@ impl App {
         if self.look_dialog.is_some() {
             return;
         }
+        self.panels.looks_state.notice = None;
         let (tx, rx) = channel();
         self.look_dialog = Some(rx);
         std::thread::spawn(move || {
