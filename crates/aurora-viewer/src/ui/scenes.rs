@@ -6,6 +6,7 @@ use crate::scenes::{Entry, NAME_LIMIT, Scene};
 use crate::theme::Palette;
 use aurora_i18n::tr;
 use egui::{Pos2, RichText, Vec2};
+use std::sync::mpsc::Receiver;
 
 /// The window's id.
 pub const WINDOW: &str = "scenes";
@@ -24,6 +25,18 @@ pub struct ScenesUi {
     pub deleting: Option<String>,
     /// Why the last save or restore was refused, until the next one.
     pub refusal: Option<String>,
+    /// The file of the Scene to be saved to a file elsewhere, and whether
+    /// the avatar's place goes with it.
+    pub exporting: Option<(String, bool)>,
+    /// The file dialog open, on its own thread.
+    pub dialog: Option<Receiver<FileDone>>,
+}
+
+/// What a file dialog ended with; None: nothing was chosen.
+pub enum FileDone {
+    Saved(Option<std::io::Result<()>>),
+    /// The Scene of the file chosen; Err: why it holds none.
+    Picked(Option<Result<Box<Scene>, String>>),
 }
 
 #[derive(Debug)]
@@ -34,6 +47,8 @@ pub enum Action {
     Leave,
     Rename { file: String, name: String },
     Delete { file: String },
+    Export { file: String, with_avatar: bool },
+    Import,
 }
 
 impl ScenesUi {
@@ -52,6 +67,7 @@ impl ScenesUi {
             self.renaming = None;
             self.deleting = None;
             self.refusal = None;
+            self.exporting = None;
             return None;
         }
         let mut action = None;
@@ -102,6 +118,10 @@ impl ScenesUi {
                 self.replace = None;
             }
         }
+        let free = self.dialog.is_none();
+        if ui.add_enabled(free, egui::Button::new(tr!("scenes-from-file"))).clicked() {
+            action = Some(Action::Import);
+        }
         widgets::divider(ui, p);
         if entries.is_empty() {
             ui.label(RichText::new(tr!("scenes-empty")).color(p.muted));
@@ -131,7 +151,7 @@ impl ScenesUi {
         };
         ui.label(RichText::new(&entry.scene.name).strong());
         ui.label(RichText::new(format!("{sim} · {}", at.grid)).size(11.5).color(p.muted));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if let Some((file, name)) = &mut self.renaming
                 && *file == entry.file
             {
@@ -169,8 +189,36 @@ impl ScenesUi {
                     self.deleting = Some(entry.file.clone());
                     self.renaming = None;
                 }
+                if ui.button(tr!("scenes-to-file")).clicked() {
+                    self.exporting = Some((entry.file.clone(), false));
+                }
             }
         });
+        if let Some((file, with_avatar)) = &mut self.exporting
+            && *file == entry.file
+        {
+            // what the file holds, said before anything is written
+            ui.label(RichText::new(tr!("scenes-file-holds")).size(11.5));
+            if entry.scene.local_only_content.me_avatar.is_some() {
+                widgets::checkbox(ui, p, with_avatar, tr!("scenes-file-with-avatar"));
+            }
+            let with_avatar = *with_avatar;
+            let (mut choose, mut cancel) = (false, false);
+            let free = self.dialog.is_none();
+            ui.horizontal(|ui| {
+                choose = ui.add_enabled(free, egui::Button::new(tr!("scenes-file-choose"))).clicked();
+                cancel = ui.button(tr!("common-cancel")).clicked();
+            });
+            if choose {
+                action = Some(Action::Export {
+                    file: entry.file.clone(),
+                    with_avatar,
+                });
+            }
+            if choose || cancel {
+                self.exporting = None;
+            }
+        }
         widgets::divider(ui, p);
         action
     }

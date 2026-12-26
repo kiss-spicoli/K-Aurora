@@ -8994,6 +8994,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CHAT_INPUT=1\|long\|ime\|os-ime` | Paragraph drafts, Japanese IME composition in chat inputs, or an empty field for a real input method |
 | `AURORA_DEMO_SCENES=1` | The Scenes window saves, renames and deletes views in demo, then quits |
 | `AURORA_DEMO_SCENES=restore` | A later launch restores the saved "Demo view" from its file, leaves it, then quits |
+| `AURORA_DEMO_SCENES=files` | A later launch hands "Demo view" through a file, loads it twice, restores it, then quits |
 | `AURORA_DEMO_SPELLING=1\|menu\|replace` | Misspelled words underlined in the chat bar and Conversations; their suggestions; auto-replace while typing |
 | `AURORA_DEMO_CONV_EMOJI=1` | Messages of emoji alone in the friend's conversation, drawn large (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_PREVIEWS=1\|states\|videos\|clips\|services\|links\|net` | Picture, GIF and YouTube cards; `clips` shows video files and an animated WebP; `links[:gif\|image\|video]` isolates URL actions; `services[:gyazo,…]` shows service pages and social posts; `net` uses real sites |
@@ -11860,6 +11861,11 @@ Viewer's upload window.
   with the window open (840) and closed (960) and by the window's button
   (1060); the viewer quits at 1150. The log gives the file and the view each
   time. Stills: `AURORA_CAPTURE_FRAMES=690,820,890,1120`.
+- **`AURORA_DEMO_SCENES=files`** (`app/scenes.rs`), a launch after `=1`: the
+  panel that says what a Scene file holds (660 to 760), then "Demo view" saved
+  to a file in the demo's folder, deleted, loaded twice (the second load gets
+  a number) and restored at 960; the viewer quits at 1150. The file dialogs
+  are not opened. Stills: `AURORA_CAPTURE_FRAMES=730,940,1060`.
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
   `ui/spelling.rs`): `1` puts "Helo, I will teleport to the sandbox with
   my frends" in the chat bar and "Teh avatar is waiting at the landng

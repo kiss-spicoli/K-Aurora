@@ -140,8 +140,8 @@ impl App {
             ControlAction::FreeSpeed(speed) => self.snapshots.ui.free.speed = speed,
             ControlAction::FreeCollisions(on) => self.snapshots.ui.free.no_collisions = on,
             ControlAction::FreeExit => {
+                self.leave_scene();
                 self.snapshots.ui.free.on = false;
-                self.camera.release_hold();
                 self.photo_free_camera();
             }
             ControlAction::Preset(preset) => self.switch_camera_view(preset),
@@ -152,7 +152,10 @@ impl App {
                     self.camera.roll += delta;
                 }
             }
-            ControlAction::LevelRoll => self.camera.roll = 0.0,
+            ControlAction::LevelRoll => match self.camera.held_mut() {
+                Some(held) => held.roll = 0.0,
+                None => self.camera.roll = 0.0,
+            },
             ControlAction::Zoom(fraction) => self.camera.set_zoom_fraction(fraction),
             ControlAction::Mouselook => self.toggle_mouselook(),
             ControlAction::ObjectView => self.object_view = !self.object_view,

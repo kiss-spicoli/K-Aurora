@@ -2,7 +2,8 @@
 //! is turned and what its frustum takes in; it depends on the camera, not on
 //! the avatar, whose place is saved only on request. This module is the
 //! record (format 1), its checks, and the account's folder of one JSON file
-//! per Scene. Returning to a Scene is not built yet.
+//! per Scene. Restoring is in
+//! `app/scenes.rs`.
 //!
 //! Aurora's own: no reference viewer code is followed.
 
@@ -371,13 +372,95 @@ pub fn delete(dir: &Path, file: &str) -> Result<(), Refused> {
     }
 }
 
+/// The longest grid or region name a file from elsewhere may hold.
+const PLACE_LIMIT: usize = 255;
+
+/// Control characters, line separators and what reorders text.
+fn hidden_char(c: char) -> bool {
+    c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// `name` on one line, nothing hidden in it, within the window's limit.
+pub fn plain_name(name: &str) -> String {
+    let name: String = name.trim().chars().filter(|c| !hidden_char(*c)).take(NAME_LIMIT).collect();
+    name.trim().to_owned()
+}
+
+/// The Scene as a file to hand on: what the record names and no more, the
+/// avatar's place only `with_avatar`.
+pub fn to_file(scene: &Scene, with_avatar: bool) -> Result<Vec<u8>, Invalid> {
+    let mut scene = scene.clone();
+    scene.name = plain_name(&scene.name);
+    if !with_avatar {
+        scene.local_only_content.me_avatar = None;
+    }
+    scene.check()?;
+    serde_json::to_vec_pretty(&scene).map_err(|_| Invalid::Format)
+}
+
+/// The Scene a file from elsewhere holds, its name cleaned. Unknown fields
+/// are dropped.
+pub fn from_file(path: &Path) -> Result<Scene, String> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(FILE_LIMIT + 1).read_to_end(&mut bytes))
+        .map_err(|e| e.to_string())?;
+    if bytes.len() as u64 > FILE_LIMIT {
+        return Err("too large".to_owned());
+    }
+    let mut scene = parse(&bytes).map_err(|why| format!("{why:?}"))?;
+    scene.name = plain_name(&scene.name);
+    scene.check().map_err(|why| format!("{why:?}"))?;
+    // the places are shown in the list and in notices
+    let at = &scene.camera_specification.camera_location;
+    let avatar = scene.local_only_content.me_avatar.as_ref().map(|me| me.sim.as_str());
+    if [Some(at.grid.as_str()), Some(at.sim.as_str()), avatar]
+        .into_iter()
+        .flatten()
+        .any(|place| place.len() > PLACE_LIMIT || place.contains(hidden_char))
+    {
+        return Err("a place name".to_owned());
+    }
+    Ok(scene)
+}
+
+/// Keep `scene` beside those saved: none is replaced, a taken name gets a
+/// number, and `scene` leaves with the name it was given.
+pub fn add(dir: &Path, scene: &mut Scene) -> Result<(), Refused> {
+    let name = scene.name.clone();
+    let mut n = 1;
+    loop {
+        match save(dir, scene, false) {
+            Err(Refused::NameTaken(_)) => {}
+            done => return done,
+        }
+        n += 1;
+        let number = format!(" ({n})");
+        let base: String = name.chars().take(NAME_LIMIT - number.len()).collect();
+        scene.name = format!("{}{number}", base.trim_end());
+    }
+}
+
 /// What is asked of the folder.
 #[derive(Debug)]
 pub enum Request {
     Load,
-    Save { scene: Box<Scene>, replace: bool },
-    Rename { file: String, name: String },
-    Delete { file: String },
+    Save {
+        scene: Box<Scene>,
+        replace: bool,
+    },
+    /// A Scene from a file (`add`); the answer has the name it got.
+    Add {
+        scene: Box<Scene>,
+    },
+    Rename {
+        file: String,
+        name: String,
+    },
+    Delete {
+        file: String,
+    },
 }
 
 /// What came of a request: the folder as it is now.
@@ -409,10 +492,11 @@ impl Worker {
         let (requests, asked) = crossbeam_channel::unbounded::<(PathBuf, Request)>();
         let (answer, replies) = crossbeam_channel::unbounded();
         let thread = std::thread::Builder::new().name("aurora-scenes".into()).spawn(move || {
-            for (dir, request) in asked {
-                let done = match &request {
+            for (dir, mut request) in asked {
+                let done = match &mut request {
                     Request::Load => Ok(()),
                     Request::Save { scene, replace } => save(&dir, scene, *replace),
+                    Request::Add { scene } => add(&dir, scene),
                     Request::Rename { file, name } => rename(&dir, file, name),
                     Request::Delete { file } => delete(&dir, file),
                 };
@@ -504,6 +588,55 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_file_to_hand_on_holds_the_avatar_only_when_asked_and_loads_beside() {
+        let dir = Folder::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let mut saved = scene("Har\u{202e}bour");
+        saved.local_only_content.me_avatar = Some(AvatarLocation {
+            sim: "Elsewhere".to_owned(),
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        });
+        let path = dir.0.join("handed-on.json");
+        let without = to_file(&saved, false).unwrap();
+        assert!(!String::from_utf8_lossy(&without).contains("Elsewhere"));
+        assert!(String::from_utf8_lossy(&to_file(&saved, true).unwrap()).contains("Elsewhere"));
+        std::fs::write(&path, &without).unwrap();
+        let folder = dir.0.join("scenes");
+        for wanted in ["Harbour", "Harbour (2)", "Harbour (3)"] {
+            let mut read = from_file(&path).unwrap();
+            add(&folder, &mut read).unwrap();
+            assert_eq!(read.name, wanted);
+        }
+        assert_eq!(load(&folder).unwrap().len(), 3);
+        // a long name makes room for its number
+        let mut long = scene(&"x".repeat(NAME_LIMIT));
+        add(&folder, &mut long.clone()).unwrap();
+        add(&folder, &mut long).unwrap();
+        assert_eq!(long.name.chars().count(), NAME_LIMIT);
+        assert!(long.name.ends_with(" (2)"));
+    }
+
+    #[test]
+    fn a_file_that_is_not_a_scene_is_not_loaded() {
+        let dir = Folder::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("other.json");
+        let mut hidden = scene("Fine");
+        hidden.camera_specification.camera_location.sim = "Two\nlines".to_owned();
+        for bytes in [
+            b"{}".to_vec(),
+            vec![b' '; FILE_LIMIT as usize + 1],
+            serde_json::to_vec(&hidden).unwrap(),
+            serde_json::to_vec(&scene("\u{202e}")).unwrap(),
+        ] {
+            std::fs::write(&path, bytes).unwrap();
+            assert!(from_file(&path).is_err());
+        }
+    }
 
     fn scene(name: &str) -> Scene {
         Scene {

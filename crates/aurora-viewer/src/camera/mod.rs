@@ -1851,6 +1851,10 @@ impl Camera {
         self.free.and_then(|f| f.held)
     }
 
+    pub fn held_mut(&mut self) -> Option<&mut free::HeldLens> {
+        self.free.as_mut().and_then(|f| f.held.as_mut())
+    }
+
     /// Lets go of a restored Scene; the free camera stays until its owner
     /// ends it.
     pub fn release_hold(&mut self) {

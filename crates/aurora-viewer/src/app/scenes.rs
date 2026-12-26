@@ -9,13 +9,15 @@ use crate::scenes::{
     self, AvatarLocation, CameraLocation, CameraSpecification, FORMAT, Invalid, LocalOnlyContent, Refused, Request, Scene,
 };
 use crate::theme::Palette;
-use crate::ui::scenes::Action;
+use crate::ui::scenes::{Action, FileDone};
 use aurora_i18n::tr;
 use glam::Vec3;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 impl App {
     pub(super) fn scenes_window(&mut self, ctx: &egui::Context, p: &Palette, size: (u32, u32)) {
         self.scenes_demo(size);
+        self.scene_file_poll();
         self.scenes_replies();
         if self.panels.scenes && self.in_world() {
             let dir = crate::settings::account_dir(&self.world.agent_id).join(scenes::FOLDER);
@@ -40,7 +42,10 @@ impl App {
     }
 
     fn scenes_action(&mut self, action: Action, size: (u32, u32)) {
-        if matches!(action, Action::Save { .. } | Action::Restore { .. }) {
+        if matches!(
+            action,
+            Action::Save { .. } | Action::Restore { .. } | Action::Export { .. } | Action::Import
+        ) {
             self.scenes_ui.refusal = None;
         }
         let request = match action {
@@ -67,12 +72,25 @@ impl App {
                 return;
             }
             Action::Leave => {
-                self.camera.release_hold();
-                self.photo_free_camera();
+                self.leave_scene();
                 return;
             }
             Action::Rename { file, name } => Request::Rename { file, name },
             Action::Delete { file } => Request::Delete { file },
+            Action::Export { file, with_avatar } => {
+                match self.scene_file_bytes(&file, with_avatar) {
+                    Ok((name, bytes)) => self.scene_save_dialog(&name, bytes),
+                    Err(why) => {
+                        self.scenes_ui.refusal = Some(why.clone());
+                        self.scene_message(why);
+                    }
+                }
+                return;
+            }
+            Action::Import => {
+                self.scene_open_dialog();
+                return;
+            }
         };
         if let Err(e) = self.scene_store.ask(request) {
             self.scene_message(tr!("scenes-failed", error = e.to_string()));
@@ -131,11 +149,116 @@ impl App {
                 draw_distance: spec.frustum_draw_distance as f32,
             },
         );
+        self.scene_flight_started();
         if mouselook {
             self.set_mouselook_grab(false);
         }
         log::info!("scenes: restored {file}");
         Ok(())
+    }
+
+    /// The saved Scene in `file` as a file to hand on, and its name. Err: the
+    /// notice that says why not.
+    fn scene_file_bytes(&self, file: &str, with_avatar: bool) -> Result<(String, Vec<u8>), String> {
+        let scene = self
+            .scene_store
+            .entries()
+            .iter()
+            .find(|e| e.file == file)
+            .map(|e| &e.scene)
+            .ok_or_else(|| tr!("scenes-gone").to_owned())?;
+        // the file would tell what is hidden
+        let avatar = scene.local_only_content.me_avatar.as_ref().filter(|_| with_avatar);
+        if self.world.rlva_hides_region(&scene.camera_specification.camera_location.sim)
+            || avatar.is_some_and(|me| self.world.rlva_hides_region(&me.sim))
+        {
+            return Err(tr!("scenes-export-hidden").to_owned());
+        }
+        let bytes = scenes::to_file(scene, with_avatar).map_err(|why| tr!("scenes-failed", error = format!("{why:?}")))?;
+        Ok((scene.name.clone(), bytes))
+    }
+
+    /// Ask where to save the file, and save it there. The system's window
+    /// asks before it replaces one.
+    fn scene_save_dialog(&mut self, name: &str, bytes: Vec<u8>) {
+        let suggested = format!("scene-{}.json", scenes::file_stem(name));
+        self.scene_dialog(move || {
+            FileDone::Saved(
+                rfd::FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .set_file_name(suggested)
+                    .save_file()
+                    .map(|path| crate::atomic_file::write(&path, &bytes)),
+            )
+        });
+    }
+
+    fn scene_open_dialog(&mut self) {
+        self.scene_dialog(|| {
+            FileDone::Picked(
+                rfd::FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .pick_file()
+                    .map(|path| scenes::from_file(&path).map(Box::new)),
+            )
+        });
+    }
+
+    /// A file dialog blocks its thread: not the frame's. One at a time.
+    fn scene_dialog(&mut self, ask: impl FnOnce() -> FileDone + Send + 'static) {
+        if self.scenes_ui.dialog.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        self.scenes_ui.dialog = Some(rx);
+        std::thread::spawn(move || {
+            let _ = tx.send(ask());
+        });
+    }
+
+    fn scene_file_poll(&mut self) {
+        let done = match self.scenes_ui.dialog.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => return,
+            Some(done) => done.ok(),
+        };
+        self.scenes_ui.dialog = None;
+        match done {
+            None | Some(FileDone::Saved(None) | FileDone::Picked(None)) => {}
+            Some(FileDone::Saved(Some(Ok(())))) => self.scene_message(tr!("scenes-exported").to_owned()),
+            Some(FileDone::Saved(Some(Err(e)))) => self.scene_message(tr!("scenes-failed", error = e.to_string())),
+            Some(FileDone::Picked(Some(read))) => self.scene_take_in(read),
+        }
+    }
+
+    /// Keep what a file held; nothing moves.
+    fn scene_take_in(&mut self, read: Result<Box<Scene>, String>) {
+        match read {
+            Ok(scene) if self.in_world() => {
+                if let Err(e) = self.scene_store.ask(Request::Add { scene }) {
+                    self.scene_message(tr!("scenes-failed", error = e.to_string()));
+                }
+            }
+            Ok(_) => log::info!("scenes: a file was chosen after logging out; not loaded"),
+            Err(why) => {
+                log::warn!("scenes: the file is not loaded: {why}");
+                let why = tr!("scenes-not-a-scene").to_owned();
+                self.scenes_ui.refusal = Some(why.clone());
+                self.scene_message(why);
+            }
+        }
+    }
+
+    /// Ends a restored view: the free camera goes with it, whoever's switch
+    /// was on, so that what comes next acts on the avatar's camera. Nothing
+    /// without a restored view.
+    pub(super) fn leave_scene(&mut self) {
+        if self.camera.held().is_none() {
+            return;
+        }
+        self.snapshots.ui.free.on = false;
+        self.director.free = false;
+        self.camera.release_hold();
+        self.photo_free_camera();
     }
 
     fn scenes_replies(&mut self) {
@@ -146,6 +269,7 @@ impl App {
                     self.scene_message(tr!("scenes-saved", name = scene.name.as_str()));
                 }
                 (Request::Save { scene, .. }, Some(Refused::NameTaken(_))) => self.scenes_ui.replace = Some(scene),
+                (Request::Add { scene }, None) => self.scene_message(tr!("scenes-imported", name = scene.name.as_str())),
                 (_, Some(why)) => {
                     log::warn!("scenes: {why:?}");
                     let text = match why {
@@ -208,7 +332,10 @@ impl App {
                 camera_orientation: scenes::orientation(view.transform_vector3(Vec3::NEG_Z), view.transform_vector3(Vec3::Y)),
                 camera_field_of_view: f64::from(self.camera.fov_y.to_degrees()),
                 frustum_aspect_ratio: scenes::aspect(width, height),
-                frustum_draw_distance: f64::from(self.camera.held_draw_distance(self.settings.draw_distance)),
+                frustum_draw_distance: f64::from(
+                    self.camera
+                        .held_draw_distance(self.settings.draw_stepping.map_or(self.settings.draw_distance, |s| s.user)),
+                ),
             },
             local_only_content: LocalOnlyContent { me_avatar },
         };
@@ -252,6 +379,7 @@ impl App {
         match std::env::var("AURORA_DEMO_SCENES").as_deref() {
             Ok("1") => {}
             Ok("restore") => return self.scenes_restore_demo(size),
+            Ok("files") => return self.scenes_files_demo(size),
             _ => return,
         }
         const KEPT: &str = "Demo view";
@@ -412,6 +540,83 @@ impl App {
                 if let Some(own) = self.demo_own_draw_distance.take() {
                     self.settings.draw_distance = own;
                 }
+            }
+            1150 => {
+                log::info!("demo scenes: quitting");
+                self.confirm_exit(crate::ui::exit::Action::Quit);
+            }
+            _ => {}
+        }
+    }
+
+    /// AURORA_DEMO_SCENES=files, a launch after =1: "Demo view" is saved to a
+    /// file without the avatar's place, deleted, loaded back twice (the
+    /// second load gets a number) and restored. The dialogs themselves are
+    /// not opened: the file is one in the demo's own folder.
+    fn scenes_files_demo(&mut self, size: (u32, u32)) {
+        const KEPT: &str = "Demo view";
+        const TAKEN: &str = "Demo view (2)";
+        let path = crate::settings::account_dir(&self.world.agent_id).join("scene-demo-export.json");
+        let file_of = |app: &App, name: &str| {
+            app.scene_store
+                .entries()
+                .iter()
+                .find(|e| e.scene.name == name)
+                .map(|e| e.file.clone())
+        };
+        match self.frame_count {
+            600 => {
+                crate::ui::widgets::place_floater(
+                    &self.egui_ctx,
+                    crate::ui::scenes::WINDOW,
+                    egui::pos2(340.0, 60.0),
+                    egui::vec2(crate::ui::scenes::WIDTH, 200.0),
+                );
+                self.panels.scenes = true;
+            }
+            620 => {
+                if let Some(file) = file_of(self, TAKEN) {
+                    self.scenes_action(Action::Delete { file }, size);
+                }
+            }
+            // the panel that says what the file holds, left for a still
+            660 => self.scenes_ui.exporting = file_of(self, KEPT).map(|file| (file, false)),
+            760 => match file_of(self, KEPT) {
+                Some(file) => {
+                    self.scenes_ui.exporting = None;
+                    match self.scene_file_bytes(&file, false) {
+                        Ok((_, bytes)) => {
+                            log::info!("demo scenes: exported {}", String::from_utf8_lossy(&bytes));
+                            if let Err(e) = crate::atomic_file::write(&path, &bytes) {
+                                log::warn!("demo scenes: not written: {e}");
+                            }
+                        }
+                        Err(why) => log::warn!("demo scenes: not exported: {why}"),
+                    }
+                    self.scenes_action(Action::Delete { file }, size);
+                }
+                None => log::warn!("demo scenes: {KEPT} is missing"),
+            },
+            800 => self.log_demo_scenes("after delete"),
+            820 | 860 => self.scene_take_in(scenes::from_file(&path).map(Box::new)),
+            900 => self.log_demo_scenes("after two loads"),
+            920 => {
+                self.demo_own_draw_distance = Some(self.settings.draw_distance);
+                self.switch_camera_view(crate::camera::CameraPreset::Front);
+            }
+            960 => match file_of(self, KEPT) {
+                Some(file) => self.scenes_action(Action::Restore { file }, size),
+                None => log::warn!("demo scenes: {KEPT} did not come back"),
+            },
+            1040 => self.log_demo_view("restored from the file", size),
+            1100 => {
+                self.scenes_action(Action::Leave, size);
+                self.switch_camera_view(crate::camera::CameraPreset::Rear);
+                // the demo's folder as the =1 launch left it
+                if let Some(file) = file_of(self, TAKEN) {
+                    self.scenes_action(Action::Delete { file }, size);
+                }
+                let _ = std::fs::remove_file(&path);
             }
             1150 => {
                 log::info!("demo scenes: quitting");

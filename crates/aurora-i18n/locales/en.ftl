@@ -18754,6 +18754,15 @@ scenes-refused-hidden = A Scene cannot be saved while the location is hidden.
 scenes-refused-grid = The grid is not known yet. Try again in a moment.
 scenes-refused-view = This view is outside what a Scene can record.
 scenes-refused-name = A Scene needs a name.
+scenes-to-file = Save to file…
+scenes-from-file = Load from file…
+scenes-file-holds = The file holds the grid, the region, the camera's position and angles, the zoom, the window's shape, the draw distance and the Scene's name. Whoever gets it learns that place.
+scenes-file-with-avatar = Include my avatar's place
+scenes-file-choose = Choose file…
+scenes-exported = Scene saved to the file.
+scenes-export-hidden = A Scene cannot be saved to a file while the location is hidden.
+scenes-not-a-scene = That file holds no Scene this viewer can read.
+scenes-imported = Scene "{ $name }" loaded.
 
 ## Looks window
 looks-title = Looks

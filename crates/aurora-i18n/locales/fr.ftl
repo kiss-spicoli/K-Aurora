@@ -18769,6 +18769,15 @@ scenes-refused-hidden = Impossible d'enregistrer une scène quand le lieu est ma
 scenes-refused-grid = La grille n'est pas encore connue. Réessayez dans un instant.
 scenes-refused-view = Cette vue dépasse ce qu'une scène peut enregistrer.
 scenes-refused-name = Une scène doit avoir un nom.
+scenes-to-file = Enregistrer dans un fichier…
+scenes-from-file = Charger un fichier…
+scenes-file-holds = Le fichier contient la grille, la région, la position et les angles de la caméra, le zoom, les proportions de la fenêtre, la distance d'affichage et le nom de la scène. Qui le reçoit apprend ce lieu.
+scenes-file-with-avatar = Inclure la position de mon avatar
+scenes-file-choose = Choisir le fichier…
+scenes-exported = Scène enregistrée dans le fichier.
+scenes-export-hidden = Impossible d'enregistrer une scène dans un fichier tant que le lieu est masqué.
+scenes-not-a-scene = Ce fichier ne contient pas de scène lisible par ce viewer.
+scenes-imported = Scène « { $name } » chargée.
 
 ## Looks window
 looks-title = Rendus

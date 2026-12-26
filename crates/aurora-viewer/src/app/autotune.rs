@@ -131,7 +131,9 @@ impl App {
             || !self.in_world()
             || self.world.teleporting
             || self.settings.photo_held.is_some()
-            || self.settings.draw_stepping.is_some();
+            || self.settings.draw_stepping.is_some()
+            // a restored Scene draws with its own distance
+            || self.camera.held().is_some();
         let mut hold = self.settings.autotune_hold.take();
         if let Some(h) = &mut hold {
             h.sync(&self.settings);

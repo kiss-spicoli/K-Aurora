@@ -526,9 +526,11 @@ impl App {
         // have to remain under this pixel for another two or three frames.
         let particles = if !self.settings.world_overlays.hide_particles && matches!(self.clicks.running, None | Some(Click::Menu)) {
             ray.map(|ray| {
-                self.scene
-                    .particles
-                    .pick_all(ray, g.renderer.particle_view(), self.settings.draw_distance)
+                self.scene.particles.pick_all(
+                    ray,
+                    g.renderer.particle_view(),
+                    self.camera.held_draw_distance(self.settings.draw_distance),
+                )
             })
             .filter(|hits| !hits.is_empty())
             .map(|mut hits| {
@@ -1016,12 +1018,18 @@ impl App {
                     depth,
                     build,
                     self.settings.build.select_probes,
-                    self.settings.draw_distance,
+                    self.camera.held_draw_distance(self.settings.draw_distance),
                 )
             } else if tools {
                 (depth, depth.and_then(|p| self.scene.pick_at(&self.world, p, now)))
             } else {
-                let point = self.scene.action_point(&self.world, ray, depth, build, self.settings.draw_distance);
+                let point = self.scene.action_point(
+                    &self.world,
+                    ray,
+                    depth,
+                    build,
+                    self.camera.held_draw_distance(self.settings.draw_distance),
+                );
                 let idx = if self.alt || self.object_view {
                     point.and_then(|p| self.scene.interaction_at(&self.world, p, now, build))
                 } else {

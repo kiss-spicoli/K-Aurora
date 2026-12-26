@@ -3667,9 +3667,10 @@ LUT_3D_SIZE {n}
             } else if !self.build.selection.is_empty() {
                 self.build.deselect_all(&self.world);
                 self.flush_build();
+            } else if self.camera.held().is_some() {
+                self.leave_scene();
             } else if self.camera.free().is_some() {
                 self.snapshots.ui.free.on = false;
-                self.camera.release_hold();
                 self.photo_free_camera();
             } else if self.camera.mouselook() {
                 self.toggle_mouselook();
@@ -3690,13 +3691,16 @@ LUT_3D_SIZE {n}
             self.snapshots.ui.full_frame = false;
             return true;
         }
+        // a restored Scene is left, not reset
+        if self.camera.held().is_some() {
+            self.leave_scene();
+            return true;
+        }
         if self.camera.free().is_some() {
-            // a restored Scene is left for the view before it, not reset
-            if self.camera.held().is_none() && crate::snapshot::viewfinder::escape_resets_camera(self.panels.snapshot, self.director.free) {
+            if crate::snapshot::viewfinder::escape_resets_camera(self.panels.snapshot, self.director.free) {
                 return false;
             }
             self.snapshots.ui.free.on = false;
-            self.camera.release_hold();
             self.photo_free_camera();
             return true;
         }
@@ -3747,6 +3751,11 @@ LUT_3D_SIZE {n}
             log::info!("free camera: back to the avatar");
             self.photo_free_finish();
         }
+    }
+
+    /// A restored Scene put the camera in free flight.
+    pub(super) fn scene_flight_started(&mut self) {
+        self.snapshots.free_flying = true;
     }
 
     /// After a flight: the switch off for the next one, the Controls window

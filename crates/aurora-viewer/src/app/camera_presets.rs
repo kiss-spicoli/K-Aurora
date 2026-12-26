@@ -309,7 +309,8 @@ impl App {
                         name = shot.name.as_str()
                     ));
                 }
-                // the free camera flies on from there
+                // the free camera flies on from there; a restored Scene ends
+                self.leave_scene();
                 match self.camera.free_mut() {
                     Some(free) => *free = FreeCamera::from_view(eye, at),
                     None => self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera),
@@ -331,6 +332,7 @@ impl App {
     /// A preset that holds the camera on the avatar or an object ends the
     /// photo mode's free camera first.
     fn end_preset_free_camera(&mut self) {
+        self.leave_scene();
         if self.snapshots.ui.free.on {
             self.snapshots.ui.free.on = false;
             self.photo_free_camera();

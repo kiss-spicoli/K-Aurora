@@ -998,7 +998,12 @@ impl App {
                 Action::Play => self.director_play(),
                 Action::Lens(fov) => self.director_lens(fov),
                 Action::Roll(roll) => self.camera.roll = roll,
-                Action::Free(on) => self.director.free = on,
+                Action::Free(on) => {
+                    if !on {
+                        self.leave_scene();
+                    }
+                    self.director.free = on;
+                }
                 Action::FreeSpeed(speed) => self.snapshots.ui.free.speed = speed,
                 Action::LockFocus => self.director_lock_focus(),
                 Action::Record => self.director.record_request = true,
@@ -1102,6 +1107,7 @@ impl App {
         if self.camera.mouselook() {
             self.toggle_mouselook();
         }
+        self.leave_scene();
         if let Some(flight) = &mut self.camera.flycam {
             flight.position = pose.position;
             flight.rotation = pose.rotation;

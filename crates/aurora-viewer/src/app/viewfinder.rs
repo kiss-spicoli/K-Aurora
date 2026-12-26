@@ -229,7 +229,12 @@ impl App {
         }
         let refocus = was_gliding || self.camera.photo_framing_has_object_zoom();
         match self.camera.free_mut() {
-            Some(free) => *free = crate::camera::FreeCamera::from_view(eye, at),
+            Some(free) => {
+                *free = crate::camera::FreeCamera {
+                    held: free.held,
+                    ..crate::camera::FreeCamera::from_view(eye, at)
+                }
+            }
             None if shown && !refocus => {}
             None => self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera),
         }
@@ -878,6 +883,7 @@ impl App {
     fn vf_camera(&mut self, mode: CamMode) {
         match mode {
             CamMode::Orbit => {
+                self.leave_scene();
                 if self.camera.free().is_some() {
                     self.snapshots.ui.free.on = false;
                     self.photo_free_camera();
@@ -945,6 +951,9 @@ impl App {
     /// The first person view (mouselook) on or off.
     fn vf_first_person(&mut self, on: bool) {
         if on != self.camera.mouselook() {
+            if on {
+                self.leave_scene();
+            }
             if on && self.camera.free().is_some() {
                 self.snapshots.ui.free.on = false;
                 self.photo_free_camera();

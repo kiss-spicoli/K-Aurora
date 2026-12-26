@@ -18445,6 +18445,15 @@ scenes-refused-hidden = 場所が非表示の間はシーンを保存できま�
 scenes-refused-grid = グリッドがまだ分かりません。少し待ってからもう一度お試しください。
 scenes-refused-view = この視点はシーンに記録できる範囲を超えています。
 scenes-refused-name = シーンには名前が必要です。
+scenes-to-file = ファイルに保存…
+scenes-from-file = ファイルから読み込む…
+scenes-file-holds = ファイルには、グリッド、リージョン、カメラの位置と角度、ズーム、ウィンドウの縦横比、描画距離、シーンの名前が入ります。受け取った人にはその場所がわかります。
+scenes-file-with-avatar = アバターの位置も含める
+scenes-file-choose = ファイルを選択…
+scenes-exported = シーンをファイルに保存しました。
+scenes-export-hidden = 場所が隠されている間は、シーンをファイルに保存できません。
+scenes-not-a-scene = このファイルには、このビューワーで読み込めるシーンがありません。
+scenes-imported = シーン「{ $name }」を読み込みました。
 
 ## Looks window
 looks-title = ルック

@@ -6890,6 +6890,14 @@ impl App {
                     Action::LensZoomOut => Some(1.2),
                     _ => None,
                 };
+                // a restored Scene zooms its own lens, the setting untouched
+                let limits = self.world.rlva.camera_fov_limits(aspect);
+                if let Some(held) = self.camera.held_mut() {
+                    if let Some(factor) = factor {
+                        held.fov = crate::camera::zoom_lens(held.fov, Some(factor), aspect, limits);
+                    }
+                    return;
+                }
                 let shown = self.world.rlva.camera_settings(&self.settings.camera, aspect).fov;
                 let current = self.camera.flycam.as_ref().map_or(shown, |flight| flight.fov);
                 self.settings.camera.fov = crate::camera::zoom_lens(current, factor, aspect, self.world.rlva.camera_fov_limits(aspect));
@@ -7184,16 +7192,29 @@ impl App {
         let depth = if alt || self.build.open {
             depth
         } else {
-            self.scene
-                .touch_depth(&self.world, &picked.drawn, ray, depth, self.settings.draw_distance)
+            self.scene.touch_depth(
+                &self.world,
+                &picked.drawn,
+                ray,
+                depth,
+                self.camera.held_draw_distance(self.settings.draw_distance),
+            )
         };
         let hit = if alt {
             picked.visible_point()
         } else if picked.through_ignored && !self.build.open {
-            ray.and_then(|r| self.scene.drawn_action_point(&self.world, r, depth, self.settings.draw_distance))
+            ray.and_then(|r| {
+                self.scene
+                    .drawn_action_point(&self.world, r, depth, self.camera.held_draw_distance(self.settings.draw_distance))
+            })
         } else {
-            self.scene
-                .action_point(&self.world, ray, depth, self.build.open, self.settings.draw_distance)
+            self.scene.action_point(
+                &self.world,
+                ray,
+                depth,
+                self.build.open,
+                self.camera.held_draw_distance(self.settings.draw_distance),
+            )
         };
         // a rigged mesh, a worn mesh or a worn prim with an action shown
         // there: what the GPU drew at the click (scene/drawn.rs)
@@ -10432,9 +10453,12 @@ impl App {
         } else if self.build.tool == crate::build::Tool::Create && !self.settings.build.copy_selection && !(self.shift || self.ctrl) {
             let ray = self.build.cam.ray(x, y);
             let mut candidates = std::mem::take(&mut self.scene.creation_preview.candidates);
-            let surface = self
-                .scene
-                .creation_surface(&self.world, ray, self.settings.draw_distance, &mut candidates);
+            let surface = self.scene.creation_surface(
+                &self.world,
+                ray,
+                self.camera.held_draw_distance(self.settings.draw_distance),
+                &mut candidates,
+            );
             self.scene.creation_preview.candidates = candidates;
             self.build.creation_hit = surface.map(|(point, target)| {
                 crate::build::place::creation_hit(&self.world, &self.scene, &self.settings.build, ray, point, target)
@@ -10481,7 +10505,7 @@ impl App {
                     picked.depth,
                     true,
                     self.settings.build.select_probes,
-                    self.settings.draw_distance,
+                    self.camera.held_draw_distance(self.settings.draw_distance),
                 )
             } else {
                 (
@@ -14641,11 +14665,21 @@ impl App {
                     self.media.build_mode = self.build.open;
                     let displayed = gfx.renderer.hover_pick(self.cursor_pos.0, self.cursor_pos.1);
                     let point = if self.build.open {
-                        self.scene
-                            .interaction_point(&self.world, Some(ray), displayed, true, self.settings.draw_distance)
+                        self.scene.interaction_point(
+                            &self.world,
+                            Some(ray),
+                            displayed,
+                            true,
+                            self.camera.held_draw_distance(self.settings.draw_distance),
+                        )
                     } else {
                         self.scene
-                            .hover_pick(&self.world, Some(ray), displayed, self.settings.draw_distance)
+                            .hover_pick(
+                                &self.world,
+                                Some(ray),
+                                displayed,
+                                self.camera.held_draw_distance(self.settings.draw_distance),
+                            )
                             .0
                     };
                     let depth = point.map(|p| (p - ray.0).dot(ray.1));
@@ -14787,9 +14821,12 @@ impl App {
                     };
                     let mut candidates = std::mem::take(&mut self.scene.creation_preview.candidates);
                     let ray = self.build.cam.ray(self.cursor_pos.0, self.cursor_pos.1);
-                    let surface = self
-                        .scene
-                        .creation_surface(&self.world, ray, self.settings.draw_distance, &mut candidates);
+                    let surface = self.scene.creation_surface(
+                        &self.world,
+                        ray,
+                        self.camera.held_draw_distance(self.settings.draw_distance),
+                        &mut candidates,
+                    );
                     self.scene.creation_preview.candidates = candidates;
                     let anchor_mesh = (anchor_armed && !self.build.open).then(|| self.anchor_mesh()).flatten();
                     surface.and_then(|(point, target)| {
@@ -16455,7 +16492,7 @@ impl App {
                     self.cursor_pos,
                     ray,
                     depth,
-                    self.settings.draw_distance,
+                    self.camera.held_draw_distance(self.settings.draw_distance),
                     self.clicks.waiting(),
                 );
                 // the same pick gives the look-at its point
@@ -16463,7 +16500,9 @@ impl App {
                 // the hover tips name the avatars the search leaves out,
                 // in front of what it found
                 if tips_on && let Some(ray) = ray {
-                    let far = point.map_or(self.settings.draw_distance, |p| (p - ray.0).length() + 0.05);
+                    let far = point.map_or(self.camera.held_draw_distance(self.settings.draw_distance), |p| {
+                        (p - ray.0).length() + 0.05
+                    });
                     self.hover_tips.avatar = self.scene.avatar_on_ray(&self.world, ray, far);
                 }
                 idx
