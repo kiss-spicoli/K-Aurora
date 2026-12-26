@@ -417,13 +417,15 @@ impl TexturePicker {
     /// For the photo mode's light texture, which keeps what was chosen, not
     /// its asset: the inventory's textures with the rights `required`, the
     /// images of this PC, and "None". No other preset, no bake and no UUID
-    /// field: nothing without an item or a local image behind it.
-    pub(crate) fn open_items(&mut self, title: &str, current: Uuid, required: u32) {
+    /// field: nothing without an item or a local image behind it. My Lights'
+    /// too (`over_photo` false), without this PC's images: its lights are
+    /// saved, and those images are gone with the session.
+    pub(crate) fn open_items(&mut self, title: &str, current: Uuid, required: u32, over_photo: bool) {
         self.open(title, current);
         self.allow_none = true;
-        self.allow_local = true;
+        self.allow_local = over_photo;
         self.required_permissions = required;
-        self.over_photo = true;
+        self.over_photo = over_photo;
     }
 
     /// PICK_MATERIAL: the inventory's materials, "Blank" = blank material.

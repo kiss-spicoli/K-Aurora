@@ -432,12 +432,14 @@ impl Scene {
         // with no local light allowed, none is even looked at (the Legacy
         // Viewer's calcNearbyLights and renderDeferredLighting skip them all
         // at RenderLocalLightCount 0); Only My Lights leaves every prim and
-        // worn light out (KStorm's KSLightRigOnlyMyLights)
-        if view.max_lights > 0 && !(my_lights.master && my_lights.only_mine) {
+        // worn light out (KStorm's KSLightRigOnlyMyLights), while My Lights
+        // may shine
+        let shine = world.my_lights_shine();
+        if view.max_lights > 0 && !(shine && my_lights.only_mine) {
             objects.extend(self.light_objects.iter().copied());
         }
         self.light_candidates(world, view, now, &mut objects, &mut lights);
-        if view.max_lights > 0 && my_lights.master {
+        if view.max_lights > 0 && shine {
             self.my_light_candidates(world, view, now, &mut mine);
         }
         select_with_placed(&mut lights, &mut mine, view.max_lights, view.aim.is_some(), placed);
@@ -536,7 +538,6 @@ impl Scene {
             self.joint_frame(world, &agent, name, now)
                 .or_else(|| self.joint_frame(world, &agent, my_lights::FALLBACK_JOINT, now))
         };
-        let grid = world.main_region.and_then(|h| world.grid_of(h)).unwrap_or_default();
         let mut poses = Vec::new();
         for (n, light) in world.my_lights.lights.lights.iter().enumerate().take(usize::from(u16::MAX)) {
             if !light.lit() && !unlit {
@@ -556,18 +557,8 @@ impl Scene {
                     follow = Some((at, turn));
                     (my_lights::follow_position(at, turn, *distance, *height, *azimuth), at)
                 }
-                Placement::Fixed {
-                    region,
-                    region_name,
-                    grid: home_grid,
-                    base,
-                    offset,
-                } => {
-                    let loaded = world.regions.get(region).map(|r| r.name.as_str());
-                    let Some(origin) = world
-                        .main_origin()
-                        .filter(|_| my_lights::home_loaded(region_name, home_grid, loaded, &grid))
-                    else {
+                Placement::Fixed { base, offset, .. } => {
+                    let Some(origin) = world.main_origin().filter(|_| world.my_light_awake(light)) else {
                         continue;
                     };
                     let Some((avatar_at, _, _)) = avatar else {
@@ -608,7 +599,7 @@ impl Scene {
             let mut texture = None;
             if let (Some(spot), Some(rotation)) = (&light.spot, pose.rotation) {
                 let params = Vec3::new(spot.fov, spot.focus, spot.ambiance);
-                texture = Some(spot.texture.unwrap_or(aurora_prim::te::BLANK_TEXTURE));
+                texture = Some(world.spot_image(spot).drawn());
                 projector = Some(Projector::new(
                     position,
                     rotation,

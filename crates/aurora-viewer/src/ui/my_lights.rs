@@ -22,7 +22,8 @@ use super::widgets::{self, ActionKind, Floater};
 use crate::scene::spot_images::IMAGES;
 use crate::theme::Palette;
 use crate::world::World;
-use crate::world::my_lights::{self, MAX_FIXED_OFFSET, MAX_INTENSITY, MIN_INTENSITY, MyLight, Placement};
+use crate::world::inventory::actions;
+use crate::world::my_lights::{self, MAX_FIXED_OFFSET, MAX_INTENSITY, MIN_INTENSITY, MyLight, Placement, SpotImageNow};
 use egui::{RichText, Vec2};
 use glam::Vec3;
 use uuid::Uuid;
@@ -84,6 +85,9 @@ pub struct CameraSpot {
     pub focus: Option<Vec3>,
 }
 
+/// What a spot projected: its `texture` and `texture_item`.
+type Chosen = (Option<Uuid>, Option<Uuid>);
+
 #[derive(Default)]
 pub struct MyLightsUi {
     selected: Option<Uuid>,
@@ -97,7 +101,9 @@ pub struct MyLightsUi {
     stretch: Option<world::StretchDrag>,
     /// The projector image's picker, and the light it chooses for.
     picker: super::texture_picker::TexturePicker,
-    picking_for: Option<Uuid>,
+    picking_for: Option<(Uuid, Chosen)>,
+    /// What the reflections hold of the lights (`App::my_lights_update`).
+    pub reflected: my_lights::Reflected,
     /// A Follow / Fixed switch asked for, which the app carries out with
     /// where the light is now (`apply_switch`).
     switch: Option<world::Switch>,
@@ -283,6 +289,17 @@ impl MyLightsUi {
     ) {
         self.max_nearby = max_nearby;
         self.picker.over_viewfinder = self.over_viewfinder;
+        let held = world.scene_light_held();
+        if held {
+            // nothing begun before goes on under the hold
+            self.stop_editing();
+            self.confirm = None;
+            // what the picker tried is taken back, as by its Cancel
+            if let Some((id, before)) = self.picking_for.take().filter(|_| self.picker.open) {
+                put_back(world, id, before);
+            }
+            self.picker.open = false;
+        }
         self.pick_texture(ctx, p, world, images);
         if self.region != world.main_region {
             self.region = world.main_region;
@@ -302,11 +319,20 @@ impl MyLightsUi {
             crate::ui::scroll_area::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    self.header(ui, p, world);
-                    widgets::divider(ui, p);
-                    self.list(ui, p, world);
-                    widgets::divider(ui, p);
-                    self.selected_light(ui, p, world, camera, images);
+                    // nothing of the lights changes while RLVa holds the
+                    // scene's light: they come back as they were
+                    if held {
+                        ui.label(RichText::new(aurora_i18n::tr!("my-lights-held")).color(p.muted));
+                    }
+                    ui.add_enabled_ui(!held, |ui| {
+                        self.header(ui, p, world);
+                        widgets::divider(ui, p);
+                        self.list(ui, p, world);
+                        widgets::divider(ui, p);
+                        self.selected_light(ui, p, world, camera, images);
+                    })
+                    .response
+                    .on_disabled_hover_text(aurora_i18n::tr!("rlva-blocked"));
                 });
         });
         self.dialogs(ctx, p, world);
@@ -339,12 +365,13 @@ impl MyLightsUi {
         self.switch.take()
     }
 
-    /// The projector image's picker: any texture or snapshot of the
-    /// inventory, as Firestorm's for a prim's projector in world
-    /// (LLPanelVolume::getState: PERM_NONE but on an attachment) and
-    /// KStorm's (floater_as_my_lights.xml); the image is only drawn here,
-    /// never sent, and its id is shown only where the picker's own rule
-    /// allows it. "None" and "Blank" give a plain white cone.
+    /// The projector image's picker: the textures and snapshots of the
+    /// inventory that may be copied, kept by their item, as a studio
+    /// light's (`viewfinder::placed_lights`). KStorm's
+    /// takes any texture, as Firestorm's for a prim's projector in world
+    /// (LLPanelVolume::getState: PERM_NONE but on an attachment); a light of
+    /// this viewer alone has no prim to take a no-copy one with it. "None"
+    /// gives a plain white cone. Cancel gives back what was projected.
     fn pick_texture(
         &mut self,
         ctx: &egui::Context,
@@ -352,17 +379,25 @@ impl MyLightsUi {
         world: &mut World,
         images: &std::collections::HashMap<Uuid, egui::TextureHandle>,
     ) {
-        if let Some(asset) = self.picker.show(ctx, p, world, images)
-            && let Some(id) = self.picking_for
-            && let Some(spot) = world
-                .my_lights
-                .lights
-                .lights
-                .iter_mut()
-                .find(|l| l.id == id)
-                .and_then(|l| l.spot.as_mut())
-        {
-            spot.texture = (!asset.is_nil() && asset != aurora_prim::te::BLANK_TEXTURE).then_some(asset);
+        if let Some((id, before)) = self.picking_for.filter(|_| self.picker.open) {
+            // (each choice applies when it is made: OK has nothing to add)
+            self.picker.show(ctx, p, world, images);
+            let chosen = self.picker.take_preview();
+            let cancelled = self.picker.cancelled();
+            // (a link's own texture, for the light not to lose it with the
+            // link; "None" has no item)
+            let item = chosen
+                .and_then(|asset| self.picker.chosen_item(asset))
+                .map(|id| actions::original(&world.inventory, id).unwrap_or(id));
+            if cancelled {
+                put_back(world, id, before);
+            } else if let Some(spot) = spot_of(world, id) {
+                if let (Some(item), Some(texture)) = (item, chosen) {
+                    spot.show_item(item, texture);
+                } else if chosen.is_some() {
+                    spot.show_texture(None);
+                }
+            }
         }
         if !self.picker.open {
             self.picking_for = None;
@@ -569,6 +604,17 @@ impl MyLightsUi {
             .selected
             .and_then(|id| world.my_lights.lights.lights.iter().find(|l| l.id == id))
             .is_some_and(|l| away_region(world, l).is_none());
+        let image = self
+            .selected
+            .and_then(|id| world.my_lights.lights.lights.iter().find(|l| l.id == id))
+            .and_then(|l| l.spot.as_ref())
+            .map(|s| ImageShown {
+                now: world.spot_image(s),
+                item: s
+                    .texture_item
+                    .and_then(|id| world.inventory.items.get(&id))
+                    .map(|item| item.name.clone()),
+            });
         let Some(light) = self
             .selected
             .and_then(|id| world.my_lights.lights.lights.iter_mut().find(|l| l.id == id))
@@ -655,15 +701,48 @@ impl MyLightsUi {
             aurora_i18n::tr!("my-lights-spot-false")
         };
         let wanted = &mut self.wanted_images;
-        let pick = widgets::collapsing(ui, p, "my_lights_spot", spot_title, true, |ui| spot(ui, p, light, images, wanted))
-            .body
-            .unwrap_or(false);
-        if pick {
-            self.picking_for = Some(light.id);
-            let current = light.spot.as_ref().and_then(|s| s.texture).unwrap_or_default();
-            self.picker
-                .open_with_defaults(aurora_i18n::tr!("my-lights-texture"), current, None, true);
+        let id = light.id;
+        let image_of = |l: &MyLight| l.spot.as_ref().map(|s| (s.texture, s.texture_item));
+        let before = image_of(light);
+        let pick = widgets::collapsing(ui, p, "my_lights_spot", spot_title, true, |ui| {
+            spot(ui, p, light, image.as_ref(), images, wanted)
+        })
+        .body
+        .unwrap_or(false);
+        let after = image_of(light);
+        if before.is_some() && after.is_some() && after != before {
+            // an image clicked here is the choice: nothing to cancel any more
+            self.end_picking(id);
         }
+        if pick {
+            self.pick_image(world, id);
+        }
+    }
+
+    /// The picker of the light `id` closes, and what is projected stays.
+    fn end_picking(&mut self, id: Uuid) {
+        if self.picking_for.is_some_and(|(of, _)| of == id) {
+            self.picker.open = false;
+            self.picking_for = None;
+        }
+    }
+
+    /// The picker opens for the light `id`, unless it is open for it already.
+    /// What was chosen for another light stays, as a studio light's does.
+    fn pick_image(&mut self, world: &mut World, id: Uuid) {
+        if self.picker.open && self.picking_for.is_some_and(|(of, _)| of == id) {
+            return;
+        }
+        let Some(spot) = spot_of(world, id).cloned() else {
+            return;
+        };
+        self.picking_for = Some((id, (spot.texture, spot.texture_item)));
+        let current = match world.spot_image(&spot) {
+            SpotImageNow::Image(id) => id,
+            _ => Uuid::nil(),
+        };
+        self.picker
+            .open_items(aurora_i18n::tr!("my-lights-texture"), current, actions::COPY, false);
     }
 
     fn dialogs(&mut self, ctx: &egui::Context, p: &Palette, world: &mut World) {
@@ -852,6 +931,27 @@ fn placement(
     switch
 }
 
+/// The spot of the light `id`, switched off or not.
+fn spot_of(world: &mut World, id: Uuid) -> Option<&mut my_lights::Spot> {
+    let light = world.my_lights.lights.lights.iter_mut().find(|l| l.id == id)?;
+    light.spot.as_mut().or(light.kept_spot.as_mut())
+}
+
+/// The light `id` projects again what it did before its picker opened. A
+/// texture saved by its id may have taken its item since: looked for again.
+fn put_back(world: &mut World, id: Uuid, before: Chosen) {
+    if let Some(spot) = spot_of(world, id) {
+        (spot.texture, spot.texture_item) = before;
+    }
+    world.my_lights.look_for_items_again();
+}
+
+/// What the selected spot projects now, and the name of its item.
+struct ImageShown {
+    now: SpotImageNow,
+    item: Option<String>,
+}
+
 /// The light's spot: on or off, what it aims at, and its cone. The rows
 /// stay visible and dimmed while the light is not a spot.
 /// Returns whether the projector image's swatch was clicked.
@@ -859,6 +959,7 @@ fn spot(
     ui: &mut egui::Ui,
     p: &Palette,
     light: &mut MyLight,
+    image: Option<&ImageShown>,
     images: &std::collections::HashMap<Uuid, egui::TextureHandle>,
     wanted: &mut std::collections::HashSet<Uuid>,
 ) -> bool {
@@ -938,19 +1039,27 @@ fn spot(
         // the projector image (ks_light_spot_texture): none, a white cone
         ui.horizontal(|ui| {
             ui.label(aurora_i18n::tr!("my-lights-texture"));
-            let built_in = IMAGES.iter().find(|image| Some(image.id) == shown.texture);
-            let caption = match (built_in, shown.texture) {
-                (Some(image), _) => aurora_i18n::text(image.key),
-                (None, Some(_)) => aurora_i18n::tr!("my-lights-texture-image"),
-                (None, None) => aurora_i18n::tr!("my-lights-texture-none"),
+            // (what the light draws: the default circle where the chosen
+            // image may not be)
+            let drawn = match image.map(|i| i.now) {
+                Some(SpotImageNow::White) => None,
+                Some(now) => Some(now.drawn()),
+                None => shown.texture,
             };
-            if crate::build::ui::texture_swatch(ui, p, images, wanted, shown.texture, caption, 64.0, false, is_spot)
+            let built_in = IMAGES.iter().find(|image| Some(image.id) == drawn);
+            let caption = match (image.and_then(|i| i.item.as_deref()), built_in, drawn) {
+                (Some(name), None, _) => name,
+                (_, Some(image), _) => aurora_i18n::text(image.key),
+                (None, None, Some(_)) => aurora_i18n::tr!("my-lights-texture-image"),
+                (None, None, None) => aurora_i18n::tr!("my-lights-texture-none"),
+            };
+            if crate::build::ui::texture_swatch(ui, p, images, wanted, drawn, caption, 64.0, false, is_spot)
                 .on_hover_text(aurora_i18n::tr!("my-lights-texture-help"))
                 .clicked()
             {
                 pick = true;
             }
-            if shown.texture.is_some()
+            if (shown.texture.is_some() || shown.texture_item.is_some())
                 && widgets::action_button(
                     ui,
                     p,
@@ -961,9 +1070,13 @@ fn spot(
                 )
                 .clicked()
             {
-                shown.texture = None;
+                shown.show_texture(None);
             }
         });
+        if image.is_some_and(|i| i.now == SpotImageNow::Refused) {
+            let why = RichText::new(aurora_i18n::tr!("my-lights-texture-refused")).color(p.muted);
+            ui.add(egui::Label::new(why).wrap());
+        }
         // the images built into the viewer, a click each
         ui.horizontal(|ui| {
             ui.label(aurora_i18n::tr!("my-lights-images"));
@@ -982,7 +1095,7 @@ fn spot(
                 .on_hover_text(aurora_i18n::tr!("my-lights-images-help"))
                 .clicked()
                 {
-                    shown.texture = Some(image.id);
+                    shown.show_texture(Some(image.id));
                 }
             }
         });
@@ -1081,6 +1194,199 @@ mod tests {
         let texts = draw(&mut window, &mut world);
         assert!(has(&texts, &aurora_i18n::tr!("my-lights-confirm-delete", name = "Floor")));
         assert_eq!(world.my_lights.lights.lights.len(), 3);
+    }
+
+    /// A chosen texture that may not be copied is said, once that is known.
+    #[test]
+    fn the_spot_says_that_its_texture_may_not_be_copied() {
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let mut light = MyLight {
+            spot: Some(my_lights::Spot::default()),
+            ..MyLight::default()
+        };
+        let why = aurora_i18n::tr!("my-lights-texture-refused");
+        for (now, said) in [
+            (SpotImageNow::Refused, true),
+            (SpotImageNow::Waiting, false),
+            (SpotImageNow::White, false),
+            (SpotImageNow::Image(Uuid::from_u128(5)), false),
+        ] {
+            let image = ImageShown { now, item: None };
+            let texts = frames.run(Vec::new(), |ui| {
+                spot(ui, &p, &mut light, Some(&image), &Default::default(), &mut Default::default());
+            });
+            assert_eq!(texts.iter().any(|t| t.source == why), said, "{now:?}");
+        }
+    }
+
+    /// While RLVa holds the scene's light the window says so, a click changes
+    /// nothing, and what was begun ends.
+    #[test]
+    fn the_window_says_what_keeps_the_lights_out() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.inventory.background_idle = true;
+        let mut spot = my_lights::Spot::default();
+        spot.show_texture(Some(Uuid::from_u128(5)));
+        let light = MyLight {
+            spot: Some(spot),
+            ..MyLight::default()
+        };
+        let id = light.id;
+        world.my_lights.lights.lights = vec![light];
+        let p = crate::theme::Theme::default().palette();
+        let camera = CameraSpot {
+            eye: Vec3::ZERO,
+            focus: None,
+        };
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let mut window = MyLightsUi::default();
+        window.select(Some(id));
+        window.edit(id);
+        let mut draw = |window: &mut MyLightsUi, world: &mut World| {
+            let mut texts = Vec::new();
+            for _ in 0..30 {
+                texts = frames.run(Vec::new(), |ui| {
+                    window.show(ui.ctx(), &p, world, &mut true, &camera, &Default::default(), 8)
+                });
+            }
+            texts.into_iter().map(|t| t.source).collect::<Vec<_>>()
+        };
+        let held = aurora_i18n::tr!("my-lights-held");
+        let texts = draw(&mut window, &mut world);
+        assert!(!texts.iter().any(|t| t == held));
+        assert_eq!(window.editing, Some(id));
+
+        window.confirm = Some(Confirm::Delete(id));
+        my_lights::tests::hold_scene_light(&mut world, "@setsphere=n");
+        let before = world.my_lights.lights.clone();
+        let texts = draw(&mut window, &mut world);
+        assert!(texts.iter().any(|t| t == held), "{texts:?}");
+        assert!(window.confirm.is_none() && window.editing.is_none());
+        assert_eq!(world.my_lights.lights, before, "nothing of the lights changes");
+    }
+
+    /// The picker's choice goes to the light by its item, never a texture
+    /// that may not be copied; Cancel gives back what was projected.
+    #[test]
+    fn a_projected_texture_is_chosen_by_its_item() {
+        use crate::ui::viewfinder::placed_lights::tests::{ASSET, COPY, ITEM, studio};
+        let mut picker = crate::ui::texture_picker::tests::PickerUi::new();
+        let (mut world, _) = studio();
+        let light = MyLight {
+            spot: Some(my_lights::Spot::default()),
+            ..MyLight::default()
+        };
+        let id = light.id;
+        world.my_lights.lights.lights = vec![light];
+        let before = (Some(crate::scene::spot_images::DEFAULT), None);
+        let mut window = MyLightsUi::default();
+        window.pick_image(&mut world, id);
+        let images = Default::default();
+        macro_rules! draw {
+            () => {
+                |ctx, p| window.pick_texture(ctx, p, &mut world, &images)
+            };
+        }
+        macro_rules! projected {
+            () => {{
+                let spot = world.my_lights.lights.lights[0].spot.as_ref().expect("a spot");
+                (spot.texture, spot.texture_item)
+            }};
+        }
+        picker.settle(draw!());
+        assert_eq!(projected!(), before, "opening changes nothing");
+        // the tab of this PC's images, which are not saved, does not open
+        picker.click(aurora_i18n::tr!("picker-local-tab"), draw!());
+        picker.settle(draw!());
+        picker.click("Leaves", draw!());
+        assert_eq!(projected!(), before, "no copy");
+        picker.click("Blinds", draw!());
+        assert_eq!(projected!(), (Some(ASSET), Some(ITEM)));
+        picker.click("Blinds, a copy", draw!());
+        assert_eq!(projected!(), (Some(ASSET), Some(COPY)), "the same texture, another item");
+        picker.click(aurora_i18n::tr!("common-none-2"), draw!());
+        assert_eq!(projected!(), (None, None));
+        picker.click(aurora_i18n::tr!("common-cancel"), draw!());
+        assert_eq!(projected!(), before);
+        assert!(!window.picker.open);
+    }
+
+    /// The swatch clicked again keeps what Cancel gives back; another
+    /// light's swatch leaves the first its choice; an image clicked in the
+    /// window is a choice too, which ends the picker.
+    #[test]
+    fn the_picker_moves_between_lights_and_keeps_their_images() {
+        use crate::ui::viewfinder::placed_lights::tests::{ITEM, studio};
+        let mut picker = crate::ui::texture_picker::tests::PickerUi::new();
+        let (mut world, _) = studio();
+        let light = || MyLight {
+            spot: Some(my_lights::Spot::default()),
+            ..MyLight::default()
+        };
+        world.my_lights.lights.lights = vec![light(), light()];
+        let ids = [0, 1].map(|n| world.my_lights.lights.lights[n].id);
+        let before = (Some(crate::scene::spot_images::DEFAULT), None);
+        let mut window = MyLightsUi::default();
+        let images = Default::default();
+        window.pick_image(&mut world, ids[0]);
+        let mut try_blinds = |window: &mut MyLightsUi, world: &mut World| {
+            picker.settle(|ctx, p| window.pick_texture(ctx, p, world, &images));
+            picker.click("Blinds", |ctx, p| window.pick_texture(ctx, p, world, &images));
+        };
+        let item = |world: &World| world.my_lights.lights.lights[0].spot.as_ref().and_then(|s| s.texture_item);
+        try_blinds(&mut window, &mut world);
+        assert_eq!(item(&world), Some(ITEM));
+        window.pick_image(&mut world, ids[0]);
+        assert_eq!(window.picking_for, Some((ids[0], before)), "the swatch again");
+        window.pick_image(&mut world, ids[1]);
+        assert_eq!(item(&world), Some(ITEM), "another light's swatch");
+        assert_eq!(window.picking_for, Some((ids[1], before)));
+        window.pick_image(&mut world, ids[0]);
+        window.end_picking(ids[1]);
+        assert!(window.picker.open, "not its light");
+        window.end_picking(ids[0]);
+        assert!(!window.picker.open && window.picking_for.is_none());
+        assert_eq!(item(&world), Some(ITEM), "the choice stays");
+    }
+
+    /// Cancel reaches a spot switched off meanwhile, and a texture saved by
+    /// its id that took its item while the picker was open takes it again.
+    #[test]
+    fn cancel_gives_the_image_back_whatever_happened_meanwhile() {
+        use crate::ui::viewfinder::placed_lights::tests::{ASSET, ITEM, studio};
+        let mut picker = crate::ui::texture_picker::tests::PickerUi::new();
+        let (mut world, _) = studio();
+        let mut spot = my_lights::Spot::default();
+        spot.show_texture(Some(ASSET));
+        let light = MyLight {
+            spot: Some(spot),
+            ..MyLight::default()
+        };
+        let id = light.id;
+        world.my_lights.lights.lights = vec![light];
+        let mut window = MyLightsUi::default();
+        window.pick_image(&mut world, id);
+        let images = Default::default();
+        macro_rules! draw {
+            () => {
+                |ctx, p| window.pick_texture(ctx, p, &mut world, &images)
+            };
+        }
+        picker.settle(draw!());
+        world.inventory.background_idle = true;
+        world.adopt_my_lights_items();
+        let item = |world: &World| {
+            let light = &world.my_lights.lights.lights[0];
+            light.spot.as_ref().or(light.kept_spot.as_ref()).expect("a spot").texture_item
+        };
+        assert_eq!(item(&world), Some(ITEM));
+        picker.click("Blinds, a copy", draw!());
+        world.my_lights.lights.lights[0].set_spot(false);
+        picker.click(aurora_i18n::tr!("common-cancel"), draw!());
+        assert_eq!(item(&world), None);
+        world.adopt_my_lights_items();
+        assert_eq!(item(&world), Some(ITEM));
     }
 
     /// Over the full-frame photo view there is no button to Preferences, which

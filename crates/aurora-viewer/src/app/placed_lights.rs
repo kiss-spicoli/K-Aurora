@@ -33,7 +33,7 @@ fn texture_now(world: &World, texture: LightTexture) -> Option<Uuid> {
 impl App {
     /// RLVa holds the scene's light: no studio light.
     pub(super) fn placed_locked(&self) -> bool {
-        self.world.rlva.has("setenv") || self.world.rlva.has("setsphere")
+        self.world.scene_light_held()
     }
 
     /// The studio lights shine. Not in the Avatar Studio, whose stage has

@@ -7,6 +7,17 @@ use crate::theme::Palette;
 use crate::ui;
 
 impl App {
+    /// Every frame, before the renderer's settings: the items of lights
+    /// saved with a texture's id, and the reflections drawn again once the
+    /// lights go out, as for the studio lights (`placed_update`).
+    pub(super) fn my_lights_update(&mut self) {
+        self.world.adopt_my_lights_items();
+        let now = self.world.my_lights_reflected();
+        if std::mem::replace(&mut self.my_lights_ui.reflected, now).stale(now) {
+            self.probes.refresh();
+        }
+    }
+
     /// The lights in the world, after what the window or a beacon asked: a
     /// placement switch and "Look at" are carried out whether or not the
     /// beacons and handles are drawn (`draw`).
@@ -38,7 +49,8 @@ impl App {
             self.camera
                 .zoom_to(pose.position, None, &mut self.world.agent, &self.settings.camera);
         }
-        if !draw {
+        // (nor while RLVa holds the scene's light: nothing of them shines)
+        if !draw || self.world.scene_light_held() {
             return;
         }
         self.my_lights_ui.world(
