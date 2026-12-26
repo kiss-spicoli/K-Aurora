@@ -1085,16 +1085,16 @@ impl App {
     /// it), within the window's limits and RLVa's; the user's own comes back
     /// when the Director closes.
     fn director_lens(&mut self, fov: f32) {
-        self.world.rlva.user_chose_fov();
         let aspect = self.camera_aspect();
-        let limits = self.world.rlva.camera_fov_limits(aspect);
-        let fov = crate::camera::zoom_lens(fov, Some(1.0), aspect, limits);
         // a restored Scene zooms its own lens, the setting untouched
+        let limits = self.world.rlva.camera_fov_limits(aspect);
         if let Some(held) = self.camera.held_mut() {
-            held.fov = fov;
+            held.fov = crate::camera::zoom_lens(fov, Some(1.0), aspect, limits);
             return;
         }
-        self.settings.camera.fov = fov;
+        self.world.rlva.user_chose_fov();
+        let limits = self.world.rlva.camera_fov_limits(aspect);
+        self.settings.camera.fov = crate::camera::zoom_lens(fov, Some(1.0), aspect, limits);
         if let Some(flight) = &mut self.camera.flycam {
             flight.set_fov(self.settings.camera.fov);
         }

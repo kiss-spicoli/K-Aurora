@@ -6,11 +6,12 @@
 //! values turn like the ring (`turn_dial`).
 
 use super::{Dial, Frame, GAP, Out, Viewfinder, bold, icon, regular, shadow_text};
+use crate::camera::range_from;
 use crate::dof::PhotoFocus;
 use crate::snapshot::viewfinder::{self as vf, AfArea, OnScreen};
 use crate::snapshot::{Settings, focal_of_fov, fov_of_focal};
 use crate::theme::Palette;
-use crate::ui::snapshot::SnapshotUi;
+use crate::ui::snapshot::{FOCAL_RANGE, SnapshotUi};
 use crate::ui::widgets;
 use egui::{Align2, Color32, Id, Order, Pos2, Rect, Sense, Stroke, StrokeKind, Vec2};
 
@@ -148,13 +149,14 @@ impl Viewfinder {
                 }
             }
             Dial::Focal => {
-                let mm = focal_of_fov(fov).clamp(10.0, 135.0);
+                let mm = focal_of_fov(fov);
+                let range = range_from(&FOCAL_RANGE, mm);
                 let labelled = [10.0, 14.0, 18.0, 24.0, 35.0, 50.0, 70.0, 85.0, 135.0];
                 Ring {
                     u: ln(mm),
                     k: 231.0,
-                    min: ln(10.0),
-                    max: ln(135.0),
+                    min: ln(*range.start()),
+                    max: ln(*range.end()),
                     marks: [
                         10.0, 12.0, 14.0, 16.0, 18.0, 21.0, 24.0, 28.0, 35.0, 40.0, 50.0, 60.0, 70.0, 85.0, 100.0, 120.0, 135.0,
                     ]
@@ -176,7 +178,8 @@ impl Viewfinder {
     fn ring_set(&mut self, dial: Dial, u: f32, s: &mut Settings, panel: &mut SnapshotUi, fov: &mut f32, f: &Frame) {
         match dial {
             Dial::Focal => {
-                let mm = u.exp().round().clamp(10.0, 135.0);
+                let range = range_from(&FOCAL_RANGE, focal_of_fov(*fov));
+                let mm = u.exp().round().clamp(*range.start(), *range.end());
                 *fov = fov_of_focal(mm);
             }
             Dial::Aperture => {

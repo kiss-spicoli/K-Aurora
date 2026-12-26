@@ -207,13 +207,14 @@ impl App {
         self.world.rlva.user_chose_camera_view();
         // the lens first: the anchor's view is framed with its field of view
         if let Some(lens) = &shot.lens {
-            self.world.rlva.user_chose_fov();
             // a restored Scene ends with a preset that places the camera; one
             // that does not changes the Scene's own lens
-            if shot.anchor.is_none() {
-                self.set_lens_fov(lens.fov);
-            } else {
-                self.settings.camera.fov = lens.fov;
+            match self.camera.held_mut().filter(|_| shot.anchor.is_none()) {
+                Some(held) => held.fov = lens.fov,
+                None => {
+                    self.world.rlva.user_chose_fov();
+                    self.settings.camera.fov = lens.fov;
+                }
             }
             self.settings.snapshot.dof = lens.dof.clone();
             // the photo's own, while the photo mode is open
