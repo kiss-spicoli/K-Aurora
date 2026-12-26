@@ -1196,11 +1196,34 @@ mod tests {
         assert_eq!(world.my_lights.lights.lights.len(), 3);
     }
 
-    /// While RLVa holds the scene's light the window says so, a click changes
-    /// nothing, and what was begun ends. A texture that may not be copied is
-    /// said too.
+    /// A chosen texture that may not be copied is said, once that is known.
     #[test]
-    fn the_window_says_what_keeps_the_lights_or_their_texture_out() {
+    fn the_spot_says_that_its_texture_may_not_be_copied() {
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let mut light = MyLight {
+            spot: Some(my_lights::Spot::default()),
+            ..MyLight::default()
+        };
+        let why = aurora_i18n::tr!("my-lights-texture-refused");
+        for (now, said) in [
+            (SpotImageNow::Refused, true),
+            (SpotImageNow::Waiting, false),
+            (SpotImageNow::White, false),
+            (SpotImageNow::Image(Uuid::from_u128(5)), false),
+        ] {
+            let image = ImageShown { now, item: None };
+            let texts = frames.run(Vec::new(), |ui| {
+                spot(ui, &p, &mut light, Some(&image), &Default::default(), &mut Default::default());
+            });
+            assert_eq!(texts.iter().any(|t| t.source == why), said, "{now:?}");
+        }
+    }
+
+    /// While RLVa holds the scene's light the window says so, a click changes
+    /// nothing, and what was begun ends.
+    #[test]
+    fn the_window_says_what_keeps_the_lights_out() {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         world.inventory.background_idle = true;
         let mut spot = my_lights::Spot::default();
