@@ -6363,8 +6363,10 @@ both open states and the selection count. Capture at frame 620.
   the image in the inventory and the right to copy it, the light takes the
   item and looks as `floor`; without that right it projects the default
   circle, and the window says so. `goes-out` turns the master switch off at
-  frame 900: a capture at frame 960 shows no light of them left in the
-  reflections. With `AURORA_DEMO_RLVA=sphere-dim` the lights are out from
+  frame 900, and the reflections are captured again: with
+  `AURORA_DEMO_PROBE_ROOM=1,inner,shiny`, `AURORA_DEMO_POS="100,100"` and
+  `AURORA_DEMO_SKY=1,0,0.1,1` (a sky with a probe ambiance), the floor spot's
+  colours leave the shiny floor some 20 frames later. With `AURORA_DEMO_RLVA=sphere-dim` the lights are out from
   frame 700, and the window is grey and says why.
   `plaza` and `plaza-off` show the floor spot alone on the plaza's bare,
   shiny floor (no rug), on and with the master switch off, from the same

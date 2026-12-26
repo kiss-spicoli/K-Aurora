@@ -362,8 +362,8 @@ impl MyLightsUi {
     }
 
     /// The projector image's picker: the textures and snapshots of the
-    /// inventory that may be copied, kept by their item, and the images of
-    /// this PC, as a studio light's (`viewfinder::placed_lights`). KStorm's
+    /// inventory that may be copied, kept by their item, as a studio
+    /// light's (`viewfinder::placed_lights`). KStorm's
     /// takes any texture, as Firestorm's for a prim's projector in world
     /// (LLPanelVolume::getState: PERM_NONE but on an attachment); a light of
     /// this viewer alone has no prim to take a no-copy one with it. "None"
@@ -385,15 +385,18 @@ impl MyLightsUi {
             let item = chosen
                 .and_then(|asset| self.picker.chosen_item(asset))
                 .map(|id| actions::original(&world.inventory, id).unwrap_or(id));
-            let local = chosen.filter(|asset| world.local_assets.contains_key(asset));
-            let lights = &mut world.my_lights.lights.lights;
-            if let Some(spot) = lights.iter_mut().find(|l| l.id == id).and_then(|l| l.spot.as_mut()) {
+            let light = world.my_lights.lights.lights.iter_mut().find(|l| l.id == id);
+            // (the spot may have been switched off meanwhile: it is kept)
+            if let Some(spot) = light.and_then(|l| l.spot.as_mut().or(l.kept_spot.as_mut())) {
                 if cancelled {
                     (spot.texture, spot.texture_item) = before;
-                } else if let (Some(item), None) = (item, local) {
+                    // (a texture saved by its id may have taken its item
+                    // since the picker opened)
+                    world.my_lights.look_for_items_again();
+                } else if let Some(item) = item {
                     spot.show_item(item);
                 } else if chosen.is_some() {
-                    spot.show_texture(local);
+                    spot.show_texture(None);
                 }
             }
         }
@@ -1232,7 +1235,8 @@ mod tests {
         }
         picker.settle(draw!());
         assert_eq!(projected!(), before, "opening changes nothing");
-        picker.click(aurora_i18n::tr!("picker-inventory-tab"), draw!());
+        // the tab of this PC's images, which are not saved, does not open
+        picker.click(aurora_i18n::tr!("picker-local-tab"), draw!());
         picker.settle(draw!());
         picker.click("Leaves", draw!());
         assert_eq!(projected!(), before, "no copy");
@@ -1245,6 +1249,48 @@ mod tests {
         picker.click(aurora_i18n::tr!("common-cancel"), draw!());
         assert_eq!(projected!(), before);
         assert!(!window.picker.open);
+    }
+
+    /// Cancel reaches a spot switched off meanwhile, and a texture saved by
+    /// its id that took its item while the picker was open takes it again.
+    #[test]
+    fn cancel_gives_the_image_back_whatever_happened_meanwhile() {
+        use crate::ui::viewfinder::placed_lights::tests::{ASSET, ITEM, studio};
+        let mut picker = crate::ui::texture_picker::tests::PickerUi::new();
+        let (mut world, _) = studio();
+        let mut spot = my_lights::Spot::default();
+        spot.show_texture(Some(ASSET));
+        let light = MyLight {
+            spot: Some(spot),
+            ..MyLight::default()
+        };
+        let id = light.id;
+        world.my_lights.lights.lights = vec![light];
+        let mut window = MyLightsUi::default();
+        window.picking_for = Some((id, (Some(ASSET), None)));
+        window
+            .picker
+            .open_items(aurora_i18n::tr!("my-lights-texture"), Uuid::nil(), actions::COPY, false);
+        let images = Default::default();
+        macro_rules! draw {
+            () => {
+                |ctx, p| window.pick_texture(ctx, p, &mut world, &images)
+            };
+        }
+        picker.settle(draw!());
+        world.inventory.background_idle = true;
+        world.adopt_my_lights_items();
+        let item = |world: &World| {
+            let light = &world.my_lights.lights.lights[0];
+            light.spot.as_ref().or(light.kept_spot.as_ref()).expect("a spot").texture_item
+        };
+        assert_eq!(item(&world), Some(ITEM));
+        picker.click("Blinds, a copy", draw!());
+        world.my_lights.lights.lights[0].set_spot(false);
+        picker.click(aurora_i18n::tr!("common-cancel"), draw!());
+        assert_eq!(item(&world), None);
+        world.adopt_my_lights_items();
+        assert_eq!(item(&world), Some(ITEM));
     }
 
     /// Over the full-frame photo view there is no button to Preferences, which

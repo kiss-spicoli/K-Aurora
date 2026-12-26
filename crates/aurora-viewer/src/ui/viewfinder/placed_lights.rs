@@ -340,7 +340,7 @@ pub(crate) mod tests {
     };
 
     pub(crate) const ITEM: Uuid = Uuid::from_u128(0x11);
-    const ASSET: Uuid = Uuid::from_u128(0x12);
+    pub(crate) const ASSET: Uuid = Uuid::from_u128(0x12);
     const NO_COPY: Uuid = Uuid::from_u128(0x13);
     const LOCAL: Uuid = Uuid::from_u128(0x14);
     /// Another item of the texture of [`ITEM`].

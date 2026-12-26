@@ -115,8 +115,8 @@ pub struct Spot {
     pub fov: f32,
     pub focus: f32,
     pub ambiance: f32,
-    /// Projected texture: an image built into the viewer or one of this
-    /// PC; none is plain white (IMG_WHITE). A new spot takes Circle 40–50
+    /// Projected texture: an image built into the viewer; none is plain
+    /// white (IMG_WHITE). A new spot takes Circle 40–50
     /// (`scene::spot_images::DEFAULT`). In lights saved before
     /// `texture_item`, any texture: `World::adopt_my_lights_items` finds its
     /// item.
@@ -157,8 +157,7 @@ impl Default for Spot {
 }
 
 impl Spot {
-    /// Project `texture` (a built-in image, one of this PC, none), and no
-    /// item any more.
+    /// Project `texture` (a built-in image, none), and no item any more.
     pub fn show_texture(&mut self, texture: Option<Uuid>) {
         self.texture = texture;
         self.texture_item = None;
@@ -273,7 +272,6 @@ impl super::World {
         match spot.texture {
             None => SpotImageNow::White,
             Some(id) if crate::scene::spot_images::is_spot_image(&id) => SpotImageNow::Image(id),
-            Some(id) if self.local_assets.get(&id).is_some_and(|(_, material)| !material) => SpotImageNow::Image(id),
             Some(_) => missing,
         }
     }
@@ -560,6 +558,12 @@ impl Store {
     pub fn set_session(&mut self, lights: MyLights) {
         self.session = true;
         self.lights = lights;
+    }
+
+    /// A light has a texture's id again: its item is looked for
+    /// (`World::adopt_my_lights_items`).
+    pub fn look_for_items_again(&mut self) {
+        self.adopted = None;
     }
 
     /// Hands a change to the writer; called once a frame.
@@ -989,12 +993,8 @@ pub(crate) mod tests {
         give(&mut world, 0x11, 0x21, actions::TRANSFER);
         assert_eq!(world.spot_image(&spot), SpotImageNow::Refused, "no copy");
         assert_eq!(SpotImageNow::Refused.drawn(), DEFAULT);
-        // an image of this PC, while it is on the list
-        let local = Uuid::from_u128(0x31);
-        spot.show_texture(Some(local));
-        assert_eq!(world.spot_image(&spot), SpotImageNow::Refused);
-        world.local_assets.insert(local, ("window.png".into(), false));
-        assert_eq!(world.spot_image(&spot), SpotImageNow::Image(local));
+        spot.show_texture(Some(Uuid::from_u128(0x21)));
+        assert_eq!(world.spot_image(&spot), SpotImageNow::Refused, "saved by its id");
     }
 
     /// A light saved with a texture's id takes the item once the inventory is
