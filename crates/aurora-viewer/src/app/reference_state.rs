@@ -14,7 +14,8 @@ pub(super) enum Leave {
     /// A saved look is loaded.
     Look(String),
     /// Quit or log out.
-    /// The exit that was asked, and whether a restart follows it.
+    /// The exit that was asked, whether a restart follows it, and whether
+    /// one into VR does.
     Exit(exit::Action, bool, bool),
 }
 
@@ -88,6 +89,14 @@ impl App {
     /// Leave the Reference, asking first when it was changed.
     pub(super) fn leave_reference(&mut self, by: Leave) {
         if self.changed_to_lose() {
+            // the question takes the input, releases included
+            self.release_held_input();
+            // asked again while open: only what follows the answer changes,
+            // the name typed and a save under way stay
+            if let Some(q) = self.reference_question.as_mut() {
+                q.by = by;
+                return;
+            }
             self.reference_question = Some(Question {
                 by,
                 name: String::new(),
@@ -98,8 +107,6 @@ impl App {
                 not_kept: (false, false),
                 photo: None,
             });
-            // the question takes the input, releases included
-            self.release_held_input();
         } else {
             self.reference_question = None;
             self.do_leave(by);
@@ -220,6 +227,12 @@ impl App {
         let Some(written) = self.looks_store.outcome(&name) else {
             return;
         };
+        // a kept photo light cannot be taken back while @setenv holds the
+        // environment: waited for
+        let kept_photo = self.reference_question.as_ref().is_some_and(|q| q.photo.is_some());
+        if kept_photo && self.world.eep.rlva_locked {
+            return;
+        }
         let Some(mut q) = self.reference_question.take() else {
             return;
         };
