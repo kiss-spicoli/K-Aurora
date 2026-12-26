@@ -2955,6 +2955,36 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_photo_sky_kept_for_a_save_can_be_taken_back() {
+        let mut sel = arrived(1.1);
+        sel.take_reference(0);
+        let choice = PhotoChoice {
+            sky: Some(SKY),
+            ..PhotoChoice::default()
+        };
+        sel.set_photo(choice);
+        sel.on_settings(SKY, Some(sky_asset(0.7)));
+        assert!(sel.local_is_reference(), "the photo's layer is over it");
+        let aside = sel.aside();
+        assert!(sel.keep_photo());
+        assert!(!sel.photo_chosen() && !sel.local_is_reference());
+        sel.unkeep_photo(aside);
+        assert!(sel.photo_chosen() && sel.local_is_reference());
+    }
+
+    #[test]
+    fn a_time_button_takes_the_photos_time_off() {
+        let mut sel = arrived(1.1);
+        sel.set_photo(PhotoChoice {
+            time: Some(3),
+            ..PhotoChoice::default()
+        });
+        assert_eq!(sel.drawn_preset(1), 3);
+        sel.photo_yield_sky();
+        assert_eq!(sel.drawn_preset(1), 1);
+    }
+
+    #[test]
     fn a_parcels_environment_gives_way_to_what_came_before_on_leaving() {
         let mut sel = arrived(1.1);
         // picked and saved here: leaving brings back the sky of the arrival
