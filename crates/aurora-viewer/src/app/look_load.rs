@@ -47,10 +47,17 @@ impl App {
         let (mut sky, mut water) = (None, None);
         // the Reference's own sky is the look's `reference_sky`
         if !self.settings.reference_sky && !self.environment_held() {
-            let flags = self.source_flags(self.shown_rights(SettingsKind::Sky));
-            sky = crate::looks::sky_to_keep(&self.world.eep.current().0, flags);
-            let flags = self.source_flags(self.shown_rights(SettingsKind::Water));
-            water = crate::looks::water_to_keep(&self.world.eep.current().1, flags);
+            let (shown_sky, shown_water) = self.world.eep.current();
+            // nothing leaves with a local texture: its id means nothing later
+            let is_local = |id: uuid::Uuid| !id.is_nil() && self.world.local_assets.contains_key(&id);
+            if crate::world::env_apply::local_texture(&shown_sky.settings_llsd(), false, &is_local).is_none() {
+                let flags = self.source_flags(self.shown_rights(SettingsKind::Sky));
+                sky = crate::looks::sky_to_keep(&shown_sky, flags);
+            }
+            if crate::world::env_apply::local_texture(&shown_water.settings_llsd(), true, &is_local).is_none() {
+                let flags = self.source_flags(self.shown_rights(SettingsKind::Water));
+                water = crate::looks::water_to_keep(&shown_water, flags);
+            }
         }
         crate::looks::save(&self.settings, &mut self.looks_store, name, sky, water);
         // the lights' switch is part of a look (the lights themselves are not)
@@ -249,14 +256,24 @@ impl App {
         Ok(format!("differences {name}: {}", parts.join("; ")))
     }
 
-    /// The rights of the sky or water shown: an open editor's preview has
-    /// the editor's.
+    /// The rights of the sky or water shown: the preview of an open editor's
+    /// own document has the editor's. Anything else of unknown rights (the
+    /// day editor, a failed load) stays unknown.
     fn shown_rights(&self, kind: SettingsKind) -> SourceRights {
         let rights = self.world.eep.current_rights(kind);
-        if rights == SourceRights::Unknown && self.env_editor.open && self.env_editor.kind == Some(kind) {
-            return self.env_editor_source_rights();
+        if rights != SourceRights::Unknown || !self.env_editor.open {
+            return rights;
         }
-        rights
+        let Some(doc) = &self.env_editor.doc else {
+            return rights;
+        };
+        let (sky, water) = self.world.eep.current();
+        let own = match (kind, crate::ui::env_editor::frames(doc)) {
+            (SettingsKind::Sky, (Some(s), _)) => s == sky,
+            (SettingsKind::Water, (_, Some(w))) => w == water,
+            _ => false,
+        };
+        if own { self.env_editor_source_rights() } else { rights }
     }
 
     /// Has the person changed a sky, a water that a look cannot keep?
@@ -268,7 +285,7 @@ impl App {
             };
             // an inventory sky's rights take a walk through the inventory:
             // once for each
-            let key = (rights, self.world.inventory.items.len());
+            let key = (rights, self.world.inventory.generation);
             if let Some((held, answer)) = self.unkept_known[slot]
                 && held == key
             {

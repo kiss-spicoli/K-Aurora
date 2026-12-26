@@ -247,10 +247,15 @@ pub fn full_rights(flags: Option<u32>) -> bool {
 }
 
 /// The sky to store in a look, None when it may not be kept: without full
-/// rights. `flags` are the settings flags of the shown sky's source. A
-/// classic sky (no probe ambiance) is kept as one.
+/// rights. `flags` are the settings flags of the shown sky's source. The
+/// stored sky always states its probe ambiance: a classic sky (none) is kept
+/// with the value it reads with, and loads as a sky that is not classic.
 pub fn sky_to_keep(sky: &SkyFrame, flags: Option<u32>) -> Option<String> {
-    full_rights(flags).then(|| aurora_llsd::to_notation(&sky.settings_llsd()))
+    let stated = SkyFrame {
+        can_auto_adjust: false,
+        ..*sky
+    };
+    full_rights(flags).then(|| aurora_llsd::to_notation(&stated.settings_llsd()))
 }
 
 /// The water to store in a look, under the sky's rights rule.
@@ -520,7 +525,6 @@ fn sky_values(sky: &SkyFrame) -> Vec<(&'static str, Part)> {
         .filter_map(|field| Some((field, Part::Value(crate::demo_control::get_sky(sky, field).ok()?.0))))
         .collect();
     found.extend([
-        ("classic", Part::Value(sky.can_auto_adjust.into())),
         ("dome_offset", Part::Value(f64::from(sky.dome_offset).into())),
         ("dome_radius", Part::Value(f64::from(sky.dome_radius).into())),
         ("glow_offset", Part::Value(f64::from(sky.glow.y).into())),
@@ -1042,7 +1046,7 @@ mod tests {
         let s = Settings::default();
         save(&s, &mut store, "Classic", sky_to_keep(&classic, Some(0)), None);
         let back = kept(&s, &store, "Classic").0.expect("the classic sky");
-        assert!(back.can_auto_adjust && back.probe_ambiance == 0.0);
+        assert!(!back.can_auto_adjust && back.probe_ambiance == 0.0);
 
         save(&s, &mut store, "Sky", sky_to_keep(&sky, Some(0)), None);
         let back = kept(&s, &store, "Sky").0.expect("the stored sky");
@@ -1224,7 +1228,6 @@ mod tests {
         let (sky, water) = reference_environment();
         let other = Uuid::from_u128(7);
         let changed = SkyFrame {
-            can_auto_adjust: true,
             dome_offset: 0.5,
             dome_radius: 100.0,
             glow: sky.glow + glam::Vec3::Y,
@@ -1249,7 +1252,6 @@ mod tests {
         );
         let paths: Vec<&str> = rows.iter().map(|row| row.path.as_str()).collect();
         for path in [
-            "sky.classic",
             "sky.dome_offset",
             "sky.dome_radius",
             "sky.glow_offset",
@@ -1263,7 +1265,7 @@ mod tests {
         ] {
             assert!(paths.contains(&path), "{path}: {paths:?}");
         }
-        assert_eq!(rows.len(), 11);
+        assert_eq!(rows.len(), 10);
         assert!(!format!("{rows:?}").contains(&other.to_string()));
     }
 

@@ -4147,6 +4147,7 @@ pub(super) fn env_view<'a>(
         sun: crate::ui::environment::azimuth_elevation(sun),
         locked: eep.rlva_locked,
         loading: eep.photo_loading(),
+        unkept: env_ui.unkept,
     }
 }
 

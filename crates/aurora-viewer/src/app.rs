@@ -1555,7 +1555,7 @@ pub struct App {
     /// "Personal lighting" was open last frame (captures on opening).
     lighting_was_open: bool,
     /// What [`App::unkept_changes`] last found, for the sky and the water.
-    unkept_known: [Option<((crate::world::eep_env::SourceRights, usize), bool)>; 2],
+    unkept_known: [Option<((crate::world::eep_env::SourceRights, u64), bool)>; 2],
     /// Personal Lighting changed the night sky's place: saved once the
     /// mouse button is up.
     night_sky_unsaved: bool,

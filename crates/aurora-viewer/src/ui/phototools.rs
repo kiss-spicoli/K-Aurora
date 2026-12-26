@@ -303,6 +303,7 @@ impl PhototoolsUi {
                             sun: state.sun,
                             locked: env.ui.rlva_locked,
                             loading: state.loading,
+                            unkept: env.ui.unkept,
                         };
                         let before = env.light.env;
                         ui.add_enabled_ui(!view.locked, |ui| snapshot::env_rows(ui, p, env.light, &view))

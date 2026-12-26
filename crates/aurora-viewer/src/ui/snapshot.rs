@@ -178,6 +178,8 @@ pub struct EnvView<'a> {
     pub locked: bool,
     /// An item the photo picked is still loading.
     pub loading: bool,
+    /// A changed sky, a water that no saved look can keep.
+    pub unkept: (bool, bool),
 }
 
 /// A photo for the inventory: the texture it becomes and its price.
@@ -1544,6 +1546,7 @@ const ENV_LABEL_W: f32 = 86.0;
 /// the user's own back.
 pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::light::PhotoLight, env: &EnvView) {
     use crate::world::env_select::SettingsKind;
+    super::environment::unkept_warning(ui, p, env.unkept);
     ui.label(RichText::new(aurora_i18n::tr!("photo-light-time")).color(p.ink));
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
@@ -2165,6 +2168,7 @@ mod tests {
                 sun: (0.0, 45.0),
                 locked: false,
                 loading: false,
+                unkept: (false, false),
             },
             back_key: None,
             free_refused: false,
@@ -2290,6 +2294,7 @@ mod tests {
             sun: (123.456, 21.7),
             locked: false,
             loading: false,
+            unkept: (false, false),
         };
         for _ in 0..2 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {

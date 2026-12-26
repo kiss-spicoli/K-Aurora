@@ -201,10 +201,10 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
 /// Say which of the sky and water a look lacks.
 fn not_kept(ui: &mut egui::Ui, (sky, water): (bool, bool)) {
     if sky {
-        ui.weak(aurora_i18n::tr!("looks-sky-not-kept"));
+        ui.weak(aurora_i18n::tr!("looks-sky-missing"));
     }
     if water {
-        ui.weak(aurora_i18n::tr!("looks-water-not-kept"));
+        ui.weak(aurora_i18n::tr!("looks-water-missing"));
     }
 }
 
@@ -259,7 +259,6 @@ fn environment_words() -> impl Iterator<Item = (String, String)> {
         ("wave2", tr!("ui-env-editor-small-wave").to_string()),
     ];
     let more = [
-        ("sky.classic", tr!("looks-row-classic-sky").to_string()),
         ("sky.dome_offset", tr!("looks-row-dome-offset").to_string()),
         ("sky.dome_radius", tr!("looks-row-dome-radius").to_string()),
         ("sky.glow_offset", tr!("looks-row-glow-offset").to_string()),

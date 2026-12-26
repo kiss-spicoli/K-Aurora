@@ -278,6 +278,9 @@ struct Outside {
     /// A script chose or cleared this sky: the preset in the settings is
     /// older than that.
     script_sky: bool,
+    /// The sky and water as the person last changed them here.
+    changed_sky: Option<SkyFrame>,
+    changed_water: Option<WaterFrame>,
 }
 
 /// The person's local environment and photo light, set aside while the
@@ -757,6 +760,8 @@ impl EnvSelector {
         self.pending = outside.pending;
         self.local_preset = outside.preset;
         self.script_sky = outside.script_sky;
+        self.changed_sky = outside.changed_sky;
+        self.changed_water = outside.changed_water;
     }
 
     /// The Calibration Reference's side is the live one.
@@ -799,6 +804,8 @@ impl EnvSelector {
                 preset,
                 pending: VecDeque::new(),
                 script_sky: false,
+                changed_sky: None,
+                changed_water: None,
             }
         });
         self.install(reference);
@@ -1510,13 +1517,20 @@ impl EnvSelector {
 
     /// The rights of the sky and of the water the person changed, while
     /// that change is still the local one.
+    /// A sun turned by the photo's sliders is a change too, before it is
+    /// kept.
     pub fn changed_rights(&self) -> (Option<SourceRights>, Option<SourceRights>) {
-        let Some(local) = &self.local else {
-            return (None, None);
+        let local = self.local.as_ref();
+        let sky = if self.photo.choice.sun.is_some() {
+            self.kept_photo().0.and_then(|l| l.sky).map(|s| s.0.rights())
+        } else {
+            local
+                .and_then(|l| l.sky)
+                .filter(|(_, sky)| self.changed_sky == Some(*sky))
+                .map(|s| s.0.rights())
         };
-        let sky = local.sky.filter(|(_, sky)| self.changed_sky == Some(*sky));
-        let water = local.water.filter(|(_, water)| self.changed_water == Some(*water));
-        (sky.map(|s| s.0.rights()), water.map(|w| w.0.rights()))
+        let water = local.and_then(|l| l.water).filter(|(_, water)| self.changed_water == Some(*water));
+        (sky, water.map(|w| w.0.rights()))
     }
 
     /// The local fixed sky, if any ("Personal lighting" shows it).
@@ -1554,10 +1568,22 @@ impl EnvSelector {
     /// `saved_local` for the next session: a parcel's saved environment
     /// comes from the parcel, not from this file.
     pub fn saved_session(&self) -> Option<Llsd> {
-        match &self.held {
-            Some(outside) => outside.local.as_ref().and_then(saved_of),
-            None => self.own_local().0.and_then(saved_of),
+        let (local, sky, water) = match (&self.held, &self.person) {
+            (Some(o), _) => (o.local.as_ref(), o.changed_sky, o.changed_water),
+            (None, Some(p)) => (p.outside.local.as_ref(), p.outside.changed_sky, p.outside.changed_water),
+            (None, None) => (self.local.as_ref(), self.changed_sky, self.changed_water),
+        };
+        let mut saved = local.and_then(saved_of)?;
+        // what the person changed stays warned about in the next session
+        if let (Some(l), Llsd::Map(m)) = (local, &mut saved) {
+            if l.sky.is_some_and(|s| Some(s.1) == sky) {
+                m.insert("sky_changed".into(), Llsd::from(true));
+            }
+            if l.water.is_some_and(|w| Some(w.1) == water) {
+                m.insert("water_changed".into(), Llsd::from(true));
+            }
         }
+        Some(saved)
     }
 
     /// A parcel's saved environment is what is shown.
@@ -1581,6 +1607,8 @@ impl EnvSelector {
             preset: self.local_preset,
             pending: self.pending.clone(),
             script_sky: self.script_sky,
+            changed_sky: self.changed_sky,
+            changed_water: self.changed_water,
         }
     }
 
@@ -1833,6 +1861,10 @@ impl EnvSelector {
             self.preset_dropped = true;
         }
         self.pending.clear();
+        if self.photo.choice.sun.is_some() {
+            // the sun was turned by hand: a change to that sky
+            self.changed_sky = self.personal_sky();
+        }
         self.note_local_choice();
         // the same light, now the user's: no crossfade
         self.instant_next = true;
@@ -1905,6 +1937,12 @@ impl EnvSelector {
             }
         }
         self.drain_pending();
+        if data["sky_changed"].as_bool() {
+            self.changed_sky = self.personal_sky();
+        }
+        if data["water_changed"].as_bool() {
+            self.changed_water = self.local.as_ref().and_then(|l| l.water.map(|w| w.1));
+        }
     }
 
     /// The selected shared slot (getSelectedEnvironmentInstance below ENV_LOCAL).

@@ -166,6 +166,12 @@ impl App {
             return false;
         };
         match answer {
+            // a kept photo light cannot be taken back while @setenv holds
+            // the environment: the question stays
+            Answer::Cancel if q.photo.is_some() && self.world.eep.rlva_locked => {
+                q.error = Some(aurora_i18n::tr!("looks-question-held").to_string());
+                self.reference_question = Some(q);
+            }
             Answer::Cancel => self.unkeep_photo(q.photo.take()),
             Answer::Skip => self.do_leave(q.by),
             // one save at a time
@@ -227,24 +233,25 @@ impl App {
         let Some(written) = self.looks_store.outcome(&name) else {
             return;
         };
-        // a kept photo light cannot be taken back while @setenv holds the
-        // environment: waited for
-        let kept_photo = self.reference_question.as_ref().is_some_and(|q| q.photo.is_some());
-        if kept_photo && self.world.eep.rlva_locked {
-            return;
-        }
         let Some(mut q) = self.reference_question.take() else {
             return;
         };
-        q.saving = None;
         let (sky, water) = q.not_kept;
+        // a kept photo light to take back cannot be while @setenv holds the
+        // environment: waited for
+        if (!written || sky || water) && q.photo.is_some() && self.world.eep.rlva_locked {
+            q.error = Some(aurora_i18n::tr!("looks-question-held").to_string());
+            self.reference_question = Some(q);
+            return;
+        }
+        q.saving = None;
         if written && !sky && !water {
             self.do_leave(q.by);
             return;
         }
         // not left: Skip it still leaves the Reference
         q.error = Some(if written {
-            aurora_i18n::tr!("looks-question-not-kept").to_string()
+            aurora_i18n::tr!("looks-question-missing").to_string()
         } else {
             aurora_i18n::tr!("looks-question-not-written").to_string()
         });
