@@ -28,6 +28,8 @@ pub struct ScenesUi {
     /// The file of the Scene to be saved to a file elsewhere, and whether
     /// the avatar's place goes with it.
     pub exporting: Option<(String, bool)>,
+    /// The file whose panel for that has been scrolled into view.
+    export_shown: Option<String>,
     /// The file dialog open, on its own thread.
     pub dialog: Option<Receiver<FileDone>>,
     /// The account logged in when it was opened.
@@ -84,6 +86,9 @@ impl ScenesUi {
 
     fn body(&mut self, ui: &mut egui::Ui, p: &Palette, entries: &[Entry], held: bool, hidden: &dyn Fn(&str) -> bool) -> Option<Action> {
         let mut action = None;
+        if self.exporting.is_none() {
+            self.export_shown = None;
+        }
         ui.label(RichText::new(tr!("scenes-hint")).size(11.5).color(p.muted));
         if held && ui.button(tr!("scenes-leave")).clicked() {
             action = Some(Action::Leave);
@@ -207,10 +212,15 @@ impl ScenesUi {
             let with_avatar = *with_avatar;
             let (mut choose, mut cancel) = (false, false);
             let free = self.dialog.is_none();
-            ui.horizontal(|ui| {
+            let buttons = ui.horizontal(|ui| {
                 choose = ui.add_enabled(free, egui::Button::new(tr!("scenes-file-choose"))).clicked();
                 cancel = ui.button(tr!("common-cancel")).clicked();
             });
+            // its buttons may open below the list's edge
+            if self.export_shown.as_ref() != Some(&entry.file) {
+                buttons.response.scroll_to_me(None);
+                self.export_shown = Some(entry.file.clone());
+            }
             if choose {
                 action = Some(Action::Export {
                     file: entry.file.clone(),
