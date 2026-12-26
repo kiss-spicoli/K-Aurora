@@ -15727,7 +15727,17 @@ impl Backend {
         result
     }
 
-    fn render_view_inner(&mut self, packet: FramePacket) -> FrameResult {
+    fn render_view_inner(&mut self, mut packet: FramePacket) -> FrameResult {
+        // TEST BRANCH ONLY: before the retries, which read the frame's
+        // settings. `AURORA_TEST_GROW=1`: small from the start, the size of
+        // the settings asked when the hold begins
+        let grow = std::env::var_os("AURORA_TEST_GROW").is_some();
+        if std::env::var_os("AURORA_TEST_ATLAS_HOLD").is_some() && crate::gpu_alloc::test_atlas_hold().0 != grow {
+            packet.settings.shadow_resolution = crate::gpu_alloc::test_atlas_size(packet.settings.shadow_resolution);
+        }
+        if std::env::var_os("AURORA_TEST_PROBE_HOLD").is_some() && crate::gpu_alloc::test_probe_hold().0 != grow {
+            packet.settings.probe_slots = if packet.settings.probe_slots == 16 { 32 } else { 16 };
+        }
         // (here, not in `render`: the eyes' backends of VR are made, and
         // can be refused, like the window's)
         // (the remake makes a whole renderer on this thread, pipelines
@@ -15923,14 +15933,6 @@ impl Backend {
         // (and when a shader path is needed again or has gone unused,
         // `paths_wanted`)
         // (a test remake is due though no setting changed)
-        // TEST BRANCH ONLY
-        let mut settings = settings;
-        if crate::gpu_alloc::test_atlas_hold().0 {
-            settings.shadow_resolution = crate::gpu_alloc::test_atlas_size(settings.shadow_resolution);
-        }
-        if crate::gpu_alloc::test_probe_hold().0 {
-            settings.probe_slots = if settings.probe_slots == 16 { 32 } else { 16 };
-        }
         if settings != self.settings
             || crate::gpu_alloc::remake_due()
             || self.pipeline_build.is_some()
