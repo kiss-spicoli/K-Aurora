@@ -118,6 +118,18 @@ pub fn try_texture(
     bytes: u64,
     integrated: bool,
 ) -> Result<(wgpu::Texture, wgpu::TextureView), String> {
+    try_sized_texture(device, desc, view, bytes, integrated).map(|(texture, view, _)| (texture, view))
+}
+
+/// As [`try_texture`], with what it takes on the card: `bytes`, unless the
+/// driver has told better.
+pub fn try_sized_texture(
+    device: &wgpu::Device,
+    desc: &wgpu::TextureDescriptor,
+    view: &wgpu::TextureViewDescriptor,
+    mut bytes: u64,
+    integrated: bool,
+) -> Result<(wgpu::Texture, wgpu::TextureView, u64), String> {
     if let Some(e) = injected_failure(bytes) {
         return Err(e);
     }
@@ -127,7 +139,10 @@ pub fn try_texture(
     // wgpu's blocks, as when the driver refuses it there (the blocks may
     // still have room)
     let texture = match crate::dedicated::texture(device, desc, integrated) {
-        Some(Ok(texture)) => texture,
+        Some(Ok((texture, size))) => {
+            bytes = size;
+            texture
+        }
         Some(Err(e)) => {
             log::debug!("texture '{}' in wgpu's memory blocks: {e}", desc.label.unwrap_or("?"));
             device.create_texture(desc)
@@ -138,7 +153,7 @@ pub fn try_texture(
     let view = texture.create_view(view);
     let invalid = pollster::block_on(invalid.pop());
     let oom = pollster::block_on(oom.pop());
-    refused(oom, invalid).map(|()| (texture, view))
+    refused(oom, invalid).map(|()| (texture, view, bytes))
 }
 
 /// A bottom-level acceleration structure of the ray tracer, or why it could
@@ -860,6 +875,12 @@ pub struct Refusals {
     /// a wait of their own: large, so their refusals must not keep the
     /// other extras waiting, nor theirs keep these from being tried.
     blend_order: Backoff,
+    /// The shadow atlas and the reflection probes asked again after a
+    /// refusal, each with a wait of its own: they are tried first in a
+    /// frame, and one that stays refused would keep the other and the
+    /// extras waiting while they fit.
+    shadow_atlas: Backoff,
+    probes: Backoff,
     /// When a render target or a required target was last refused
     /// ([`Self::required_quiet`]).
     required_refused: Option<Instant>,
@@ -919,9 +940,22 @@ impl Refusals {
 
     /// No render target or required target refused for `quiet`: a large
     /// extra that may be what left them no room waits that long after
-    /// (`Targets::water_copy`), so they are made first.
+    /// (`Targets::water_copy`, [`Self::late_sets_ready`]), so they are made
+    /// first.
     pub fn required_quiet(&self, now: Instant, quiet: std::time::Duration) -> bool {
         self.required_refused.is_none_or(|at| now.duration_since(at) >= quiet)
+    }
+
+    /// A shadow atlas or a set of reflection probes refused earlier may be
+    /// asked for again, once its own wait is over too: not while the render
+    /// targets are refused, nor for `quiet` after, since it would take the
+    /// room they need and nothing gives it back. One smaller than the set
+    /// kept (`shrinks`) does not wait for them: made, it gives them room.
+    /// None is asked for while a photo or a film is drawn (`capturing`),
+    /// which would restart the probes in the middle of it. Nothing is
+    /// forgotten meanwhile: it is asked for after.
+    pub fn late_sets_ready(&self, now: Instant, quiet: std::time::Duration, capturing: bool, shrinks: bool) -> bool {
+        !capturing && (shrinks || (!self.targets && self.required_quiet(now, quiet)))
     }
 
     /// The last refusal of a render target or required target `old` knew
@@ -961,6 +995,28 @@ impl Refusals {
     /// Their outcome, as [`Self::extra`]'s but on their own wait.
     pub fn blend_order(&mut self, refused: bool, now: Instant) -> bool {
         extra_outcome(&mut self.blend_order, refused, now)
+    }
+
+    /// The shadow atlas may be asked for again (`Self::shadow_atlas`).
+    pub fn shadow_atlas_ready(&self, now: Instant) -> bool {
+        self.shadow_atlas.ready(now)
+    }
+
+    /// The outcome of the shadow atlas, as [`Self::extra`]'s but on its
+    /// own wait.
+    pub fn shadow_atlas(&mut self, refused: bool, now: Instant) -> bool {
+        extra_outcome(&mut self.shadow_atlas, refused, now)
+    }
+
+    /// The reflection probes may be asked for again (`Self::probes`).
+    pub fn probes_ready(&self, now: Instant) -> bool {
+        self.probes.ready(now)
+    }
+
+    /// The outcome of the reflection probes, as [`Self::extra`]'s but on
+    /// their own wait.
+    pub fn probes(&mut self, refused: bool, now: Instant) -> bool {
+        extra_outcome(&mut self.probes, refused, now)
     }
 }
 
@@ -1426,6 +1482,26 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn the_atlas_and_the_probes_each_wait_on_their_own() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut r = Refusals::default();
+        // the atlas refused: only it waits
+        assert!(r.shadow_atlas(true, t0), "said the first time");
+        assert!(!r.shadow_atlas_ready(t0 + s(1)));
+        assert!(r.probes_ready(t0 + s(1)));
+        assert!(r.extras_ready(t0 + s(1)));
+        // the probes refused: the extras still do not wait
+        assert!(r.probes(true, t0 + s(1)));
+        assert!(!r.probes_ready(t0 + s(2)));
+        assert!(r.shadow_atlas_ready(t0 + s(2)));
+        assert!(r.extras_ready(t0 + s(2)));
+        // an extra made does not end the wait of either
+        assert!(!r.extra(false, t0 + s(2)));
+        assert!(!r.probes_ready(t0 + s(2)));
+    }
+
+    #[test]
     fn a_large_extra_waits_after_a_required_refusal() {
         let t0 = Instant::now();
         let s = Duration::from_secs;
@@ -1448,6 +1524,34 @@ pub(crate) mod tests {
         fresh.keep_required(&r);
         assert!(!fresh.required_quiet(t0 + s(100), s(60)));
         assert!(fresh.required_quiet(t0 + s(130), s(60)));
+    }
+
+    #[test]
+    fn the_atlas_and_the_probes_let_the_targets_and_a_capture_go_first() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut r = Refusals::default();
+        // both refused, their waits over
+        r.shadow_atlas(true, t0);
+        r.probes(true, t0);
+        assert!(r.shadow_atlas_ready(t0 + s(5)) && r.probes_ready(t0 + s(5)));
+        let ready = |r: &Refusals, at, capturing, shrinks| r.late_sets_ready(t0 + s(at), s(60), capturing, shrinks);
+        assert!(ready(&r, 5, false, false));
+        // a resize whose targets are refused, then made in the room the old
+        // ones left: that room stays theirs for the whole quiet
+        r.targets_failed(t0 + s(5));
+        assert!(!ready(&r, 5, false, false));
+        // (still refused after a minute without a frame: the targets first)
+        assert!(!ready(&r, 300, false, false));
+        // a smaller set gives them room: it does not wait for them
+        assert!(ready(&r, 5, false, true));
+        r.targets_made();
+        assert!(!ready(&r, 64, false, false));
+        assert!(ready(&r, 65, false, false));
+        // a long film holds them, and they are due at once after it
+        assert!(!ready(&r, 3600, true, false) && !ready(&r, 3600, true, true));
+        assert!(ready(&r, 3600, false, false));
+        assert!(r.shadow_atlas_ready(t0 + s(3600)) && r.probes_ready(t0 + s(3600)));
     }
 
     #[test]
