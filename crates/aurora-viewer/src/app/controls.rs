@@ -36,7 +36,7 @@ impl App {
         let flight = self.snapshots.ui.free;
         let view = View {
             zoom: self.camera.zoom_fraction(),
-            roll: self.camera.roll,
+            roll: self.lens_roll(),
             preset: self.settings.camera.preset,
             shots: &self.settings.camera_shots,
             views: &self.settings.camera_views,

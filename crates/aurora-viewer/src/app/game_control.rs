@@ -490,8 +490,9 @@ impl App {
     fn game_control_camera(&mut self, a: &actions::AgentActions, dt: f32) {
         let dt = dt.clamp(0.0, 0.2);
         if a.zoom != 0.0 {
-            let range = crate::camera::FOV_RANGE;
-            let fov = self.lens_fov() * ZOOM_BASE.powf(-a.zoom * dt);
+            let now = self.lens_fov();
+            let range = crate::camera::range_from(&crate::camera::FOV_RANGE, now);
+            let fov = now * ZOOM_BASE.powf(-a.zoom * dt);
             self.set_lens_fov(fov.clamp(*range.start(), *range.end()));
         }
         if a.scroll != 0.0 {

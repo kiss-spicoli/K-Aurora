@@ -766,8 +766,8 @@ impl App {
     /// The live camera and its restrictions, for the window and the strip.
     pub(super) fn director_live(&self) -> ui::director::Live {
         ui::director::Live {
-            fov: self.settings.camera.fov,
-            roll: self.camera.roll,
+            fov: self.lens_fov(),
+            roll: self.lens_roll(),
             free: self.camera.free().is_some(),
             free_speed: self.snapshots.ui.free.speed,
             // (the lens is the user's under @setcam too, bounded by the fov

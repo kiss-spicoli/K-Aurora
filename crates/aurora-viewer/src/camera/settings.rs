@@ -708,6 +708,13 @@ pub const FOV_RANGE: std::ops::RangeInclusive<f32> = 0.17..=2.97;
 /// same setting, and Aurora has one.
 pub const SMOOTHING_RANGE: std::ops::RangeInclusive<f32> = 0.0..=300.0;
 
+/// `range`, reaching as far as `now`: a lens already outside it (a restored
+/// Scene's, the zoom shortcuts') is not pulled into it by a step the other
+/// way.
+pub fn range_from(range: &std::ops::RangeInclusive<f32>, now: f32) -> std::ops::RangeInclusive<f32> {
+    range.start().min(now)..=range.end().max(now)
+}
+
 impl CameraSettings {
     pub fn camera_offset(&self) -> Vec3 {
         Vec3::from(self.camera_offset)

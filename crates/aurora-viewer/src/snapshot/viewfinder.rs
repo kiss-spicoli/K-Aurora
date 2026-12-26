@@ -1324,6 +1324,10 @@ mod tests {
         assert_eq!(step_focal(50.0, 1, 10.0..=135.0), 53.0);
         assert_eq!(step_focal(10.0, -1, 10.0..=135.0), 10.0);
         assert_eq!(step_focal(12.0, 1, 10.0..=135.0), 13.0);
+        // a lens outside the dial's range never steps the wrong way
+        for (mm, dir, next) in [(229.0, 1, 229.0), (229.0, -1, 216.0), (6.0, -1, 6.0), (6.0, 1, 7.0)] {
+            assert_eq!(step_focal(mm, dir, crate::camera::range_from(&(10.0..=135.0), mm)), next);
+        }
         assert_eq!(step_distance(95.0, 1), FAR);
         assert_eq!(step_distance(FAR, -1), 90.0);
         assert_eq!(step_distance(0.3, -1), MIN_FOCUS);

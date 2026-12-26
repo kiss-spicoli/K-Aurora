@@ -809,7 +809,7 @@ impl App {
         match dial {
             Dial::Focal => {
                 let mm = crate::snapshot::focal_of_fov(self.lens_fov());
-                let next = vf::step_focal(mm, dir, crate::ui::snapshot::FOCAL_RANGE);
+                let next = vf::step_focal(mm, dir, crate::camera::range_from(&crate::ui::snapshot::FOCAL_RANGE, mm));
                 self.set_lens_fov(crate::snapshot::fov_of_focal(next));
             }
             // past the last stop, all sharp (the photo's depth of field off), and back
@@ -1260,17 +1260,21 @@ impl App {
         }
         let mut v = std::mem::take(&mut self.snapshots.vf);
         let mut panel = std::mem::take(&mut self.snapshots.ui);
+        let mut turned = fov;
         let outs = v.show(
             ctx,
             p,
             &mut self.settings.snapshot,
             &mut panel,
-            &mut self.settings.camera.fov,
+            &mut turned,
             crate::camera::DEFAULT_FOV,
             &frame,
             view,
         );
         drop(frame);
+        if turned != fov {
+            self.set_lens_fov(turned);
+        }
         self.snapshots.vf = v;
         self.snapshots.ui = panel;
         let blocked = self.vf_framing_blocked();

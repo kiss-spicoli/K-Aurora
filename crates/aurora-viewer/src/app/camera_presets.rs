@@ -69,10 +69,10 @@ impl App {
         };
         if include.lens {
             shot.lens = Some(Lens {
-                fov: self.settings.camera.fov,
+                fov: self.lens_fov(),
                 dof: self.settings.snapshot.dof.clone(),
                 exposure: self.snapshots.ui.light.exposure,
-                tilt: self.camera.roll.to_degrees(),
+                tilt: self.lens_roll().to_degrees(),
             });
         }
         if include.looks {
@@ -208,7 +208,13 @@ impl App {
         // the lens first: the anchor's view is framed with its field of view
         if let Some(lens) = &shot.lens {
             self.world.rlva.user_chose_fov();
-            self.settings.camera.fov = lens.fov;
+            // a restored Scene ends with a preset that places the camera; one
+            // that does not changes the Scene's own lens
+            if shot.anchor.is_none() {
+                self.set_lens_fov(lens.fov);
+            } else {
+                self.settings.camera.fov = lens.fov;
+            }
             self.settings.snapshot.dof = lens.dof.clone();
             // the photo's own, while the photo mode is open
             self.snapshots.ui.light.exposure = lens.exposure;
@@ -230,7 +236,11 @@ impl App {
         // the tilt after the anchor: placing the camera on the avatar levels it
         if let Some(lens) = &shot.lens {
             let max = crate::snapshot::viewfinder::ROLL_MAX;
-            self.camera.roll = lens.tilt.clamp(-max, max).to_radians();
+            let roll = lens.tilt.clamp(-max, max).to_radians();
+            match self.camera.held_mut().filter(|_| shot.anchor.is_none()) {
+                Some(held) => held.roll = roll,
+                None => self.camera.roll = roll,
+            }
         }
         // the studio lights around what holds the camera now; those of a
         // place or an object that is not there stay where they are
