@@ -426,6 +426,9 @@ struct Fade {
 /// The environment slots and the transition state.
 #[derive(Debug, Default)]
 pub struct EnvSelector {
+    /// The sky and water as the person last changed them.
+    changed_sky: Option<SkyFrame>,
+    changed_water: Option<WaterFrame>,
     pub rlva_locked: bool,
     local: Option<LocalEnv>,
     /// A saved look's water waiting for the sky it goes over to be shown.
@@ -662,6 +665,7 @@ impl EnvSelector {
         // an edited sky without an asset: "Personal lighting" edits it next
         self.photo_yield(SettingsKind::Sky);
         self.apply_sky(LocalOrigin::Personal(rights), sky);
+        self.changed_sky = self.personal_sky();
     }
 
     /// The sky a saved look kept (only full rights skies are stored), over a
@@ -965,6 +969,7 @@ impl EnvSelector {
         }
         self.photo_yield(SettingsKind::Water);
         self.apply_water(LocalOrigin::Inherited(rights), water);
+        self.changed_water = self.local.as_ref().and_then(|l| l.water.map(|w| w.1));
     }
 
     /// The rights of the sky or water `current` returns (what a snapshot
@@ -1497,9 +1502,21 @@ impl EnvSelector {
         }
         *sky = s;
         *origin = LocalOrigin::Personal(origin.rights());
+        self.changed_sky = Some(s);
         self.drop_preset();
         self.note_local_choice();
         true
+    }
+
+    /// The rights of the sky and of the water the person changed, while
+    /// that change is still the local one.
+    pub fn changed_rights(&self) -> (Option<SourceRights>, Option<SourceRights>) {
+        let Some(local) = &self.local else {
+            return (None, None);
+        };
+        let sky = local.sky.filter(|(_, sky)| self.changed_sky == Some(*sky));
+        let water = local.water.filter(|(_, water)| self.changed_water == Some(*water));
+        (sky.map(|s| s.0.rights()), water.map(|w| w.0.rights()))
     }
 
     /// The local fixed sky, if any ("Personal lighting" shows it).
@@ -2970,6 +2987,40 @@ pub(super) mod tests {
         assert!(!sel.photo_chosen() && !sel.local_is_reference());
         sel.unkeep_photo(aside);
         assert!(sel.photo_chosen() && sel.local_is_reference());
+    }
+
+    #[test]
+    fn only_a_change_is_reported_with_the_rights_it_has() {
+        let mut sel = arrived(1.1);
+        sel.capture_personal();
+        assert_eq!(sel.changed_rights(), (None, None), "opening is no change");
+        assert!(sel.edit_personal(|sky| {
+            sky.gamma = 2.0;
+            true
+        }));
+        assert!(sel.changed_rights().0.is_some() && sel.changed_rights().1.is_none());
+
+        // applied to oneself from an editor with restricted rights
+        let restricted = SourceRights::Flags(crate::world::env_edit::FLAG_NOTRANS);
+        let (sky, water) = sel.current();
+        sel.apply_local_sky(sky, restricted);
+        sel.apply_local_water(water, restricted);
+        assert_eq!(sel.changed_rights(), (Some(restricted), Some(restricted)));
+    }
+
+    /// The sky and water changed under the Reference are the Reference's
+    /// side's, with every right: a look keeps them.
+    #[test]
+    fn a_change_under_the_reference_may_be_kept() {
+        let mut sel = arrived(1.1);
+        sel.take_reference(0);
+        assert!(sel.edit_personal(|sky| {
+            sky.gamma = 2.0;
+            true
+        }));
+        let water = sel.current().1;
+        sel.apply_local_water(water, SourceRights::Flags(0));
+        assert_eq!(sel.changed_rights(), (Some(SourceRights::Flags(0)), Some(SourceRights::Flags(0))));
     }
 
     #[test]

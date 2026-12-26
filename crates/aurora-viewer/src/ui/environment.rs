@@ -180,6 +180,8 @@ pub struct EnvironmentUi {
     /// The Calibration Reference's state, named while it is on (set by the
     /// app).
     pub reference: crate::looks::ReferenceState,
+    /// A changed sky, water that a look cannot keep (set by the app).
+    pub unkept: (bool, bool),
     /// `AURORA_DEMO_WEATHER_WINDOW` was looked at (once, at the start).
     demo_weather_done: bool,
 }
@@ -235,6 +237,7 @@ impl EnvironmentUi {
         .help(aurora_i18n::tr!("ui-environment-choose-a-sky-water-or-day-cycle-from-your"))
         .show(ctx, p, open, |ui| {
             reference_line(ui, p, self.reference);
+            unkept_warning(ui, p, self.unkept);
             let mut weather_open = self.weather_open;
             self.selector_body(
                 ui,
@@ -525,6 +528,7 @@ impl EnvironmentUi {
         .help(aurora_i18n::tr!("ui-environment-adjusts-the-sky-for-your-view-only-other-people"))
         .show(ctx, p, open, |ui| {
             reference_line(ui, p, self.reference);
+            unkept_warning(ui, p, self.unkept);
             let Some(mut s) = eep.personal_sky() else {
                 ui.label(
                     RichText::new(aurora_i18n::tr!("ui-environment-no-local-sky-to-edit"))
@@ -1238,6 +1242,23 @@ pub(crate) fn colour_names() -> [&'static str; 4] {
         aurora_i18n::tr!("ui-weather-northern-lights-red"),
         aurora_i18n::tr!("ui-weather-northern-lights-aurora"),
     ]
+}
+
+/// The rule a sky or water without full permissions is left out by.
+pub const PERMISSIONS_RULE: &str = "https://github.com/kiss-spicoli/K-Aurora/blob/main/AGENTS.md#creators-permissions";
+
+/// Said from the first change to a sky or water that no look can keep: what
+/// is left out, why, and the rule.
+pub(crate) fn unkept_warning(ui: &mut egui::Ui, p: &Palette, (sky, water): (bool, bool)) {
+    if sky {
+        ui.label(RichText::new(aurora_i18n::tr!("looks-unkept-sky")).size(12.0).color(p.warn));
+    }
+    if water {
+        ui.label(RichText::new(aurora_i18n::tr!("looks-unkept-water")).size(12.0).color(p.warn));
+    }
+    if sky || water {
+        ui.hyperlink_to(aurora_i18n::tr!("looks-unkept-rule"), PERMISSIONS_RULE);
+    }
 }
 
 /// The state of the Calibration Reference, while it is on.

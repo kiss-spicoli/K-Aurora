@@ -198,7 +198,7 @@ mod tests {
         let (name, left_out) = import(&bytes, &s, &mut store).unwrap();
         assert_eq!((name.as_str(), left_out.len()), ("Mine (2)", 0));
         let found = compare(&s, &store, "Mine", Some(&name)).unwrap();
-        assert!(found.rows.is_empty() && !found.skies_differ && !found.waters_differ, "{found:?}");
+        assert!(found.rows.is_empty(), "{found:?}");
         assert_eq!(kept(&s, &store, &name), kept(&s, &store, "Mine"));
     }
 

@@ -16,6 +16,7 @@ use crate::settings::Settings;
 use crate::world::eep::{SkyFrame, WaterFrame};
 use serde_json::{Map, Value};
 use store::{LookFile, Store};
+use uuid::Uuid;
 
 /// The version of the Reference a look saved now is a difference from: these
 /// values and [`reference_environment`]. A change to what either shows is a
@@ -238,7 +239,7 @@ pub struct SavedLook {
 
 /// May settings with these flags be stored: copy, modify and transfer (the
 /// strictest rule of AGENTS.md section 2). False with the rights unknown.
-fn full_rights(flags: Option<u32>) -> bool {
+pub fn full_rights(flags: Option<u32>) -> bool {
     flags.is_some_and(|flags| {
         let rights = crate::world::env_edit::Rights::from_flags(flags);
         rights.save && rights.copy && rights.modify && rights.transfer
@@ -246,10 +247,10 @@ fn full_rights(flags: Option<u32>) -> bool {
 }
 
 /// The sky to store in a look, None when it may not be kept: without full
-/// rights, or a classic sky (no probe ambiance). `flags` are the settings
-/// flags of the shown sky's source.
+/// rights. `flags` are the settings flags of the shown sky's source. A
+/// classic sky (no probe ambiance) is kept as one.
 pub fn sky_to_keep(sky: &SkyFrame, flags: Option<u32>) -> Option<String> {
-    (full_rights(flags) && !sky.can_auto_adjust).then(|| aurora_llsd::to_notation(&sky.settings_llsd()))
+    full_rights(flags).then(|| aurora_llsd::to_notation(&sky.settings_llsd()))
 }
 
 /// The water to store in a look, under the sky's rights rule.
@@ -449,11 +450,6 @@ pub fn written(s: &mut Settings, store: &mut Store) -> (Vec<store::Done>, bool) 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Compared {
     pub rows: Vec<differences::Row>,
-    /// The skies they were saved with are not the same.
-    pub skies_differ: bool,
-    pub waters_differ: bool,
-    /// One holds My Lights on and the other off (the Reference: off).
-    pub lights_differ: bool,
     /// The sky, the water the first look lacks ([`not_kept`]).
     pub not_kept: (bool, bool),
 }
@@ -466,25 +462,19 @@ pub fn compare(s: &Settings, store: &Store, name: &str, other: Option<&str>) -> 
     let right = other.map(|other| stated(s, store, other)).transpose()?;
     let mut rows = differences::rows(&left.base, &left.side, right.as_ref().map(|look| &look.side));
     rows.extend(frame_rows(&left, right.as_ref()));
-    // as frames: a texture id left out and the default one are the same
-    let (reference_sky, reference_water) = reference_environment();
-    let (sky, water) = left.frames();
-    let (skies_differ, waters_differ) = match &right {
-        Some(right) => {
-            let theirs = right.frames();
-            (sky != theirs.0, water != theirs.1)
-        }
-        // against the Reference a side that kept none is "not kept" instead
-        None => (sky.is_some_and(|s| s != reference_sky), water.is_some_and(|w| w != reference_water)),
-    };
     let lights = |look: &str| store.get(look).and_then(|look| look.my_lights_on);
     let theirs = other.map_or(Some(false), lights);
-    let lights_differ = lights(name).zip(theirs).is_some_and(|(a, b)| a != b);
+    if let Some((mine, theirs)) = lights(name).zip(theirs)
+        && mine != theirs
+    {
+        rows.push(differences::Row {
+            path: "my_lights_on".to_owned(),
+            left: Held::Value(mine.into()),
+            right: Held::Value(theirs.into()),
+        });
+    }
     Ok(Compared {
-        lights_differ,
         rows,
-        skies_differ,
-        waters_differ,
         not_kept: left.not_kept(),
     })
 }
@@ -497,36 +487,102 @@ fn frame_rows(left: &Stated, right: Option<&Stated>) -> Vec<differences::Row> {
     let mine = left.frames();
     let theirs = right.map_or((Some(reference_sky), Some(reference_water)), Stated::frames);
     let mut rows = Vec::new();
-    let mut add = |path: String, left: crate::demo_control::Reading, right: crate::demo_control::Reading| {
-        if let (Ok((left, _)), Ok((right, _))) = (left, right)
-            && !close(&left, &right)
-        {
-            rows.push(differences::Row {
-                path,
-                left: Held::Value(left),
-                right: Held::Value(right),
-            });
-        }
-    };
-    if let (Some(a), Some(b)) = (mine.0, theirs.0) {
-        for field in crate::demo_control::SKY_FIELDS {
-            add(
-                format!("sky.{field}"),
-                crate::demo_control::get_sky(&a, field),
-                crate::demo_control::get_sky(&b, field),
-            );
-        }
+    // between two looks, a sky or water only one of them holds is listed
+    // too; against the Reference it is "not kept" instead
+    let both_looks = right.is_some();
+    match (mine.0, theirs.0) {
+        (Some(a), Some(b)) => value_rows(&mut rows, "sky", sky_values(&a), sky_values(&b)),
+        (Some(a), None) if both_looks => one_sided(&mut rows, "sky", sky_values(&a), true),
+        (None, Some(b)) if both_looks => one_sided(&mut rows, "sky", sky_values(&b), false),
+        _ => {}
     }
-    if let (Some(a), Some(b)) = (mine.1, theirs.1) {
-        for field in crate::demo_control::WATER_FIELDS {
-            add(
-                format!("water.{field}"),
-                crate::demo_control::get_water(&a, field),
-                crate::demo_control::get_water(&b, field),
-            );
-        }
+    match (mine.1, theirs.1) {
+        (Some(a), Some(b)) => value_rows(&mut rows, "water", water_values(&a), water_values(&b)),
+        (Some(a), None) if both_looks => one_sided(&mut rows, "water", water_values(&a), true),
+        (None, Some(b)) if both_looks => one_sided(&mut rows, "water", water_values(&b), false),
+        _ => {}
     }
     rows
+}
+
+/// One value of a sky or water. A picture is only compared: its id is never
+/// shown (AGENTS.md, creators' permissions).
+enum Part {
+    Value(Value),
+    /// The picture's id and the one a settings without its own has.
+    Picture(Uuid, Uuid),
+}
+
+fn sky_values(sky: &SkyFrame) -> Vec<(&'static str, Part)> {
+    use crate::world::eep;
+    let mut found: Vec<(&'static str, Part)> = crate::demo_control::SKY_FIELDS
+        .into_iter()
+        .filter_map(|field| Some((field, Part::Value(crate::demo_control::get_sky(sky, field).ok()?.0))))
+        .collect();
+    found.extend([
+        ("classic", Part::Value(sky.can_auto_adjust.into())),
+        ("dome_offset", Part::Value(f64::from(sky.dome_offset).into())),
+        ("dome_radius", Part::Value(f64::from(sky.dome_radius).into())),
+        ("glow_offset", Part::Value(f64::from(sky.glow.y).into())),
+        ("sun_picture", Part::Picture(sky.sun_id, Uuid::nil())),
+        ("moon_picture", Part::Picture(sky.moon_id, eep::DEFAULT_MOON_ID)),
+        ("cloud_picture", Part::Picture(sky.cloud_id, eep::DEFAULT_CLOUD_ID)),
+        ("rainbow_picture", Part::Picture(sky.rainbow_id, eep::DEFAULT_RAINBOW_ID)),
+        ("halo_picture", Part::Picture(sky.halo_id, eep::DEFAULT_HALO_ID)),
+    ]);
+    found
+}
+
+fn water_values(water: &WaterFrame) -> Vec<(&'static str, Part)> {
+    let mut found: Vec<(&'static str, Part)> = crate::demo_control::WATER_FIELDS
+        .into_iter()
+        .filter_map(|field| Some((field, Part::Value(crate::demo_control::get_water(water, field).ok()?.0))))
+        .collect();
+    found.push((
+        "normal_picture",
+        Part::Picture(water.normal_map, crate::world::eep::DEFAULT_WATER_NORMAL),
+    ));
+    found
+}
+
+/// The rows of the values two skies or waters do not hold alike.
+fn value_rows(rows: &mut Vec<differences::Row>, group: &str, a: Vec<(&str, Part)>, b: Vec<(&str, Part)>) {
+    for ((field, a), (_, b)) in a.into_iter().zip(b) {
+        let (left, right) = match (a, b) {
+            (Part::Value(a), Part::Value(b)) if !close(&a, &b) => (Held::Value(a), Held::Value(b)),
+            (Part::Picture(a, default), Part::Picture(b, _)) if a != b => {
+                let held = |id: Uuid| if id == default { Held::DefaultPicture } else { Held::OwnPicture };
+                let right = match held(b) {
+                    Held::OwnPicture if a != default => Held::OtherPicture,
+                    other => other,
+                };
+                (held(a), right)
+            }
+            _ => continue,
+        };
+        rows.push(differences::Row {
+            path: format!("{group}.{field}"),
+            left,
+            right,
+        });
+    }
+}
+
+/// The rows of a sky or water only one side holds (`left`: the first).
+fn one_sided(rows: &mut Vec<differences::Row>, group: &str, values: Vec<(&str, Part)>, left: bool) {
+    for (field, part) in values {
+        let held = match part {
+            Part::Value(value) => Held::Value(value),
+            Part::Picture(id, default) if id == default => Held::DefaultPicture,
+            Part::Picture(..) => Held::OwnPicture,
+        };
+        let (a, b) = if left { (held, Held::NotSaved) } else { (Held::NotSaved, held) };
+        rows.push(differences::Row {
+            path: format!("{group}.{field}"),
+            left: a,
+            right: b,
+        });
+    }
 }
 
 /// Sky and water values alike but for rounding (an angle set rebuilds the
@@ -970,7 +1026,7 @@ mod tests {
     }
 
     #[test]
-    fn a_sky_is_kept_only_with_full_rights_and_an_ambiance() {
+    fn a_sky_is_kept_only_with_full_rights() {
         let mut store = memory();
         use crate::world::env_edit::{FLAG_NOCOPY, FLAG_NOMOD, FLAG_NOSAVE, FLAG_NOTRANS};
         let (sky, _) = reference_environment();
@@ -980,11 +1036,14 @@ mod tests {
         assert_eq!(sky_to_keep(&sky, None), None);
         let classic = SkyFrame {
             can_auto_adjust: true,
+            probe_ambiance: 0.0,
             ..sky
         };
-        assert_eq!(sky_to_keep(&classic, Some(0)), None);
-
         let s = Settings::default();
+        save(&s, &mut store, "Classic", sky_to_keep(&classic, Some(0)), None);
+        let back = kept(&s, &store, "Classic").0.expect("the classic sky");
+        assert!(back.can_auto_adjust && back.probe_ambiance == 0.0);
+
         save(&s, &mut store, "Sky", sky_to_keep(&sky, Some(0)), None);
         let back = kept(&s, &store, "Sky").0.expect("the stored sky");
         assert_eq!((back.probe_ambiance, back.can_auto_adjust), (sky.probe_ambiance, false));
@@ -1148,13 +1207,64 @@ mod tests {
         save(&s, &mut store, "Wet", None, water_to_keep(&water, Some(0)));
         assert_eq!(not_kept(&s, &store, "Wet"), (true, false));
         assert_eq!(kept(&s, &store, "Wet"), (None, Some(water)));
-        assert!(compare(&s, &store, "Bare", Some("Wet")).unwrap().waters_differ);
+        let rows = compare(&s, &store, "Bare", Some("Wet")).unwrap().rows;
+        let density = rows.iter().find(|row| row.path == "water.fog_density").expect("the water row");
+        assert_eq!(density.left, Held::NotSaved);
+        assert!(matches!(density.right, Held::Value(_)));
         // the Reference's own sky and water are the look's `reference_sky`
         set_reference(&mut s, true);
         save(&s, &mut store, "Plain", None, None);
         assert_eq!(not_kept(&s, &store, "Plain"), (false, false));
         let old: LookFile = serde_json::from_str(r#"{"format":1,"name":"Old","base":1,"differences":{}}"#).unwrap();
         assert_eq!(old.water, None);
+    }
+
+    #[test]
+    fn every_sky_and_water_value_that_differs_has_a_row_and_no_picture_id() {
+        let (sky, water) = reference_environment();
+        let other = Uuid::from_u128(7);
+        let changed = SkyFrame {
+            can_auto_adjust: true,
+            dome_offset: 0.5,
+            dome_radius: 100.0,
+            glow: sky.glow + glam::Vec3::Y,
+            sun_id: other,
+            moon_id: other,
+            cloud_id: other,
+            rainbow_id: other,
+            halo_id: other,
+            gamma: 2.0,
+            ..sky
+        };
+        let mut rows = Vec::new();
+        value_rows(&mut rows, "sky", sky_values(&sky), sky_values(&changed));
+        value_rows(
+            &mut rows,
+            "water",
+            water_values(&water),
+            water_values(&WaterFrame {
+                normal_map: other,
+                ..water
+            }),
+        );
+        let paths: Vec<&str> = rows.iter().map(|row| row.path.as_str()).collect();
+        for path in [
+            "sky.classic",
+            "sky.dome_offset",
+            "sky.dome_radius",
+            "sky.glow_offset",
+            "sky.sun_picture",
+            "sky.moon_picture",
+            "sky.cloud_picture",
+            "sky.rainbow_picture",
+            "sky.halo_picture",
+            "sky.gamma",
+            "water.normal_picture",
+        ] {
+            assert!(paths.contains(&path), "{path}: {paths:?}");
+        }
+        assert_eq!(rows.len(), 11);
+        assert!(!format!("{rows:?}").contains(&other.to_string()));
     }
 
     #[test]

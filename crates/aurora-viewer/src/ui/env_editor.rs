@@ -241,6 +241,13 @@ impl EnvEditorUi {
             if self.not_drawn {
                 ui.label(RichText::new(aurora_i18n::tr!("looks-editor-not-drawn")).color(p.warn));
             }
+            let unkept = self.dirty
+                && self
+                    .doc
+                    .as_ref()
+                    .is_some_and(|doc| !crate::looks::full_rights(self.rights.source_flags(doc.flags())));
+            // a look keeps a sky and a water, never a day cycle
+            crate::ui::environment::unkept_warning(ui, p, (unkept && kind == SettingsKind::Sky, unkept && kind == SettingsKind::Water));
             self.top_row(ui, p, inv, kind, &mut out);
             ui.add_space(4.0);
             if self.doc.is_none() || self.loading.is_some() {

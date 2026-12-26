@@ -161,6 +161,13 @@ pub enum Held {
     Unreadable,
     /// Stated by the look and not loaded: a look holds it still.
     Still,
+    /// The side keeps no sky or water.
+    NotSaved,
+    /// A sky's or water's picture: the usual one, one of its own, or one of
+    /// its own that is not the other side's.
+    DefaultPicture,
+    OwnPicture,
+    OtherPicture,
 }
 
 impl From<Option<&Value>> for Held {

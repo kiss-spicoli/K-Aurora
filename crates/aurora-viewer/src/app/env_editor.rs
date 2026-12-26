@@ -91,7 +91,7 @@ impl App {
     }
 
     /// The rights the editor's settings keep once applied to oneself.
-    fn env_editor_source_rights(&self) -> SourceRights {
+    pub(super) fn env_editor_source_rights(&self) -> SourceRights {
         let flags = self.env_editor.doc.as_ref().map_or(0, SettingsDoc::flags);
         self.env_editor
             .rights

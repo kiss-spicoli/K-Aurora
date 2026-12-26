@@ -23,6 +23,8 @@ pub struct State {
     pub not_kept: (bool, bool),
     /// The Reference's state (set by the app).
     pub reference: crate::looks::ReferenceState,
+    /// A changed sky, water that a look cannot keep (set by the app).
+    pub unkept: (bool, bool),
     /// What the last save, load or delete could not do (set by the app).
     pub notice: Option<String>,
     /// The saved look whose differences are shown.
@@ -86,6 +88,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
         }
     }
     ui.label(state.reference.name());
+    crate::ui::environment::unkept_warning(ui, p, state.unkept);
     ui.weak(aurora_i18n::tr!("looks-reference-hint"));
     ui.add_space(8.0);
     widgets::divider(ui, p);
@@ -255,8 +258,22 @@ fn environment_words() -> impl Iterator<Item = (String, String)> {
         ("wave1", tr!("ui-env-editor-large-wave").to_string()),
         ("wave2", tr!("ui-env-editor-small-wave").to_string()),
     ];
+    let more = [
+        ("sky.classic", tr!("looks-row-classic-sky").to_string()),
+        ("sky.dome_offset", tr!("looks-row-dome-offset").to_string()),
+        ("sky.dome_radius", tr!("looks-row-dome-radius").to_string()),
+        ("sky.glow_offset", tr!("looks-row-glow-offset").to_string()),
+        ("sky.sun_picture", tr!("looks-row-sun-picture").to_string()),
+        ("sky.moon_picture", tr!("looks-row-moon-picture").to_string()),
+        ("sky.cloud_picture", tr!("looks-row-cloud-picture").to_string()),
+        ("sky.rainbow_picture", tr!("looks-row-rainbow-picture").to_string()),
+        ("sky.halo_picture", tr!("looks-row-halo-picture").to_string()),
+        ("water.normal_picture", tr!("looks-row-water-picture").to_string()),
+        ("my_lights_on", tr!("looks-row-my-lights").to_string()),
+    ];
     let sky = sky.into_iter().map(|(field, label)| (format!("sky.{field}"), label));
     sky.chain(water.into_iter().map(|(field, label)| (format!("water.{field}"), label)))
+        .chain(more.into_iter().map(|(path, label)| (path.to_owned(), label)))
 }
 
 /// What the saved look `name` changes, against the Reference or another
@@ -335,21 +352,12 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
         }
     };
     not_kept(ui, found.not_kept);
-    if found.rows.is_empty() && !found.skies_differ && !found.waters_differ && !found.lights_differ {
+    if found.rows.is_empty() {
         ui.weak(aurora_i18n::tr!("looks-no-difference"));
     }
     crate::ui::scroll_area::ScrollArea::vertical()
         .auto_shrink([false, true])
         .show(ui, |ui| {
-            if found.lights_differ {
-                ui.weak(aurora_i18n::tr!("looks-lights-differ"));
-            }
-            if found.skies_differ {
-                ui.label(aurora_i18n::tr!("looks-skies-differ"));
-            }
-            if found.waters_differ {
-                ui.label(aurora_i18n::tr!("looks-waters-differ"));
-            }
             for row in &found.rows {
                 ui.label(state.words.get(&row.path).unwrap_or(&row.path));
                 for (side, value) in [(name, &row.left), (other.as_str(), &row.right)] {
@@ -362,12 +370,15 @@ fn differences(ui: &mut egui::Ui, p: &Palette, s: &Settings, store: &Store, stat
 
 /// A value as the list shows it.
 pub fn shown(held: &Held) -> String {
-    const LONGEST: usize = 40;
     let value = match held {
         Held::Value(value) => Some(value),
         Held::NotSet => None,
         Held::Unreadable => return aurora_i18n::tr!("looks-unreadable").to_string(),
         Held::Still => return aurora_i18n::tr!("looks-still").to_string(),
+        Held::NotSaved => return aurora_i18n::tr!("looks-not-in-look").to_string(),
+        Held::DefaultPicture => return aurora_i18n::tr!("looks-default-picture").to_string(),
+        Held::OwnPicture => return aurora_i18n::tr!("looks-own-picture").to_string(),
+        Held::OtherPicture => return aurora_i18n::tr!("looks-other-picture").to_string(),
     };
     match value {
         None => aurora_i18n::tr!("looks-not-set").to_string(),
@@ -382,12 +393,7 @@ pub fn shown(held: &Held) -> String {
             _ => n.to_string(),
         },
         Some(Value::String(text)) => text.clone(),
-        Some(other) => {
-            let text = other.to_string();
-            match text.char_indices().nth(LONGEST) {
-                Some((end, _)) => format!("{}…", &text[..end]),
-                None => text,
-            }
-        }
+        // whole: two long values that differ must not read alike
+        Some(other) => other.to_string(),
     }
 }
