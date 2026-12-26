@@ -6940,6 +6940,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PLANTS=1`, `far`, `dense` or `hedge[,<turn>]` | Linden trees and grass: every species near or far along the start view, a forest, or pines close to the eye that the view turns past |
 | `AURORA_DEMO_SOFT_SHADOWS=1`, `near` or `slope` | A pergola, a 14 m pole, a table, a thin post and a sphere on a pale receiving plate in a 35 degree sun, soft shadows on (`near`: at 0.4 of the distance) |
 | `AURORA_DEMO_BLEND_SHADOWS=1`, `behind`, `heads`, `heads-opaque` or `dense` | Alpha-blended panels in the sun (greenhouse pane, face and texture alpha), a nearly opaque pane before a shadow, heads with a blended or opaque cheek, or 400 greenhouse panes |
+| `AURORA_DEMO_SEE_THROUGH=white\|black\|pattern` | Boards under the water and behind see-through cards, 12, 30 and 60 m ahead of `35,60`: what the weather changes in what is seen through (#3611) |
 | `AURORA_DEMO_FEET=opaque` or `blend` | A shoe on each foot of our avatar and of the crowd, and two blocks on the ground (contact shadows) |
 | `AURORA_DEMO_LIGHTS=<n>` | Local light load: n small lights in the crowd |
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
@@ -7621,6 +7622,17 @@ both open states and the selection count. Capture at frame 620.
   in from the contact (a 5 degree sun did that at 0.25 and, at 1, lost the
   post's, the table legs' and the pergola legs' shadows). `slope` adds a
   ramp tilted 35 degrees away from the sun with a second post on it.
+- **`AURORA_DEMO_SEE_THROUGH=white|black|pattern`**: boards in the lagoon,
+  three rows 12, 30 and 60 m north of `35,60`: on the left under the water,
+  their tops 0.3, 1 and 2 m deep, on the right above it, bare and behind a
+  half see-through, a cut-out and a strand card. Two pictures of one view,
+  boards white and black, differ by what comes through; reflections and haze
+  are in both. With `AURORA_DEMO_CONTROL`, `boards white|black|pattern`
+  repaints them: `look reference on`, then the `weather.*` settings, `camera
+  move x_m=35 y_m=60 z_m=28` and `camera aim yaw_deg=0 pitch_deg=-10`. The
+  difference under the water must not grow with `weather.amount`. Eleven grey
+  boards south of the camera (`yaw_deg=180`), 0 to 100 %, give the light of a
+  pixel's value.
 - **`AURORA_DEMO_BLEND_SHADOWS=1|behind|heads|heads-opaque|dense`**: alpha-blended prims that cast
   sun shadows (`demo_blend_shadows.rs`), best from
   `AURORA_DEMO_POS="80,100"`. `1`: six 2 m panels lying 1.3 m above the

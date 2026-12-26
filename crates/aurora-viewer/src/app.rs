@@ -3243,6 +3243,10 @@ impl App {
                         Err(e) => control.answer(&format!("error get {key}: {e}")),
                     }
                 }
+                Command::Boards(boards) => {
+                    self.world.apply(crate::demo::see_through::scene(boards));
+                    control.answer(&format!("ok boards {boards:?}"));
+                }
                 Command::Capture(file) => {
                     if let Some((files, _)) = &mut self.capture {
                         control.answer(&format!("ok capture {}", file.display()));

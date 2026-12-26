@@ -6,7 +6,8 @@
 //! One command per line, answered in `<file>.out`:
 //! `set <dotted.path> <json>`, `sky <field> <json>`, `water <field> <json>`,
 //! `look ...` (where the looks are built), `camera aim ...`, `camera move ...`,
-//! `get <key>`, `capture <file.png>`, `quit`. `sky` sets one control of the
+//! `get <key>`, `boards white|black|pattern` (`demo_see_through.rs`),
+//! `capture <file.png>`, `quit`. `sky` sets one control of the
 //! Personal Lighting window. `camera` and `get` name the unit of every number
 //! (`yaw_deg=`, `x_m=`); see docs/TESTING.md, AURORA_DEMO_CONTROL.
 
@@ -34,6 +35,7 @@ pub enum Command {
     Water(String, serde_json::Value),
     Camera(CameraVerb),
     Get(Query),
+    Boards(crate::demo::see_through::Boards),
     Capture(PathBuf),
     Quit,
 }
@@ -176,6 +178,9 @@ fn parse(line: &str) -> Result<Command, String> {
         }
         "camera" => parse_camera(rest).map(Command::Camera),
         "get" => parse_get(rest).map(Command::Get),
+        "boards" => crate::demo::see_through::Boards::parse(rest)
+            .map(Command::Boards)
+            .ok_or_else(|| "boards white|black|pattern".to_owned()),
         "capture" if !rest.is_empty() => Ok(Command::Capture(rest.into())),
         "quit" => Ok(Command::Quit),
         _ => Err("unknown command".to_owned()),
