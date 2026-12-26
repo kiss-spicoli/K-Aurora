@@ -294,7 +294,11 @@ impl MyLightsUi {
             // nothing begun before goes on under the hold
             self.stop_editing();
             self.confirm = None;
-            self.cancel_picking(world);
+            // what the picker tried is taken back, as by its Cancel
+            if let Some((id, before)) = self.picking_for.take().filter(|_| self.picker.open) {
+                put_back(world, id, before);
+            }
+            self.picker.open = false;
         }
         self.pick_texture(ctx, p, world, images);
         if self.region != world.main_region {
@@ -723,21 +727,12 @@ impl MyLightsUi {
         }
     }
 
-    /// Whatever the open picker tried is taken back, as by its Cancel.
-    fn cancel_picking(&mut self, world: &mut World) {
-        if let Some((id, before)) = self.picking_for.take().filter(|_| self.picker.open) {
-            put_back(world, id, before);
-        }
-        self.picker.open = false;
-    }
-
-    /// The picker opens for the light `id`, unless it is open for it already;
-    /// what it tried on another light is taken back.
+    /// The picker opens for the light `id`, unless it is open for it already.
+    /// What was chosen for another light stays, as a studio light's does.
     fn pick_image(&mut self, world: &mut World, id: Uuid) {
         if self.picker.open && self.picking_for.is_some_and(|(of, _)| of == id) {
             return;
         }
-        self.cancel_picking(world);
         let Some(spot) = spot_of(world, id).cloned() else {
             return;
         };
@@ -1295,10 +1290,10 @@ mod tests {
     }
 
     /// The swatch clicked again keeps what Cancel gives back; another
-    /// light's swatch takes back what was tried on the first; an image
-    /// clicked in the window is a choice, which ends the picker.
+    /// light's swatch leaves the first its choice; an image clicked in the
+    /// window is a choice too, which ends the picker.
     #[test]
-    fn a_tried_image_is_taken_back_and_a_clicked_one_stays() {
+    fn the_picker_moves_between_lights_and_keeps_their_images() {
         use crate::ui::viewfinder::placed_lights::tests::{ITEM, studio};
         let mut picker = crate::ui::texture_picker::tests::PickerUi::new();
         let (mut world, _) = studio();
@@ -1308,7 +1303,7 @@ mod tests {
         };
         world.my_lights.lights.lights = vec![light(), light()];
         let ids = [0, 1].map(|n| world.my_lights.lights.lights[n].id);
-        let saved = world.my_lights.lights.clone();
+        let before = (Some(crate::scene::spot_images::DEFAULT), None);
         let mut window = MyLightsUi::default();
         let images = Default::default();
         window.pick_image(&mut world, ids[0]);
@@ -1320,12 +1315,11 @@ mod tests {
         try_blinds(&mut window, &mut world);
         assert_eq!(item(&world), Some(ITEM));
         window.pick_image(&mut world, ids[0]);
-        assert_eq!(item(&world), Some(ITEM), "the swatch again");
+        assert_eq!(window.picking_for, Some((ids[0], before)), "the swatch again");
         window.pick_image(&mut world, ids[1]);
-        assert_eq!(world.my_lights.lights, saved, "another light's swatch");
-        assert_eq!(window.picking_for.map(|(of, _)| of), Some(ids[1]));
+        assert_eq!(item(&world), Some(ITEM), "another light's swatch");
+        assert_eq!(window.picking_for, Some((ids[1], before)));
         window.pick_image(&mut world, ids[0]);
-        try_blinds(&mut window, &mut world);
         window.end_picking(ids[1]);
         assert!(window.picker.open, "not its light");
         window.end_picking(ids[0]);
