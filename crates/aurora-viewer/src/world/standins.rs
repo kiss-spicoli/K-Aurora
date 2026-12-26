@@ -76,6 +76,10 @@ pub struct Outfit {
     generation: u64,
 }
 
+fn on_the_move(animation: Uuid) -> bool {
+    [ANIM_WALK, ANIM_RUN, ANIM_FLY].contains(&animation)
+}
+
 #[derive(Debug)]
 pub struct StandIn {
     pub number: u32,
@@ -110,6 +114,8 @@ pub struct StandIn {
     held: Option<Arc<held::HeldPose>>,
     /// An animation it was asked to play while it stands.
     acting: Option<Uuid>,
+    /// When it last stopped walking, running or flying.
+    stopped: Option<Instant>,
     /// Where it was from us when we left, to arrive the same way.
     offset: Option<Vec3>,
     /// The camera view last had on it.
@@ -733,6 +739,7 @@ impl World {
             sim: None,
             held: None,
             acting: None,
+            stopped: None,
         });
         self.standins.last_number = number;
         let index = self.standins.list.len() - 1;
@@ -894,7 +901,25 @@ impl World {
         self.standins
             .by_id(id)
             .and_then(|s| s.playing.first())
-            .is_some_and(|a| [ANIM_WALK, ANIM_RUN, ANIM_FLY].contains(&a.id))
+            .is_some_and(|a| on_the_move(a.id))
+    }
+
+    /// Whether the stand-in `id` has stood long enough for a walk to have
+    /// eased out, so that what it shows is no stride.
+    pub fn standin_settled(&self, id: &Uuid) -> bool {
+        !self.standin_moving(id)
+            && self
+                .standins
+                .by_id(id)
+                .and_then(|s| s.stopped)
+                .is_none_or(|at| at.elapsed().as_secs() >= 1)
+    }
+
+    /// Tests: as if it had stopped `ago`.
+    #[cfg(test)]
+    pub(crate) fn standin_stopped_walking(&mut self, id: &Uuid, ago: std::time::Duration) {
+        let found = self.standins.list.iter_mut().find(|s| s.id == *id);
+        found.expect("listed").stopped = Instant::now().checked_sub(ago);
     }
 
     /// The adopted stand-in plays `animation` while it stands, or stops. False
@@ -934,6 +959,9 @@ impl World {
         // over the stand, which keeps the joints it leaves alone
         let acting = self.standins.list[index].acting.filter(|_| animation == ANIM_STAND);
         let wanted = || std::iter::once(animation).chain(acting);
+        if !on_the_move(animation) && self.standins.list[index].playing.first().is_some_and(|a| on_the_move(a.id)) {
+            self.standins.list[index].stopped = Some(Instant::now());
+        }
         let playing = &mut self.standins.list[index].playing;
         if !playing.iter().map(|a| a.id).eq(wanted()) {
             // one that carries on keeps its place
@@ -1042,6 +1070,7 @@ impl World {
                 sim: kept.sim,
                 held: kept.held.map(Arc::new),
                 acting: None,
+                stopped: None,
             });
             self.standins.last_number = self.standins.last_number.max(kept.number);
             if let Some(name) = kept.name {
@@ -1520,6 +1549,7 @@ mod tests {
                 sim: None,
                 held: None,
                 acting: None,
+                stopped: None,
             })
             .collect();
         assert_eq!(w.new_standin(false), Err(Refusal::Full));

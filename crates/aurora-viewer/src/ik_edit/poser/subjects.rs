@@ -203,16 +203,14 @@ impl Editor {
         self.keep_export_shown(&world.avatar_lib.rig);
         let subject = self.poser.subject;
         if world.is_standin(&subject) {
-            // on what it holds, once its skeleton is known. Else on what it
-            // shows, but not in mid-stride or while that eases out: the
-            // stride would be shown from then on
-            if world.standin_moving(&subject) {
-                self.poser.moved.insert(subject, std::time::Instant::now());
-            }
+            // on what it holds, once its skeleton is known, else on what it
+            // shows. Never in mid-stride, where the handles would be on the
+            // walking joints; with nothing held not while that eases out
+            // either, or the stride would be shown from then on
             let held = world.standin_held(&subject);
-            let settled = !world.standin_moving(&subject) && self.poser.moved.get(&subject).is_none_or(|at| at.elapsed().as_secs() >= 1);
             if !self.poser.sessions.contains_key(&subject)
-                && (held.is_some() || settled)
+                && !world.standin_moving(&subject)
+                && (held.is_some() || world.standin_settled(&subject))
                 && let Some(base) = base_for(subject)
             {
                 let shown = held::shown(world, subject);

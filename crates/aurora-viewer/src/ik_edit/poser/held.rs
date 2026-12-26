@@ -244,6 +244,11 @@ pub(super) fn loaded_onto(world: &World, id: Uuid, loaded: storage::Loaded, base
     let rig = &world.avatar_lib.rig;
     let model = Frame::subject(world, id)?.model;
     let now = world.standin_held(&id);
+    // with nothing held, the joints a file leaves alone come from what it
+    // shows: not from a stride
+    if now.is_none() && !world.standin_settled(&id) {
+        return None;
+    }
     let mut session = session(rig, base, now.as_deref(), shown(world, id))?;
     apply_loaded(rig, &mut session, loaded, model)?;
     keep(rig, &session, model)

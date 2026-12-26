@@ -72,11 +72,24 @@ pub fn load(path: &Path) -> Loaded {
     struct Head {
         version: u32,
     }
-    if serde_json::from_str::<Head>(&text).is_ok_and(|h| h.version > VERSION) {
+    let version = serde_json::from_str::<Head>(&text).map(|h| h.version);
+    if version.as_ref().is_ok_and(|v| *v > VERSION) {
         return Loaded::LeaveAlone;
     }
-    match serde_json::from_str(&text) {
-        Ok(saved) => Loaded::Ok(saved),
+    match serde_json::from_str::<Saved>(&text) {
+        // an older build shows nothing of a file this one has written: its
+        // own is kept beside, the first one of each version
+        Ok(saved) => {
+            let copy = path.with_extension(format!("v{}", saved.version));
+            if saved.version < VERSION
+                && !copy.exists()
+                && let Err(e) = std::fs::copy(path, &copy)
+            {
+                log::warn!("older stand-ins file not copied: {e}");
+                return Loaded::LeaveAlone;
+            }
+            Loaded::Ok(saved)
+        }
         Err(e) => {
             log::warn!("stand-ins file set aside: {e}");
             match std::fs::rename(path, path.with_extension("bad")) {
@@ -125,6 +138,22 @@ pub fn save(path: &Path, text: &str) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_older_file_is_kept_beside_before_it_is_written_over() {
+        let folder = crate::settings::account_dir(&uuid::Uuid::new_v4());
+        let file = path(&folder, "agni");
+        let older = r#"{"version":2,"last_number":7,"standins":[]}"#;
+        save(&file, older).expect("written");
+        assert!(matches!(load(&file), Loaded::Ok(s) if s.last_number == 7));
+        save(&file, r#"{"version":3,"last_number":8,"standins":[]}"#).expect("written");
+        assert!(matches!(load(&file), Loaded::Ok(s) if s.last_number == 8));
+        assert_eq!(std::fs::read_to_string(file.with_extension("v2")).expect("kept"), older);
+        assert!(!file.with_extension("v3").exists());
+        // not taken for another grid's file
+        assert!(others(&folder, "agni").is_empty());
+        let _ = std::fs::remove_dir_all(folder);
+    }
 
     #[test]
     fn a_bad_file_is_set_aside_and_a_newer_one_left() {
