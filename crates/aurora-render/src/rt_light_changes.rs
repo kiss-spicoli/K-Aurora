@@ -197,7 +197,8 @@ impl LightChanges {
                 at: l.position,
                 reach: l.radius,
                 falloff: l.falloff,
-                light: l.color.dot(LUMINANCE),
+                // a negative light changes the traced shadows as much as its opposite
+                light: l.color.abs().dot(LUMINANCE),
             };
             if !(now.at.is_finite() && now.reach.is_finite() && now.light.is_finite()) || now.light < FAINT || now.reach <= 0.0 {
                 continue;
@@ -332,6 +333,7 @@ mod tests {
             projector: None,
             source_radius: 0.0,
             source_id: 0,
+            no_shadows: false,
         }
     }
 

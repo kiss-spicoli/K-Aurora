@@ -23,6 +23,11 @@
 //!   line where the volume ends.
 //! - `ground`: 4 m over the ground, looking across it at a low angle: the
 //!   fog even over it, without bands at the slices' distances.
+//! - `dark`: `neon`'s night sky alone, no props and the camera left where it
+//!   is, for another scenario's lights in dark fog (`AURORA_DEMO_MY_LIGHTS`).
+//! - `lamps`: the same night, a spotlight 6 m up pointing down on the left and
+//!   an omni lamp 3.5 m up on the right, seen from the side (their prims not
+//!   glowing: any halo is the fog's).
 
 use super::{HANDLE, height, prim, shape, te};
 use aurora_llsd::{Llsd, llsd_map};
@@ -33,6 +38,7 @@ use aurora_prim::params::{LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE};
 use aurora_prim::te::BLANK_TEXTURE;
 use aurora_prim::{ExtraParams, LightParams};
 use glam::{Quat, Vec3};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
 /// Frame of the region answer (after the clouds' scenario's, never both).
@@ -53,9 +59,19 @@ pub fn scenario() -> Option<&'static str> {
 }
 
 fn parse(value: &str) -> Option<&'static str> {
-    ["sunset", "neon", "indoor", "underwater", "shelter", "aerial", "ground"]
-        .into_iter()
-        .find(|name| *name == value.trim())
+    [
+        "sunset",
+        "neon",
+        "indoor",
+        "underwater",
+        "shelter",
+        "aerial",
+        "ground",
+        "dark",
+        "lamps",
+    ]
+    .into_iter()
+    .find(|name| *name == value.trim())
 }
 
 fn arr(v: &[f32]) -> Llsd {
@@ -68,7 +84,7 @@ fn sun_of(name: &str) -> Vec3 {
         // low in the west, in front of the camera
         "sunset" => (180.0f32, 5.0f32),
         // well below the horizon
-        "neon" => (200.0, -25.0),
+        "neon" | "dark" | "lamps" => (200.0, -25.0),
         _ => (150.0, 40.0),
     };
     let (a, e) = (azimuth.to_radians(), elevation.to_radians());
@@ -88,7 +104,7 @@ fn sky(name: &str) -> Llsd {
     let m = Quat::from_rotation_arc(Vec3::X, -sun);
     let (sunlight, horizon, ambient, haze, stars) = match name {
         "sunset" => ([1.0, 0.62, 0.36], [0.8, 0.55, 0.45], [0.32, 0.26, 0.28], 1.4, 0.0),
-        "neon" => ([0.18, 0.2, 0.3], [0.08, 0.09, 0.16], [0.05, 0.05, 0.09], 0.9, 1.0),
+        "neon" | "dark" | "lamps" => ([0.18, 0.2, 0.3], [0.08, 0.09, 0.16], [0.05, 0.05, 0.09], 0.9, 1.0),
         _ => ([0.73, 0.78, 0.9], [0.4954, 0.4954, 0.6399], [0.25, 0.25, 0.25], 1.0, 0.0),
     };
     llsd_map! {
@@ -157,8 +173,27 @@ fn swing_yaw(degrees: f32, frame: u64) -> f32 {
     degrees.to_radians() * (frame as f32 * std::f32::consts::PI / 100.0).sin()
 }
 
+/// `AURORA_DEMO_FOG_FREE=1`: to look around a scenario by hand. The interface
+/// stays, and the camera is placed once, then is the user's.
+fn free_look() -> bool {
+    static FREE: OnceLock<bool> = OnceLock::new();
+    *FREE.get_or_init(|| std::env::var("AURORA_DEMO_FOG_FREE").is_ok_and(|v| v.trim() == "1"))
+}
+
+/// The scenario's view to place the camera at, given once, in free look only.
+pub fn free_view() -> Option<(Vec3, Vec3)> {
+    static PLACED: AtomicBool = AtomicBool::new(false);
+    if !free_look() || PLACED.swap(true, Ordering::Relaxed) {
+        return None;
+    }
+    camera()
+}
+
 /// Where the camera stands and what it looks at at `frame`.
 pub fn camera_at(frame: u64) -> Option<(Vec3, Vec3)> {
+    if free_look() {
+        return None;
+    }
     let (eye, target) = camera()?;
     let yaw = swing_yaw(swing(), frame);
     let turned = Quat::from_rotation_z(yaw) * (target - eye);
@@ -169,6 +204,10 @@ pub fn camera_at(frame: u64) -> Option<(Vec3, Vec3)> {
 pub fn camera() -> Option<(Vec3, Vec3)> {
     let at = |x: f32, y: f32, up: f32| Vec3::new(x, y, height(x, y) + up);
     Some(match scenario()? {
+        // no view of its own
+        "dark" => return None,
+        // from the east, both lamps across the view
+        "lamps" => (at(150.0, 102.0, 3.0), at(132.0, 102.0, 3.2)),
         // east of the posts, looking west into the low sun
         "sunset" => (at(152.0, 128.0, 2.2), at(110.0, 130.0, 6.0)),
         // down the street between the blocks
@@ -297,6 +336,34 @@ pub fn objects() -> Vec<ObjectUpdate> {
                 },
                 "",
             ));
+        }
+        "lamps" => {
+            let lamp = |y: f32, up: f32, color: [f32; 4], radius: f32, spot: bool| {
+                prim(
+                    take(),
+                    Vec3::new(132.0, y, ground(132.0, y) + up),
+                    Quat::IDENTITY,
+                    Vec3::new(0.3, 0.3, 0.15),
+                    boxp,
+                    te(color, 0, false, 0.0),
+                    ExtraParams {
+                        light: Some(LightParams {
+                            color,
+                            radius,
+                            cutoff: 0.0,
+                            falloff: 0.75,
+                        }),
+                        light_image: spot.then_some(LightImageParams {
+                            texture: BLANK_TEXTURE,
+                            params: Vec3::new(1.0, 0.0, 0.0),
+                        }),
+                        ..Default::default()
+                    },
+                    "",
+                )
+            };
+            out.push(lamp(96.0, 6.0, [1.0, 0.92, 0.75, 1.0], 12.0, true));
+            out.push(lamp(108.0, 3.5, [1.0, 0.6, 0.25, 1.0], 10.0, false));
         }
         "indoor" | "shelter" => {
             // a room 8 x 8 x 4 m around (158, 140), its west wall with a doorway

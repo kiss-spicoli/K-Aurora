@@ -161,7 +161,7 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     let spec_ao = specular_occlusion(in.clip.xy, r, rough, screen_ao(in.clip.xy));
     // (the sky's, darkened where the traced probes do not see the sky, as
     // `shade_pbr` darkens it)
-    var env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, rough) * (1.0 - 0.75 * rough) * screen_sky(in.clip.xy);
+    var env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * band_sky_reflected(p), hemi, rough) * (1.0 - 0.75 * rough) * screen_sky(in.clip.xy);
     if (probes_on()) {
         let s = sample_probes(p, in.clip.xy, r, rough * probe_max_lod());
         if (s.w > 0.0) {
@@ -171,7 +171,9 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     // (the air between: what `apply_fog` lets through of a colour)
     let in_water = water_fogs_source(p);
     let through = apply_fog_known(vec3<f32>(1.0), p, in_water) - apply_fog_known(vec3<f32>(0.0), p, in_water);
-    let given = env * share * spec_ao * through;
+    // (and the band the shading gave the pixel: `lit` has it, the traced
+    // reflection has the bands of what it shows, rt_reflect.wgsl `hit_band`)
+    let given = env * share * spec_ao * through * band_gain(p);
     let lit = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
     let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
     let given_share = clamp(dot(given, luma) / max(dot(lit, luma), 1e-6), 0.0, 1.0);

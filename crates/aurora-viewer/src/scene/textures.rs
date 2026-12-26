@@ -2084,7 +2084,7 @@ impl PreviewSource {
         if let Some(image) = self.local {
             return Some(image);
         }
-        if let Some((rgba, width, height)) = crate::demo::local_texture(&id) {
+        if let Some((rgba, width, height)) = super::spot_images::built_in(&id) {
             return Some(Arc::new(aurora_render::preview::Image {
                 size: [width, height],
                 rgba: rgba.into(),
@@ -2217,7 +2217,7 @@ impl PreviewSource {
             return Some(image(1, 1, rgba.to_vec()));
         }
         if self.procedural
-            && let Some((pixels, w, h)) = crate::demo::local_texture(&id)
+            && let Some((pixels, w, h)) = super::spot_images::built_in(&id)
         {
             return Some(image(w, h, pixels));
         }
@@ -2712,7 +2712,7 @@ impl TextureStreamer {
         if let Some(slot) = self.acquire_known(id, &source) {
             return slot;
         }
-        // Procedural textures belong only to the offline demo.
+        // Textures the viewer makes: the demo's, and My Lights' spot images.
         if let Some(mut made) = LocalMade::make(&id) {
             // Video memory short (no page for it): it stays the demo's
             // texture, in a slot of its own showing the placeholder, and is
@@ -3579,8 +3579,8 @@ impl TextureStreamer {
             self.ui_ready.insert(id, (1, 1, rgba.to_vec()));
             return true;
         }
-        // procedural textures of the offline demo are never streamed
-        if let Some((px, w, h)) = crate::demo::local_texture(&id) {
+        // the textures the viewer makes (the demo's, the spot images) are never streamed
+        if let Some((px, w, h)) = super::spot_images::built_in(&id) {
             self.ui_ready.insert(id, (w, h, px));
             return true;
         }
@@ -5863,7 +5863,8 @@ fn mips_alpha_weighted() -> bool {
     *ON.get_or_init(|| std::env::var("AURORA_MIP_FILTER").is_ok_and(|v| v.trim() == "weighted"))
 }
 
-/// A procedural demo texture made, ready to send (`acquire`, `send_again`).
+/// A texture the viewer makes itself (the demo's, or a My Lights spot image),
+/// ready to send (`acquire`, `send_again`).
 struct LocalMade {
     levels: Vec<(u32, u32, Vec<u8>)>,
     alpha: AlphaKind,
@@ -5871,12 +5872,12 @@ struct LocalMade {
 }
 
 impl LocalMade {
-    /// None for an id the demo does not make.
+    /// None for an id the viewer does not make.
     fn make(id: &Uuid) -> Option<Self> {
-        let (px, w, h) = crate::demo::local_texture(id)?;
+        let (px, w, h) = super::spot_images::built_in(id)?;
         let alpha = super::jobs::classify_alpha(&px);
         let pick_mask = (alpha != AlphaKind::Opaque).then(|| PickMask::from_rgba(w, h, &px)).flatten();
-        let levels = mips_for(w, h, px, if crate::demo::local_texture_mips(id) { 16 } else { 1 }, alpha);
+        let levels = mips_for(w, h, px, if super::spot_images::built_in_mips(id) { 16 } else { 1 }, alpha);
         Some(Self { levels, alpha, pick_mask })
     }
 

@@ -23,6 +23,9 @@
 //   newview/llvopartgroup.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   (KStorm viewer) newview/ksbands.cpp
+//     written by Kissmy Spicoli (KStorm); no copyright line
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1245,6 +1248,11 @@ pub struct PointLight {
     /// rays pass (rt_lights.wgsl `light_blocked`). 0 for lights of no prim,
     /// which stay where they are.
     pub source_id: u32,
+    /// The light casts no shadow, traced or in a shadow map (a My Light's
+    /// Cast shadows off). The frame's list puts such lights after the
+    /// others: the traced share is of the first lights only
+    /// (rt_shadows.rs `traced_of`).
+    pub no_shadows: bool,
 }
 
 /// Frustum and texture of a projector (a prim light with a light texture),
@@ -2544,6 +2552,11 @@ pub struct FogLook {
     /// How fast it thins with height above the ground it pools on (m: the
     /// height over which it falls to a third).
     pub height: f32,
+    /// A flat layer at a chosen altitude in place of the ground
+    /// (`[base, depth]`, m): the fog thins above `base` as it does above the
+    /// ground, and also below `base - depth`. None: it pools on the ground,
+    /// full below it.
+    pub layer: Option<[f32; 2]>,
     /// Its own colour (linear RGB, the light it scatters); None: white, the
     /// sky's light alone colours it as it does the haze.
     pub color: Option<[f32; 3]>,
@@ -2591,6 +2604,49 @@ pub enum PhotoContext {
     Record,
     /// A tile: GTAO's samples past it read the kept depth.
     Use,
+}
+
+/// Distance bands (common.wgsl `band_gain`): the main view's light by
+/// distance from the camera, all but the local lights. Near is closer than
+/// `inner`; Mid starts there and Far at `outer`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DistanceBands {
+    /// Metres from the camera.
+    pub inner: f32,
+    pub outer: f32,
+    /// Linear gains: brightness times tint.
+    pub near_gain: Vec3,
+    pub mid_gain: Vec3,
+    pub far_gain: Vec3,
+    /// The water's own brightness in Near, Mid and Far, over the whole water.
+    pub water_gain: Vec3,
+    /// The sun's and the moon's rays' own brightness, linear (Aurora's own:
+    /// KStorm has no rays). With the bands on, the rays are drawn from the
+    /// sky's light without Far's gain, times this (sun_shafts.rs).
+    pub rays_gain: f32,
+    /// Colour the bands on screen.
+    pub show: bool,
+}
+
+impl DistanceBands {
+    /// An edge blends from edge / this to edge * this (KStorm's
+    /// EDGE_BLEND_RATIO, indra/newview/ksbands.cpp).
+    pub const EDGE_BLEND_RATIO: f32 = 1.25;
+
+    /// The frame's `band_edges`, `band_mid`, `band_far`, `band_water` and
+    /// `band_near`.
+    /// `show_allowed`: false for a photo.
+    pub(crate) fn uniform(&self, show_allowed: bool) -> [[f32; 4]; 5] {
+        let r = Self::EDGE_BLEND_RATIO;
+        let mode = if self.show && show_allowed { 2.0 } else { 1.0 };
+        [
+            [self.inner / r, self.inner * r, self.outer / r, self.outer * r],
+            self.mid_gain.extend(mode).to_array(),
+            self.far_gain.extend(0.0).to_array(),
+            self.water_gain.extend(0.0).to_array(),
+            self.near_gain.extend(0.0).to_array(),
+        ]
+    }
 }
 
 /// A photo drawn in parts (`FrameParams::photo_job`).
@@ -2689,12 +2745,19 @@ pub struct FrameParams {
     pub sky_zenith: Vec3,
     pub sky_horizon: Vec3,
     pub ground_color: Vec3,
+    /// The ambient light on surfaces (sky and reflection probes) times this.
+    pub ambient_gain: f32,
+    /// The looks' reflection gain, on what shiny surfaces reflect of the
+    /// surroundings (sky, probes, mirrors); 1 leaves it as it is.
+    pub reflection_gain: f32,
     pub fog_color: Vec3,
     pub fog_density: f32,
     pub exposure: f32,
     /// The automatic exposure held where it is (the photo viewfinder's
     /// AE-L), as for a photo.
     pub exposure_lock: bool,
+    /// Distance bands, None when off: the main view's light by distance.
+    pub bands: Option<DistanceBands>,
     /// Share of the tone mapped color over the exposed linear one on skies
     /// that are not classic (RenderTonemapMix, 0.7 in the Legacy Viewer).
     pub tonemap_mix: f32,
@@ -2813,6 +2876,9 @@ pub struct FrameParams {
     pub fog: Option<FogLook>,
     /// Aurora Weather's debris (debris.rs); None: none, at no cost.
     pub debris: Option<DebrisLook>,
+    /// The light of gifts around who receives them (gift_light.rs), the
+    /// latest first; empty: none, at no cost.
+    pub gift_lights: Vec<crate::gift_light::GiftLight>,
     /// Planet curvature (curvature.rs, Aurora's own): the planet's radius
     /// in metres; None: the flat regions, as the Legacy Viewer draws them.
     pub curvature: Option<f32>,
@@ -3099,8 +3165,8 @@ pub struct RenderStats {
     /// The window's image is kept, not presented: the compositor has not
     /// shown the last frame it was given (present_gate.rs, Wayland).
     pub unshown: bool,
-    /// Presentation mode the swapchain is configured with (present.rs);
-    /// None until the backend has answered a frame.
+    /// Presentation mode of the swapchain the window is shown by (present.rs
+    /// `presented`); None until the backend has answered a frame.
     pub present_mode: Option<wgpu::PresentMode>,
     /// The settings the frame was drawn with: the MSAA samples and SSR of
     /// the previous ones while the pipelines for new ones compile (#1746).

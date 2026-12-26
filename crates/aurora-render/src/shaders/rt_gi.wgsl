@@ -393,7 +393,7 @@ fn lamps_fresh(p: vec3<f32>, slowest: f32) -> f32 {
         }
         let f = max(lt.color_falloff.w, 0.0);
         let x = 1.0 - clamp((d / lt.pos_radius.w + f) / (1.0 + f), 0.0, 1.0);
-        let w = luma(lt.color_falloff.rgb) * 2.0 * x * x / PI;
+        let w = luma(abs(lt.color_falloff.rgb)) * 2.0 * x * x / PI;
         all += w;
         fresh += w * clamp(lt.source.z / (LAMP_LAG * max(d, 0.5)), slowest, 1.0);
     }

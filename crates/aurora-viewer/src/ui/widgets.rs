@@ -3642,6 +3642,42 @@ pub fn take_toggled_closed(ctx: &egui::Context, id: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The toolbar button of a floater that comes forward before it closes
+/// (LLFloaterReg::toggleInstanceOrBringToFront): shown but buried under
+/// another window, it comes to the front; otherwise as [`toggle_floater`].
+pub fn toggle_floater_or_front(ctx: &egui::Context, id: &str, open: &mut bool) {
+    if *open && !floater_minimized(ctx, id) && floater_buried(ctx, id) {
+        shown_with_keyboard(ctx, id);
+        bring_floater_front(ctx, id);
+        return;
+    }
+    toggle_floater(ctx, id, open);
+}
+
+/// Is the shown floater `id` under another window, in part? Its window
+/// outside the viewer's, behind; in the viewer's, another window's layer
+/// above it at one of nine points spread over it (its own menus and
+/// pop-ups aside).
+fn floater_buried(ctx: &egui::Context, id: &str) -> bool {
+    let window = egui::Id::unique(id);
+    if crate::outside::native(ctx, window) {
+        return outside_behind(ctx, id);
+    }
+    let me = egui::LayerId::new(egui::Order::Middle, window);
+    let Some(rect) = ctx.memory(|m| m.area_rect(window)) else {
+        return false;
+    };
+    let inner = rect.shrink(4.0);
+    (0..9).any(|k| {
+        let at = egui::pos2(
+            egui::lerp(inner.x_range(), (k % 3) as f32 / 2.0),
+            egui::lerp(inner.y_range(), (k / 3) as f32 / 2.0),
+        );
+        super::bar_scale::layer_at(ctx, at)
+            .is_some_and(|top| top != me && top.order == egui::Order::Middle && ctx.memory(|m| m.areas().parent_layer(top)) != Some(me))
+    })
+}
+
 /// The toolbar button of a floater the app opens itself (its opening loads
 /// or resets something), as LLFloaterReg::toggleInstance: a minimized one
 /// expands, a shown one closes as its cross would ([`close_floater`]), and

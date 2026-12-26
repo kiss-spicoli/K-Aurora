@@ -39,6 +39,11 @@ pub const FOG_DENSITY_DEFAULT: f32 = 0.4;
 /// The height slider (m): how high the fog reaches before it thins to a third.
 pub const FOG_HEIGHT: std::ops::RangeInclusive<f32> = 1.0..=60.0;
 pub const FOG_HEIGHT_DEFAULT: f32 = 6.0;
+/// The altitudes a flat layer can lie at (m): the heights residents build at.
+pub const FOG_BASE: std::ops::RangeInclusive<f32> = 0.0..=4096.0;
+/// How far a flat layer reaches under its altitude (m).
+pub const FOG_DEPTH: std::ops::RangeInclusive<f32> = 0.0..=60.0;
+pub const FOG_DEPTH_DEFAULT: f32 = 4.0;
 /// How much of the wind's speed carries the fog (0..1).
 pub const FOG_DRIFT_DEFAULT: f32 = 0.35;
 /// The glow around the lights (Henyey-Greenstein g, 0..0.9).
@@ -95,12 +100,26 @@ impl WeatherSettings {
         let env = (!self.touched).then(env_fog).flatten();
         let tier = env_fog_tier().filter(|_| !self.touched).unwrap_or(self.fog_tier);
         let density = env.unwrap_or(self.fog_density).clamp(0.0, 1.0);
+        let base = env_fog_base().filter(|_| !self.touched).unwrap_or(self.fog_fixed_base);
+        let layer = base.filter(|b| b.is_finite()).map(|b| {
+            let depth = if self.fog_depth.is_finite() {
+                self.fog_depth
+            } else {
+                FOG_DEPTH_DEFAULT
+            };
+            // (never quite 0: 0 means no lower edge to the shaders)
+            [
+                b.clamp(*FOG_BASE.start(), *FOG_BASE.end()),
+                depth.clamp(*FOG_DEPTH.start(), *FOG_DEPTH.end()).max(0.01),
+            ]
+        });
         Some(aurora_render::FogLook {
             tier: tier.render(),
             quality: quality.min(2),
             density,
             from_sky: self.fog_from_sky,
             height: self.fog_height.clamp(*FOG_HEIGHT.start(), *FOG_HEIGHT.end()),
+            layer,
             color: match env_fog_colour().filter(|_| !self.touched) {
                 Some(c) => c.map(|c| c.map(srgb_to_linear)),
                 // what falls colours it, when asked and not white
@@ -157,6 +176,20 @@ fn parse_colour(v: &str) -> Option<Option<[f32; 3]>> {
         .filter(|x| x.is_finite())
         .collect();
     (c.len() == 3).then(|| Some([c[0], c[1], c[2]].map(|x| x.clamp(0.0, 1.0))))
+}
+
+/// `AURORA_FOG_BASE=<metres>|terrain`: a flat layer at that altitude (or the
+/// ground) until the Weather window is used.
+fn env_fog_base() -> Option<Option<f32>> {
+    static BASE: std::sync::OnceLock<Option<Option<f32>>> = std::sync::OnceLock::new();
+    *BASE.get_or_init(|| parse_base(&std::env::var("AURORA_FOG_BASE").ok()?))
+}
+
+fn parse_base(v: &str) -> Option<Option<f32>> {
+    if v.trim().eq_ignore_ascii_case("terrain") {
+        return Some(None);
+    }
+    v.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(Some)
 }
 
 /// `AURORA_FOG_TIER=height|volumetric|lights`: the fog's tier until the
@@ -234,6 +267,36 @@ mod tests {
         assert_eq!((look.density, look.height, look.anisotropy), (1.0, *FOG_HEIGHT.end(), 0.0));
         assert_eq!((look.tier, look.quality), (aurora_render::FogTier::Height, 2));
         assert_eq!((look.drift, look.clock, look.region_origin), ([1.0, 2.0], 5.0, [256.0, 512.0]));
+    }
+
+    #[test]
+    fn the_fog_pools_on_the_ground_unless_given_an_altitude() {
+        let look = |w: WeatherSettings| w.fog_look(Vec2::ZERO, 0.0, [0.0; 2], 2).expect("on").layer;
+        assert_eq!(look(on()), None);
+        let at = |base, depth| WeatherSettings {
+            fog_fixed_base: Some(base),
+            fog_depth: depth,
+            ..on()
+        };
+        assert_eq!(look(at(2000.0, 4.0)), Some([2000.0, 4.0]));
+        // clamped, and no depth is still an edge
+        assert_eq!(look(at(9000.0, 900.0)), Some([*FOG_BASE.end(), *FOG_DEPTH.end()]));
+        assert_eq!(look(at(100.0, 0.0)), Some([100.0, 0.01]));
+        assert_eq!(look(at(f32::NAN, 4.0)), None);
+        assert_eq!(parse_base(" Terrain "), Some(None));
+        assert_eq!(parse_base("2000"), Some(Some(2000.0)));
+        assert_eq!(parse_base("high"), None);
+    }
+
+    #[test]
+    fn the_altitude_is_not_saved_but_the_depth_is() {
+        let w = WeatherSettings {
+            fog_fixed_base: Some(2000.0),
+            fog_depth: 12.0,
+            ..on()
+        };
+        let back: WeatherSettings = serde_json::from_str(&serde_json::to_string(&w).expect("json")).expect("back");
+        assert_eq!((back.fog_fixed_base, back.fog_depth), (None, 12.0));
     }
 
     #[test]

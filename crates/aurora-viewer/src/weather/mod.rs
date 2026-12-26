@@ -167,6 +167,13 @@ pub struct WeatherSettings {
     pub fog_density: f32,
     /// How high it reaches before it thins to a third (m).
     pub fog_height: f32,
+    /// The altitude (m) of a flat fog layer, for a platform or a skybox;
+    /// None: the fog pools on the ground. For the session only, and dropped
+    /// by a teleport: an altitude rarely suits another place.
+    #[serde(skip)]
+    pub fog_fixed_base: Option<f32>,
+    /// How far such a layer reaches under its altitude before it thins (m).
+    pub fog_depth: f32,
     /// How much of the wind's speed carries it (0..1).
     pub fog_drift: f32,
     /// It takes the sky's light alone, as the haze does; off, `fog_colour`.
@@ -269,6 +276,8 @@ impl Default for WeatherSettings {
             fog_on: false,
             fog_density: fog::FOG_DENSITY_DEFAULT,
             fog_height: fog::FOG_HEIGHT_DEFAULT,
+            fog_fixed_base: None,
+            fog_depth: fog::FOG_DEPTH_DEFAULT,
             fog_drift: fog::FOG_DRIFT_DEFAULT,
             fog_follow_sky: true,
             fog_colour: fog::FOG_COLOUR_DEFAULT,

@@ -132,6 +132,8 @@ pub struct TexturePicker {
     drop_copy_transfer: bool,
     dropped_slot: Option<usize>,
     pub open: bool,
+    /// Over the full-frame photo view: above the overlay's controls.
+    pub over_viewfinder: bool,
     pipette_id: Option<egui::Id>,
     pipette_error: bool,
     /// The eyedropper's miss is a copyable item the list greys out.
@@ -682,6 +684,9 @@ impl TexturePicker {
         }
         let mut floater = Floater::new("texture_picker", self.title.clone(), screen.center() - size * 0.5, size);
         floater.min_size = Vec2::new(320.0, 480.0);
+        if self.over_viewfinder {
+            floater.order = egui::Order::Foreground;
+        }
         let preview_texture = self.preview_texture();
         floater.show(ctx, p, &mut open, |ui| {
             let radius = ui.visuals().window_corner_radius;

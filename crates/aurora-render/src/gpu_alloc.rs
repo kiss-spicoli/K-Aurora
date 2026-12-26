@@ -582,6 +582,82 @@ pub fn targets_refused() -> bool {
     until.is_some_and(|t| Instant::now() < t)
 }
 
+/// Set while a test remake is applied (`remake_test`).
+static REMAKE_REFUSED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The usage an atlas or probe texture is made with: none while a test
+/// remake refuses it, which leaves the invalid texture a full card leaves.
+pub fn remake_usage(usage: wgpu::TextureUsages) -> wgpu::TextureUsages {
+    start_usage(usage, REMAKE_REFUSED.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+static REMAKE_DONE: [std::sync::atomic::AtomicBool; 2] =
+    [std::sync::atomic::AtomicBool::new(false), std::sync::atomic::AtomicBool::new(false)];
+const REMAKE_SWITCHES: [&str; 2] = ["AURORA_GPU_OOM_REMAKE_ATLAS", "AURORA_GPU_OOM_REMAKE_PROBES"];
+
+/// Seconds since the first frame asked, and whether switch `i`'s time has come.
+fn remake_time(i: usize) -> bool {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let age = START.get_or_init(Instant::now).elapsed();
+    std::env::var(REMAKE_SWITCHES[i])
+        .ok()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .is_some_and(|s| age >= Duration::from_secs(s))
+}
+
+/// A test remake waits to be applied: the frame applies its settings though none changed.
+pub fn remake_due() -> bool {
+    (0..2).any(|i| remake_time(i) && !REMAKE_DONE[i].load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Ends the refusal `remake_test` began.
+pub fn remake_test_done() {
+    REMAKE_REFUSED.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// `AURORA_GPU_OOM_REMAKE_ATLAS=<seconds>` and
+/// `AURORA_GPU_OOM_REMAKE_PROBES=<seconds>` (testing only): that long after
+/// the first frame, the shadow atlas's size or the probe count is changed
+/// once, as by the settings, and the textures made for it are refused.
+/// Returns whether the refusal is on for the apply that follows.
+pub fn remake_test(shadow_resolution: &mut u32, probe_slots: &mut u32) -> bool {
+    let mut refuse = false;
+    for i in 0..2 {
+        // (once only: the settings the refused apply stored differ from the
+        // frame's, so the next apply comes at once, and a change made again
+        // there flipped the atlas at every frame for the rest of the run)
+        if !remake_time(i) || REMAKE_DONE[i].swap(true, std::sync::atomic::Ordering::Relaxed) {
+            continue;
+        }
+        if i == 0 {
+            *shadow_resolution = remake_resolution(*shadow_resolution);
+        } else {
+            *probe_slots = if *probe_slots == 16 { 32 } else { 16 };
+        }
+        log::warn!("{}: the remake is refused", REMAKE_SWITCHES[i]);
+        refuse = true;
+    }
+    REMAKE_REFUSED.store(refuse, std::sync::atomic::Ordering::Relaxed);
+    refuse
+}
+
+/// The other atlas size a test remake asks for.
+fn remake_resolution(current: u32) -> u32 {
+    if current == 1024 { 2048 } else { 1024 }
+}
+
+#[cfg(test)]
+mod remake_tests {
+    use super::remake_resolution;
+
+    #[test]
+    fn remake_asks_another_size() {
+        assert_eq!(remake_resolution(1024), 2048);
+        assert_eq!(remake_resolution(2048), 1024);
+        assert_ne!(remake_resolution(4096), 4096);
+    }
+}
+
 /// `AURORA_GPU_OOM_FIRST_USE=<seconds>`: for that long after the first
 /// target made on first use (the selection outline, the depth of field, a
 /// photo look, RLVa's spheres, the rigged blend depth…), every such target
@@ -751,17 +827,17 @@ impl Backoff {
 /// and when to try again. The render targets (`targets`) are made as a set
 /// at a resize or a setting; others are made on first use, mid-frame:
 ///
-/// - **required** ones the frame cannot go without (the rigged blend
-///   depth, RLVa's spheres and reduced scene, the TAA history of a setting
-///   change): refused, the frame shows the interface alone, as for the
+/// - **required** ones the frame cannot go without (RLVa's spheres and
+///   reduced scene, the TAA history of a setting change): refused, the frame shows the interface alone, as for the
 ///   render targets. Drawn without RLVa's targets, a frame would show what
 ///   RLVa hides. They wait on the render targets' wait, which a remade
 ///   set keeps until the frame goes through (`Backoff::made`): otherwise
 ///   every remade set would start it again at 2 s, and the world come and
 ///   go every 2 s;
 /// - **extras** the frame can go without (the selection outline, the depth
-///   of field, a photo look): refused, the frame is drawn without them
-///   until their wait (`extras`) is over.
+///   of field, a photo look, the buffers of the orders of the blended
+///   faces): refused, the frame is drawn without them until their wait
+///   (`extras`, or one of their own) is over.
 #[derive(Debug, Default)]
 pub struct Refusals {
     /// The render targets came back invalid (video memory full): frames
@@ -780,6 +856,10 @@ pub struct Refusals {
     /// of its own: a full-size texture, tried before the others in a
     /// frame, it would keep them waiting on its refusals while they fit.
     water_copy: Backoff,
+    /// The exact order's fronts and the layered order's depth, extras with
+    /// a wait of their own: large, so their refusals must not keep the
+    /// other extras waiting, nor theirs keep these from being tried.
+    blend_order: Backoff,
     /// When a render target or a required target was last refused
     /// ([`Self::required_quiet`]).
     required_refused: Option<Instant>,
@@ -870,6 +950,17 @@ impl Refusals {
     /// its own wait: the other extras are not kept waiting by it.
     pub fn water_copy(&mut self, refused: bool, now: Instant) -> bool {
         extra_outcome(&mut self.water_copy, refused, now)
+    }
+
+    /// The buffers of the orders of the blended faces may be made now
+    /// (`Self::blend_order`).
+    pub fn blend_order_ready(&self, now: Instant) -> bool {
+        self.blend_order.ready(now)
+    }
+
+    /// Their outcome, as [`Self::extra`]'s but on their own wait.
+    pub fn blend_order(&mut self, refused: bool, now: Instant) -> bool {
+        extra_outcome(&mut self.blend_order, refused, now)
     }
 }
 
@@ -1293,6 +1384,23 @@ pub(crate) mod tests {
         assert!(r.targets_failed(t6));
         assert!(r.targets_due(t6 + s(2)));
         assert!(!r.targets_failed(t6 + s(1)));
+    }
+
+    #[test]
+    fn a_refused_blend_order_leaves_the_world_and_the_other_extras() {
+        let t0 = Instant::now();
+        let mut r = Refusals::default();
+        // another extra refused first: the blend order is still tried, and
+        // its own refusal is said
+        assert!(r.extra(true, t0));
+        assert!(r.blend_order_ready(t0));
+        assert!(r.blend_order(true, t0));
+        assert!(!r.targets, "the world keeps being drawn");
+        assert!(!r.blend_order_ready(t0 + Duration::from_millis(1999)));
+        assert!(r.blend_order_ready(t0 + Duration::from_secs(2)));
+        // an extra that fits does not end the wait
+        assert!(!r.extra(false, t0));
+        assert!(!r.blend_order_ready(t0));
     }
 
     #[test]

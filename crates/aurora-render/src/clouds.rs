@@ -121,6 +121,8 @@ struct CloudU {
     misc: [u32; 4],
     gen_z: [u32; 4],
     planet: [f32; 4],
+    /// rgb: the Far band's gain on the clouds' light, w: 1 = Show bands.
+    band: [f32; 4],
 }
 
 /// What a frame gives the clouds, worked out from the sky ([`Params::new`]).
@@ -158,6 +160,11 @@ pub struct Params {
     /// shows down to the sea's horizon.
     pub sea_below_km: f32,
     pub curved: bool,
+    /// The distance bands' Far gain: the clouds are as far as the sky (1
+    /// while the bands are off).
+    pub band_gain: Vec3,
+    /// Show bands: the clouds take Far's colour on screen (never a photo).
+    pub band_show: bool,
 }
 
 impl Params {
@@ -177,6 +184,8 @@ impl Params {
         let light = Lighting::new(s, f.sky_zenith);
         let cam = f.camera_pos;
         Some(Params {
+            band_gain: f.bands.map_or(Vec3::ONE, |b| b.far_gain),
+            band_show: f.bands.is_some_and(|b| b.show),
             vp,
             inv_vp,
             light: s.light_norm,
@@ -813,6 +822,7 @@ impl Clouds {
                 None => [step.base_z.unwrap_or(0), 0, 0, 0],
             },
             planet: [p.planet_km, p.sea_below_km, f32::from(u8::from(p.curved)), 0.0],
+            band: p.band_gain.extend(f32::from(u8::from(p.band_show && still.is_none()))).to_array(),
         };
         queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
         let group = |pipeline: &wgpu::ComputePipeline, label: &str, entries: &[wgpu::BindGroupEntry<'_>]| {
@@ -1138,10 +1148,10 @@ mod tests {
 
     #[test]
     fn the_uniform_matches_the_shader() {
-        // U in shaders/clouds.wgsl: 2 mat4x4 + 8 vec4 + 3 vec4<u32> + 1 vec4
-        assert_eq!(std::mem::size_of::<CloudU>(), 2 * 64 + 8 * 16 + 3 * 16 + 16);
+        // U in shaders/clouds.wgsl: 2 mat4x4 + 8 vec4 + 3 vec4<u32> + 2 vec4
+        assert_eq!(std::mem::size_of::<CloudU>(), 2 * 64 + 8 * 16 + 3 * 16 + 2 * 16);
         let src = include_str!("shaders/clouds.wgsl");
-        assert!(src.contains("sizes: vec4u") && src.contains("gen: vec4u") && src.contains("planet: vec4f"));
+        assert!(src.contains("sizes: vec4u") && src.contains("gen: vec4u") && src.contains("planet: vec4f") && src.contains("band: vec4f"));
     }
 
     #[test]
@@ -1397,6 +1407,8 @@ mod tests {
             planet_km: EARTH_KM,
             sea_below_km: 0.0,
             curved: false,
+            band_gain: Vec3::ONE,
+            band_show: false,
         };
         let [x, y] = p.offset_km();
         assert!((x - 3.5).abs() < 1e-3, "{x}");

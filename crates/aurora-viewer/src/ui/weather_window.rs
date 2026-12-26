@@ -15,7 +15,7 @@
 use super::environment::{colour_names, compass_point};
 use super::widgets;
 use crate::theme::Palette;
-use crate::weather::fog::{FOG_ANISOTROPY, FOG_HEIGHT};
+use crate::weather::fog::{FOG_ANISOTROPY, FOG_BASE, FOG_DEPTH, FOG_HEIGHT};
 use crate::weather::{
     AuroraColours, DEEP_SNOW_REACH, FogTier, PUDDLE_DISTANCE, Precipitation, SNOW_DISTANCE, WeatherQuality, WeatherSettings,
 };
@@ -983,6 +983,17 @@ fn fog_word(v: f32) -> &'static str {
     }
 }
 
+fn own_level_id() -> egui::Id {
+    egui::Id::unique("weather_fog_own_level")
+}
+
+/// The altitude the Fog card's "Set to my level" takes (m; None: not in the
+/// world). Handed through egui's memory, not the settings, which are saved
+/// whenever they change.
+pub fn set_own_level(ctx: &egui::Context, level: Option<f32>) {
+    ctx.data_mut(|d| d.insert_temp(own_level_id(), level));
+}
+
 /// "Fog": how it is drawn, how thick and how high, how the wind carries
 /// it, its glow around the lights, and its colour (weather/fog.rs).
 fn fog_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
@@ -995,6 +1006,64 @@ fn fog_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
         w.fog_on = on;
         ui.add_enabled_ui(on, |ui| fog_rows(ui, p, w));
     });
+}
+
+/// Where the fog lies: on the ground, or as a flat layer at an altitude
+/// (a platform, a skybox) with how far it reaches under it.
+fn fog_base_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
+    let level: Option<f32> = ui.data(|d| d.get_temp::<Option<f32>>(own_level_id())).flatten();
+    let own = level.map(|z| z.round().clamp(*FOG_BASE.start(), *FOG_BASE.end()));
+    ui.horizontal(|ui| {
+        let gap = ui.spacing().item_spacing.x;
+        let options = [
+            (aurora_i18n::tr!("ui-weather-fog-base-terrain"), true),
+            (aurora_i18n::tr!("ui-weather-fog-base-fixed"), true),
+        ];
+        let width = ui.available_width() - widgets::segmented_size(ui, &options).x - gap;
+        label(
+            ui,
+            p,
+            aurora_i18n::tr!("ui-weather-fog-base"),
+            aurora_i18n::tr!("ui-weather-fog-base-tip"),
+            width,
+        );
+        let mut i = usize::from(w.fog_fixed_base.is_some());
+        if widgets::segmented(ui, p, &mut i, &options) {
+            w.fog_fixed_base = (i == 1).then(|| w.fog_fixed_base.or(own).unwrap_or(0.0));
+        }
+    });
+    let Some(mut base) = w.fog_fixed_base else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        ui.label(aurora_i18n::tr!("ui-weather-fog-altitude"));
+        ui.add(
+            egui::DragValue::new(&mut base)
+                .range(FOG_BASE)
+                .speed(0.5)
+                .max_decimals(0)
+                .suffix(" m"),
+        );
+        let here = ui
+            .add_enabled(own.is_some(), egui::Button::new(aurora_i18n::tr!("ui-weather-fog-here")))
+            .on_hover_text(aurora_i18n::tr!("ui-weather-fog-here-tip"));
+        if here.clicked() {
+            base = own.unwrap_or(base);
+        }
+    });
+    w.fog_fixed_base = Some(base);
+    let depth = format!("{:.0} m", w.fog_depth);
+    slider_row(
+        ui,
+        p,
+        (
+            aurora_i18n::tr!("ui-weather-fog-depth"),
+            aurora_i18n::tr!("ui-weather-fog-depth-tip"),
+        ),
+        &depth,
+        None,
+        egui::Slider::new(&mut w.fog_depth, FOG_DEPTH),
+    );
 }
 
 /// The "Fog" card's rows, under its switch.
@@ -1042,6 +1111,7 @@ fn fog_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
         Some((aurora_i18n::tr!("ui-weather-fog-low"), aurora_i18n::tr!("ui-weather-fog-high"))),
         egui::Slider::new(&mut w.fog_height, FOG_HEIGHT).logarithmic(true),
     );
+    fog_base_rows(ui, p, w);
     ui.columns(2, |cols| {
         let [left, right] = cols else { return };
         let drift = format!("{:.0} %", w.fog_drift * 100.0);

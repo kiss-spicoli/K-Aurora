@@ -75,6 +75,7 @@ pub mod director_look;
 pub mod director_output;
 pub mod director_ruler;
 pub mod display_name;
+pub mod distance_bands;
 pub mod emoji;
 pub mod env_day_editor;
 pub mod env_editor;
@@ -90,8 +91,9 @@ pub mod follow;
 pub mod fonts;
 #[cfg(test)]
 mod frame_output_guard;
-pub mod friend_prompt;
+pub mod friend_moment;
 pub mod gestures;
+pub mod gift_moment;
 pub(crate) mod give_drop;
 pub mod grid_status;
 pub mod grids;
@@ -113,6 +115,7 @@ pub mod loading;
 pub mod login;
 pub mod lookat_targets;
 pub mod looks_editor;
+pub mod looks_window;
 pub mod map_tiles;
 pub mod marketplace;
 pub mod marketplace_listings;
@@ -121,11 +124,13 @@ pub mod media_filter;
 pub mod media_pack;
 pub mod menu;
 pub mod minimap;
+pub mod moment;
 pub mod money_tracker;
 pub mod monitor;
 pub mod mouselook_combat;
 pub mod movelock;
 pub mod movement;
+pub mod my_lights;
 pub mod nameplate;
 pub mod nearby_media;
 pub mod news;
@@ -185,6 +190,7 @@ pub mod staff;
 pub mod stand_fly;
 pub mod stream_title;
 pub mod surface_opacity;
+pub mod teleport_moment;
 pub(crate) mod text_menu;
 pub mod texture_library;
 pub mod texture_picker;
@@ -236,6 +242,10 @@ pub struct Panels {
     /// World map (Ctrl+M).
     pub world_map: bool,
     pub region_tracker: bool,
+    /// My Lights (`ui/my_lights.rs`).
+    pub my_lights: bool,
+    /// Distance bands (`ui/distance_bands.rs`).
+    pub distance_bands: bool,
     pub beacons: bool,
     pub owned_land: bool,
     pub settings: bool,
@@ -243,6 +253,9 @@ pub struct Panels {
     pub time_of_day: u8,
     /// The environment selector (Firestorm's quick preferences lists).
     pub environment: bool,
+    /// The Looks window (looks_window.rs).
+    pub looks: bool,
+    pub looks_state: looks_window::State,
     /// "Personal lighting" (LLFloaterEnvironmentAdjust).
     pub personal_lighting: bool,
     pub inventory: bool,
@@ -371,11 +384,15 @@ impl Panels {
             minimap: settings.show_minimap,
             world_map: false,
             region_tracker: false,
+            my_lights: false,
+            distance_bands: false,
             beacons: false,
             owned_land: false,
             settings: false,
             time_of_day: settings.time_of_day,
             environment: false,
+            looks: false,
+            looks_state: Default::default(),
             personal_lighting: false,
             inventory: settings.show_inventory,
             inventory_dual: settings.inventory.dual_panel,

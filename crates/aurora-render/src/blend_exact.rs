@@ -397,6 +397,14 @@ impl Lists {
         Lists::with_pool(device, size, depth_format, pages)
     }
 
+    /// Whether the device can make fronts of this size at all (`new` gives
+    /// `None` otherwise, whatever the video memory holds).
+    pub fn possible(device: &wgpu::Device, size: (u32, u32)) -> bool {
+        let pixels = u64::from(size.0) * u64::from(size.1);
+        let max = device.limits().max_storage_buffer_binding_size;
+        device.features().contains(EARLY_TEST) && fronts_size(pixels, pool_start(pixels), max).is_some()
+    }
+
     /// The view these fronts are of.
     pub fn size(&self) -> (u32, u32) {
         self.size
@@ -616,14 +624,15 @@ mod tests {
         );
         assert_eq!(crate::object_shader_source(EARLY_TEST), source);
         assert!(!crate::object_shader_source(wgpu::Features::empty()).contains("@early_depth_test"));
-        // env.wgsl's: deep snow's surface alone
+        // env.wgsl's: deep snow's surface, and the water reflection's gate
         let env = crate::env_wgsl();
         assert_eq!(
             env.matches("@early_depth_test(less_equal)").count(),
             3,
-            "deep snow's surface alone: whole, and its two depth prepass entries"
+            "deep snow's surface: whole, and its two depth prepass entries"
         );
-        assert_eq!(env.matches("@early_depth_test").count(), 3);
+        assert_eq!(env.matches("@early_depth_test(force)").count(), 1, "the water reflection's gate");
+        assert_eq!(env.matches("@early_depth_test").count(), 4);
         assert_eq!(crate::env_shader_source(EARLY_TEST), env);
         assert!(!crate::env_shader_source(wgpu::Features::empty()).contains("@early_depth_test"));
         // the one draw over the screen, and what it needs of the device

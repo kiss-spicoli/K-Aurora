@@ -98,6 +98,7 @@ const ACCOUNT_FILES: &[&str] = &[
     crate::world::favorites::FILE,
     crate::world::hud_scale::FILE,
     crate::world::hud_lock::FILE,
+    crate::world::my_lights::FILE,
     crate::world::hover_height::FILE,
     crate::world::tphistory::TELEPORT_HISTORY_FILE,
     super::autoresponse_account::FILE,

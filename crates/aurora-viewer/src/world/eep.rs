@@ -278,10 +278,19 @@ fn type_is(m: &Llsd, kind: &str) -> bool {
 }
 
 fn sky_frame(s: &Llsd) -> Option<SkyFrame> {
+    sky_frame_over(&SkyFrame::default(), s)
+}
+
+/// [`sky_frame`] with the values a sky lacks taken from `base` instead of
+/// the defaults (the shared environment loaded over the Calibration Reference).
+/// The probe ambiance is not: a sky without one stays a classic sky, and a
+/// base with one must not light it the modern way.
+pub fn sky_frame_over(base: &SkyFrame, s: &Llsd) -> Option<SkyFrame> {
     if !s.is_map() || !type_is(s, "sky") {
         return None;
     }
-    let d = SkyFrame::default();
+    let d = *base;
+    let own_ambiance = SkyFrame::default().probe_ambiance;
     // `legacy_haze` holds the classic atmospheric parameters in EEP skies;
     // each key is looked up there first, then in the sky itself (get_float /
     // get_color of LLSettingsSky::loadValuesFromLLSD)
@@ -319,7 +328,7 @@ fn sky_frame(s: &Llsd) -> Option<SkyFrame> {
         gamma: real(s, "gamma", d.gamma),
         dome_offset: real(s, "dome_offset", d.dome_offset).clamp(0.0, 0.999),
         dome_radius: real(s, "dome_radius", d.dome_radius).clamp(1000.0, 2_000_000.0),
-        probe_ambiance: real(s, "reflection_probe_ambiance", d.probe_ambiance),
+        probe_ambiance: real(s, "reflection_probe_ambiance", own_ambiance),
         can_auto_adjust: !s.has("reflection_probe_ambiance"),
         // ranges of LLSettingsSky's validation
         moisture_level: real(s, "moisture_level", d.moisture_level).clamp(0.0, 1.0),
@@ -423,6 +432,12 @@ impl DayCycle {
     /// Port of LLSettingsDay::initialize: track 0 is water, tracks 1..=4 are
     /// skies by altitude; keys naming a missing or mistyped frame are dropped.
     pub fn from_settings(day: &Llsd, length: f64, offset: f64) -> DayCycle {
+        DayCycle::from_settings_over(&SkyFrame::default(), day, length, offset)
+    }
+
+    /// [`DayCycle::from_settings`] with every sky frame completed from
+    /// `base` (see [`sky_frame_over`]).
+    pub fn from_settings_over(base: &SkyFrame, day: &Llsd, length: f64, offset: f64) -> DayCycle {
         let frames = &day["frames"];
         let tracks = &day["tracks"];
         let mut out = DayCycle {
@@ -437,7 +452,7 @@ impl DayCycle {
         }
         for (t, track) in out.sky_tracks.iter_mut().enumerate() {
             for key in tracks.at(t + 1).as_array() {
-                if let Some(fr) = sky_frame(&frames[key["key_name"].as_str()]) {
+                if let Some(fr) = sky_frame_over(base, &frames[key["key_name"].as_str()]) {
                     insert_key(track, key_position(key), fr);
                 }
             }
@@ -1034,6 +1049,32 @@ mod tests {
         assert!((s.gamma - 2.0).abs() < 1e-6);
         // a water frame on a sky track is refused
         assert!(sky_frame(&llsd_map! { "type" => "water" }).is_none());
+    }
+
+    #[test]
+    fn a_sky_is_completed_from_a_base_but_not_its_ambiance() {
+        let base = SkyFrame {
+            gamma: 2.5,
+            cloud_shadow: 0.7,
+            probe_ambiance: 1.0,
+            can_auto_adjust: false,
+            ..SkyFrame::default()
+        };
+        // a classic sky: its own cloud shadow, the base's gamma, no ambiance
+        let sky = llsd_map! { "type" => "sky", "cloud_shadow" => 0.2 };
+        let merged = sky_frame_over(&base, &sky).expect("sky");
+        assert!((merged.cloud_shadow - 0.2).abs() < 1e-6);
+        assert!((merged.gamma - 2.5).abs() < 1e-6);
+        assert_eq!(merged.probe_ambiance, SkyFrame::default().probe_ambiance);
+        assert!(merged.can_auto_adjust);
+        // a sky with its own ambiance keeps it and is not classic
+        let modern = llsd_map! { "type" => "sky", "reflection_probe_ambiance" => 0.4 };
+        let merged = sky_frame_over(&base, &modern).expect("sky");
+        assert!((merged.probe_ambiance - 0.4).abs() < 1e-6);
+        assert!(!merged.can_auto_adjust);
+        // no base: the defaults, as sky_frame
+        let plain = sky_frame(&sky).expect("sky");
+        assert!((plain.gamma - SkyFrame::default().gamma).abs() < 1e-6);
     }
 
     #[test]

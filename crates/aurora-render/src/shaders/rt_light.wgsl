@@ -351,7 +351,8 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
         let final_sun = clamp(sun_light * (vec3<f32>(1.0) - fresnel) * color * lifted, vec3<f32>(0.0), vec3<f32>(10.0));
         let col = srgb_to_linear(ll_linear_to_srgb(irr * color) + ll_linear_to_srgb(final_sun) * 1.1) + color * around;
         // (`lamp_light` is over pi: pbrCalcPointLightOrSpotLight's diffuse)
-        return col * final_scale + color * d.lamps * local_scale;
+        // (never below none: a negative light may take more than a hit has)
+        return max(col * final_scale + color * d.lamps * local_scale, vec3<f32>(0.0));
     }
     var light: vec3<f32>;
     if (classic) {
@@ -364,7 +365,7 @@ fn hit_diffuse(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3
         }
         light = sky * open + srgb_to_linear(lit.sunlit.rgb) * (d.nl * lifted);
     }
-    return base * ((light + around) * final_scale + d.lamps * local_scale);
+    return max(base * ((light + around) * final_scale + d.lamps * local_scale), vec3<f32>(0.0));
 }
 
 // A lit colour `col` at `rel` from the eye, behind the haze between them,

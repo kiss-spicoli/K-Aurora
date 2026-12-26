@@ -103,10 +103,13 @@ pub fn grid(quality: u32) -> ([u32; 3], f32) {
 }
 
 /// Extinction at the ground (1/m) for the density slider (0..1): 0.4, the
-/// default, sees about 150 m; 1 about 25 m; 0 a faint mist.
+/// default, sees about 150 m; 0.8, where a pea-souper begins, about 13 m;
+/// 1 about 8 m; 0 a faint mist. Up to half the slider it grows as its square;
+/// from there it eases to three times that by 0.8, so a pea-souper is one.
 pub fn base_extinction(density: f32) -> f32 {
     let d = density.clamp(0.0, 1.0);
-    0.0015 + 0.1185 * d * d
+    let t = ((d - 0.5) / 0.3).clamp(0.0, 1.0);
+    (0.0015 + 0.1185 * d * d) * (1.0 + 2.0 * t * t * (3.0 - 2.0 * t))
 }
 
 /// The region sky's haze against the default sky's (the Legacy haze's
@@ -178,17 +181,27 @@ pub fn noise_offset(region_origin: [f64; 2], drift: [f32; 2], clock: f32) -> Vec
 }
 
 /// The mean of the fog's height share (its exponential part, 1 at and
-/// below `base`) along a straight climb from `za` to `zb`: common.wgsl
+/// below `base`; with `depth` over 0, a flat layer that also thins under
+/// `base - depth`) along a straight climb from `za` to `zb`: common.wgsl
 /// `fog_optical_depth`'s, line for line (its tests check the shader's
 /// formula).
 #[cfg(test)]
-fn mean_height_share(za: f32, zb: f32, base: f32, h: f32) -> f32 {
+fn mean_height_share(za: f32, zb: f32, base: f32, h: f32, depth: f32) -> f32 {
     let (lo, hi) = (za.min(zb), za.max(zb));
     let dz = hi - lo;
     if dz < 1e-3 {
-        return (-(lo - base).max(0.0) / h).exp();
+        let mut away = (lo - base).max(0.0);
+        if depth > 0.0 {
+            away += (base - depth - lo).max(0.0);
+        }
+        return (-away / h).exp();
     }
-    let below = ((base - lo) / dz).clamp(0.0, 1.0);
+    let mut below = ((base - lo) / dz).clamp(0.0, 1.0);
+    if depth > 0.0 {
+        let under = base - depth;
+        below = ((hi.min(base) - lo.max(under)) / dz).clamp(0.0, 1.0);
+        below += h * ((-(under - hi.min(under)) / h).exp() - (-(under - lo.min(under)) / h).exp()) / dz;
+    }
     let (a, b) = (lo.max(base), hi.max(base));
     below + h * ((-(a - base) / h).exp() - (-(b - base) / h).exp()) / dz
 }
@@ -503,7 +516,27 @@ pub struct Fog {
 
 /// The fog's module: common and fog.wgsl.
 pub(crate) fn shader_source() -> String {
-    format!("{}\n{}", crate::common_shader_source(), include_str!("shaders/fog.wgsl"))
+    format!("{}\n{}", crate::common_shader_source(), fog_wgsl())
+}
+
+/// fog.wgsl. In demo mode, `AURORA_DEMO_FOG_SHADER=<file>` takes that file in
+/// its place, to try the fog's lighting without a build.
+fn fog_wgsl() -> std::borrow::Cow<'static, str> {
+    let built_in = include_str!("shaders/fog.wgsl");
+    let path = std::env::var_os("AURORA_DEMO").and_then(|_| std::env::var_os("AURORA_DEMO_FOG_SHADER"));
+    let Some(path) = path else {
+        return built_in.into();
+    };
+    match std::fs::read_to_string(&path) {
+        Ok(source) => {
+            log::info!("fog shader from {}", path.to_string_lossy());
+            source.into()
+        }
+        Err(e) => {
+            log::warn!("fog shader {}: {e}", path.to_string_lossy());
+            built_in.into()
+        }
+    }
 }
 
 impl Fog {
@@ -1444,7 +1477,12 @@ mod tests {
         // three optical depths: what is left of a surface's light is 5 %
         let seen = |d: f32| 3.0 / base_extinction(d);
         assert!((120.0..180.0).contains(&seen(0.4)), "{}", seen(0.4));
-        assert!(seen(1.0) < 30.0 && seen(0.0) > 1000.0);
+        assert!(seen(0.0) > 1000.0);
+        // a pea-souper (0.8 and over) hides what is a dozen metres away
+        assert!((12.0..14.0).contains(&seen(0.8)), "{}", seen(0.8));
+        assert!((8.0..9.0).contains(&seen(1.0)), "{}", seen(1.0));
+        // the lighter half of the slider is the plain square
+        assert_eq!(base_extinction(0.5), 0.0015 + 0.1185 * 0.25);
         let mut last = 0.0;
         for i in 0..=10 {
             let e = base_extinction(i as f32 / 10.0);
@@ -1476,6 +1514,7 @@ mod tests {
             density: 0.4,
             from_sky: false,
             height: 6.0,
+            layer: None,
             color: None,
             anisotropy: 0.5,
             drift: [0.0; 2],
@@ -1519,11 +1558,45 @@ mod tests {
         // wholly below (the sea under the fog's ground: it was negative), across,
         // wholly above, and level
         for (za, zb) in [(10.0, 15.0), (15.0, 10.0), (10.0, 40.0), (25.0, 60.0), (30.0, 30.0)] {
-            let got = mean_height_share(za, zb, 20.0, 6.0);
+            let got = mean_height_share(za, zb, 20.0, 6.0, 0.0);
             assert!((0.0..=1.0).contains(&got), "{za} {zb}: {got}");
             assert!((got - numeric(za, zb, 20.0, 6.0)).abs() < 2e-3, "{za} {zb}: {got}");
         }
         assert!(crate::common_wgsl().contains("let b = max(hi, base);"));
+    }
+
+    #[test]
+    fn a_flat_layer_thins_above_it_and_under_its_depth() {
+        let (base, h, depth) = (2000.0_f32, 6.0_f32, 4.0_f32);
+        let numeric = |za: f32, zb: f32| {
+            let n = 20_000;
+            (0..n)
+                .map(|i| {
+                    let z = za + (zb - za) * (i as f32 + 0.5) / n as f32;
+                    (-((z - base).max(0.0) + (base - depth - z).max(0.0)) / h).exp()
+                })
+                .sum::<f32>()
+                / n as f32
+        };
+        // under it, across its lower edge, inside, across the whole of it,
+        // across its top, above, and level under it
+        for (za, zb) in [
+            (1960.0, 1980.0),
+            (1990.0, 1998.0),
+            (1997.0, 1999.0),
+            (1950.0, 2050.0),
+            (1999.0, 2030.0),
+            (2010.0, 2040.0),
+            (1980.0, 1980.0),
+        ] {
+            let got = mean_height_share(za, zb, base, h, depth);
+            assert!((0.0..=1.0).contains(&got), "{za} {zb}: {got}");
+            assert!((got - numeric(za, zb)).abs() < 3e-3, "{za} {zb}: {got} {}", numeric(za, zb));
+        }
+        // far under a high layer the air is clear, where the ground's fog is full
+        assert!(mean_height_share(20.0, 30.0, base, h, depth) < 1e-3);
+        assert!((mean_height_share(20.0, 30.0, base, h, 0.0) - 1.0).abs() < 1e-5);
+        assert!(include_str!("shaders/common.wgsl").contains("below = clamp((min(hi, base) - max(lo, under)) / dz, 0.0, 1.0);"));
     }
 
     #[test]

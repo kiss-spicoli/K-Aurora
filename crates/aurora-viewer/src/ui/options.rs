@@ -624,6 +624,9 @@ pub struct OptionsUi {
     /// Whether Apple MetalFX can interpolate frames (a Mac with macOS 26 or
     /// later); set by the app with the GPUs.
     pub metalfx_fg: aurora_render::MetalFxSupport,
+    /// Whether direct presentation is offered on this card; set by the app
+    /// with the GPUs.
+    pub direct_present: bool,
     /// The frame rate power saving holds now (Low Power Mode, a hot
     /// computer), while it lowers it; set by the app each frame.
     pub power_limit: Option<crate::power_saving::Limit>,
@@ -893,6 +896,13 @@ impl OptionsUi {
     pub fn open_camera_limits(&mut self) {
         self.open(Page::Camera, 1);
         self.reveal = Some((Page::Camera, 1, aurora_i18n::tr!("ui-options-camera-unrestricted-camera")));
+    }
+
+    /// Opens Preferences › Graphics › Light on its nearby lights (the My
+    /// Lights window's Light Preferences).
+    pub fn open_lights(&mut self) {
+        self.open(Page::Graphics, 1);
+        self.reveal = Some((Page::Graphics, 1, aurora_i18n::tr!("ui-options-max-nearby-lights")));
     }
 
     /// Opens Preferences › Layout on the windows' title bars (a title bar's

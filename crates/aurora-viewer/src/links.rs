@@ -4,6 +4,12 @@
 
 /// Source code repository (GitHub page).
 pub const GITHUB: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer";
+/// Fork test build (kiss-spicoli/Aurora-Viewer, `testers` branch only, never
+/// proposed upstream): testers of this fork must not file reports on the
+/// Aurora project. The crash window keeps its report on the PC and "Report a
+/// bug" is hidden (login screen, top bar, Help menu) and does nothing from a
+/// toolbar where it was placed.
+pub const FORK_TEST_BUILD: bool = true;
 /// Issue template chooser, opened in the browser by "Report a bug" (login
 /// screen, top bar, Help menu) and by the crash window.
 pub const NEW_ISSUE: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer/issues/new/choose";

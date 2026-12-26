@@ -161,7 +161,7 @@ impl Previews {
                             source.image(id).or_else(|| {
                                 // Demo UI images need no scene texture slot. Decode their
                                 // procedural maps here too, off the frame thread.
-                                crate::demo::local_texture(&id).map(|(rgba, w, h)| {
+                                crate::scene::spot_images::built_in(&id).map(|(rgba, w, h)| {
                                     Arc::new(Image {
                                         size: [w, h],
                                         rgba: rgba.into(),

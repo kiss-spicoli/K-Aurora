@@ -111,6 +111,31 @@ pub enum BlockedChat {
     Greyed,
 }
 
+/// Whose offers open in the middle of the view (`ui::gift_moment`,
+/// `ui::teleport_moment`; the human's request, 2026-12-23), the others'
+/// staying toasts. An Aurora addition: by default a stranger puts no picture
+/// in the middle of the screen.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MomentsFrom {
+    Everyone,
+    #[default]
+    Friends,
+    /// The partner of our profile only.
+    Partner,
+}
+
+impl MomentsFrom {
+    /// Whether the offers of a resident do. One whose name RLVa hides
+    /// (`named` false) is not told to be a friend or the partner.
+    pub fn includes(self, friend: bool, partner: bool, named: bool) -> bool {
+        match self {
+            MomentsFrom::Everyone => true,
+            MomentsFrom::Friends => named && (friend || partner),
+            MomentsFrom::Partner => named && partner,
+        }
+    }
+}
+
 /// What shows and hides the recent emojis' row from the chat fields
 /// (Preferences › Chat; the human's request, 2026-12-01): a right click on
 /// the emoji button, with no arrow (the default, the human's choice of
@@ -716,6 +741,13 @@ pub const FPS_LIMIT_MIN: u32 = 10;
 pub const FPS_LIMIT_MAX: u32 = 360;
 /// The nearest reach of the automatic reflection probes (`probe_range`).
 pub const PROBE_RANGE_MIN: f32 = 32.0;
+/// The reflection probes' refresh rate range (captures a second): the slider
+/// of Preferences › Graphics (`probe_refresh`). The default is the pace the
+/// Second Life viewer draws at 60 fps: one probe face a frame, with no
+/// setting.
+pub const PROBE_REFRESH_MIN: u32 = 5;
+pub const PROBE_REFRESH_MAX: u32 = 60;
+pub const PROBE_REFRESH_DEFAULT: u32 = 60;
 
 /// ToastGap's default (settings.xml) and its slider's top
 /// (panel_preferences_UI.xml).
@@ -929,6 +961,11 @@ pub struct Settings {
     /// (`aurora_render::vulkan_layers`), read by `allow_overlays_at_start`.
     pub allow_overlays: bool,
     pub vsync: bool,
+    /// Direct presentation (Preferences › Graphics › Smoothness; off): with
+    /// vsync off, on Windows with an NVIDIA card, the window leaves the
+    /// driver's slow path and may tear (aurora-render's present.rs
+    /// `VsyncFirst`). `AURORA_DIRECT_PRESENT` forces it for a launch.
+    pub direct_present: bool,
     pub shadows: bool,
     pub force_midday: bool,
     /// Local time of day: 0 shared (region EEP), 1 sunrise, 2 noon, 3 sunset, 4 midnight.
@@ -1329,6 +1366,11 @@ pub struct Settings {
     /// With it, the system lines of the conversations (calls, automatic
     /// replies) too (off, the human's choice of 2026-10-24).
     pub compact_im_system_lines: bool,
+    /// With it, a compact line holding a keyword still alerts: sound and
+    /// "Keyword alert" (#6291; off, so #741's quiet stays the default). Not in
+    /// the reference viewers: Firestorm, which has no compact option, alerts
+    /// on every line.
+    pub compact_keyword_alerts: bool,
     /// What the nearby chat shows of a blocked resident's lines
     /// (FSShowMutedChatHistory, off: hidden; Preferences › Chat).
     pub blocked_chat: BlockedChat,
@@ -1526,8 +1568,8 @@ pub struct Settings {
     pub friends_online_in_chat: bool,
     /// Where those toasts stand with Aurora's notification center.
     pub presence_position: PresencePosition,
-    /// A friendship offer shows as a card in the middle of the screen
-    /// instead of a toast (`ui::friend_prompt`, #465; on, an Aurora
+    /// A friendship offer shows in the middle of the view
+    /// instead of a toast (`ui::friend_moment`, #465; on, an Aurora
     /// addition the Legacy Viewer does not have: its toast stays one switch
     /// away).
     pub friend_request_prompt: bool,
@@ -1536,6 +1578,26 @@ pub struct Settings {
     /// an Aurora addition: off gives back the Legacy Viewer's GodMessage
     /// toast). Its line of nearby chat stays either way.
     pub region_message_prompt: bool,
+    /// A resident's inventory offer opens in the middle of the view instead
+    /// of a toast (`ui::gift_moment`; on, an Aurora addition: off gives back
+    /// the toast of UserGiveItem).
+    pub gift_moment: bool,
+    /// Its light takes the colours of the gift's picture (on).
+    pub gift_moment_colours: bool,
+    /// A resident's teleport offer opens in the middle of the view, with a
+    /// picture of the place, instead of a toast (`ui::teleport_moment`; on,
+    /// an Aurora addition: off gives back the toast of TeleportOffered).
+    pub teleport_moment: bool,
+    /// A resident's request to join us does too, with their picture (on, an
+    /// Aurora addition: off gives back the toast of TeleportRequest).
+    pub request_moment: bool,
+    /// Whose gifts, teleport offers and requests do (friends).
+    pub moments_from: MomentsFrom,
+    /// Their light falls on the world around us (on).
+    pub moment_light: bool,
+    /// A light goes from us to who we give something to or invite, and comes
+    /// back when they accept, on this screen only (on).
+    pub moment_sent: bool,
     /// Toast of an IM or conference message out of sight (EnableIMChatPopups, on).
     pub toast_im: bool,
     /// Toast of a group chat message (EnableGroupChatPopups, off).
@@ -1621,6 +1683,11 @@ pub struct Settings {
     pub group_snooze_ask: bool,
     /// FSReportBlockToNearbyChat: say in nearby chat when the block list changes.
     pub report_blocks: bool,
+    /// MuteListLimit: how many entries the block list takes before it
+    /// refuses a new one (1000, as in the Second Life viewer, Firestorm and
+    /// Alchemy). Debug Settings only, like theirs; kept within 1000..=5000
+    /// (`world::mutes::clamp_limit`, #6780).
+    pub mute_list_limit: usize,
     /// Show the invitations to a group we are already in (the Legacy
     /// Viewer's FSShowJoinedGroupInvitations, off: they are dropped).
     pub show_joined_group_invitations: bool,
@@ -1870,9 +1937,9 @@ pub struct Settings {
     /// Preferences › Accessibility › Scrolling: the width, look and
     /// behaviour of every scroll bar (`crate::scroll_bars`).
     pub scroll_bars: crate::scroll_bars::ScrollBars,
-    /// Preferences › Appearance › Skin: the accent, background and text
-    /// colours of the interface (`crate::interface_colors`), each the
-    /// skin's by default.
+    /// Preferences › Appearance › Skin: the accent, background, text and
+    /// teal of the interface (`crate::interface_colors`), each the skin's
+    /// by default.
     pub interface_colors: crate::interface_colors::InterfaceColors,
     /// Firestorm's camera and movement windows (floater_camera.xml,
     /// floater_moveview.xml) instead of `ui/controls.rs`.
@@ -1919,6 +1986,31 @@ pub struct Settings {
     /// written in their place.
     #[serde(skip)]
     pub photo_held: Option<crate::snapshot::quality::Held>,
+    /// Sunlight on surfaces, times this (looks; 1: the sky's own).
+    pub sun_gain: f32,
+    /// Ambient light on surfaces (sky and reflection probes), times this
+    /// (looks; 1: the sky's own).
+    pub ambient_gain: f32,
+    /// The looks' reflection gain: the light of the surroundings reflected by
+    /// shiny and metallic surfaces (the sky, the probes, the mirrors). 1 is
+    /// the reference; the ambient gain leaves it alone, it only scales the
+    /// diffuse ambient.
+    pub reflection_gain: f32,
+    /// The Calibration Reference's sky and water are drawn instead of the
+    /// environment's (looks.rs).
+    pub reference_sky: bool,
+    /// The looks the user saved, by name.
+    pub looks: std::collections::BTreeMap<String, crate::looks::SavedLook>,
+    /// The user's look while the Calibration Reference is on; never saved.
+    #[serde(skip)]
+    pub look_held: Option<Box<serde_json::Map<String, serde_json::Value>>>,
+    /// What the last look load replaced, for one undo; never saved.
+    #[serde(skip)]
+    pub look_undo: Option<Box<crate::looks::LookUndo>>,
+    /// The ordinary camera preference while the viewfinder uses a temporary
+    /// lens. All settings saves must write this preference, not the photo lens.
+    #[serde(skip)]
+    pub photo_fov_before: Option<f32>,
     /// About Land as Firestorm's nine tabs (`ui/land`) instead of the
     /// overview and the settings grouped by intent (`ui/land/aurora`).
     pub classic_about_land: bool,
@@ -2075,6 +2167,13 @@ pub struct Settings {
     pub projector_shadows: bool,
     /// Include lights worn by other residents (Preferences › Graphics).
     pub others_attached_lights: bool,
+    /// Keep first the local lights that light the camera's focus point most
+    /// (`Camera::focus_point`, else its look-at point: the avatar by default),
+    /// not those nearest the camera, when more are near than
+    /// `local_light_count` allows (Preferences › Graphics, "Put lights
+    /// on the camera focus first"). Off: the Legacy Viewer's order
+    /// (`scene::lights::select`).
+    pub light_priority_by_aim: bool,
     /// Local lights drawn at most, the nearest in view first (Preferences ›
     /// Graphics, "Maximum nearby lights"; the Legacy Viewer's
     /// RenderLocalLightCount). 0 to the 64 the renderer holds, where the
@@ -2082,6 +2181,9 @@ pub struct Settings {
     /// from 64 up draws the same lights here. 8 in Potato, as the Legacy
     /// Viewer's Low.
     pub local_light_count: u32,
+    /// Distance bands (`world::distance_bands`): the environment's light by
+    /// distance from the camera. Off by default.
+    pub distance_bands: crate::world::distance_bands::DistanceBands,
     /// Maximum simultaneous projector shadows, independent of local-light count.
     pub projector_shadow_limit: u8,
     /// Screen-space contact shadows of the sun or the moon, beyond the
@@ -2284,6 +2386,11 @@ pub struct Settings {
     /// Legacy Viewer has no such limit (the draw distance); the largest
     /// value keeps its reach. 512 by default.
     pub probe_range: f32,
+    /// How fast the kept reflection probes are recaptured once they all
+    /// have a capture (captures a second, 5 to 60; 60 by default). A
+    /// probe's first capture is not paced. Lower saves graphics time;
+    /// reflections and the light the probes give update less often.
+    pub probe_refresh: u32,
     /// RenderAvatarMaxComplexity: avatars above it show as grey silhouettes
     /// (0 = no limit; Firestorm's Ultra preset is 350 000).
     pub max_complexity: u32,
@@ -2479,6 +2586,7 @@ pub struct Settings {
     /// settings.json was there but could not be read at the start (another
     /// program held it): this session runs on the defaults and never writes
     /// over the player's file, rather than taking it for a first launch.
+    /// Set for a controlled demo run too (`demo_control`).
     #[serde(skip)]
     pub(crate) save_blocked: bool,
     /// The keyboard's defaults were placed for a layout that may only stand
@@ -2593,7 +2701,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 57;
+const SETTINGS_VERSION: u32 = 58;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3050,6 +3158,7 @@ impl Default for Settings {
             gpu_driver_dismissed: String::new(),
             allow_overlays: false,
             vsync: false,
+            direct_present: false,
             shadows: true,
             force_midday: false,
             time_of_day: 0,
@@ -3199,6 +3308,7 @@ impl Default for Settings {
             group_emotes: false,
             chat_show_usernames: false,
             compact_im_system_lines: false,
+            compact_keyword_alerts: false,
             blocked_chat: BlockedChat::Hidden,
             mark_unnamed_objects: false,
             chat_keep_focus: true,
@@ -3263,6 +3373,13 @@ impl Default for Settings {
             presence_position: PresencePosition::TopRight,
             friend_request_prompt: true,
             region_message_prompt: true,
+            gift_moment: true,
+            gift_moment_colours: true,
+            teleport_moment: true,
+            request_moment: true,
+            moments_from: MomentsFrom::Friends,
+            moment_light: true,
+            moment_sent: true,
             toast_im: true,
             toast_group_im: false,
             ims_in_notification_center: false,
@@ -3290,6 +3407,7 @@ impl Default for Settings {
             former_group_snooze_seconds: None,
             group_snooze_ask: false,
             report_blocks: false,
+            mute_list_limit: crate::world::mutes::MUTE_LIMIT_DEFAULT,
             show_joined_group_invitations: false,
             script_count_alert: false,
             script_count_threshold: 100,
@@ -3391,6 +3509,14 @@ impl Default for Settings {
             world_map_style: WorldMapStyle::Aurora,
             photo_window: PhotoWindowStyle::Aurora,
             photo_held: None,
+            sun_gain: 1.0,
+            ambient_gain: 1.0,
+            reflection_gain: 1.0,
+            reference_sky: false,
+            looks: Default::default(),
+            look_held: None,
+            look_undo: None,
+            photo_fov_before: None,
             classic_about_land: false,
             classic_search: false,
             classic_region_estate: false,
@@ -3442,7 +3568,9 @@ impl Default for Settings {
             shadow_quality: 3,
             projector_shadows: true,
             others_attached_lights: true,
+            light_priority_by_aim: false,
             local_light_count: crate::scene::lights::MAX_LIGHTS as u32,
+            distance_bands: Default::default(),
             projector_shadow_limit: 2,
             contact_shadows: false,
             soft_shadows: false,
@@ -3499,6 +3627,7 @@ impl Default for Settings {
             reflection_probes: 3,
             probe_count: 256,
             probe_range: 512.0,
+            probe_refresh: PROBE_REFRESH_DEFAULT,
             max_complexity: 350_000,
             max_attachment_area: 1000.0,
             complexity_notice_seconds: 0,
@@ -4115,6 +4244,7 @@ impl Settings {
             }
         }
         self.fps_limit = self.fps_limit.clamp(10, 500);
+        self.mute_list_limit = crate::world::mutes::clamp_limit(self.mute_list_limit);
         self.background_fps_limit = self.background_fps_limit.clamp(1, 120);
         for limit in [&mut self.low_power_fps_limit, &mut self.heat_fps_limit] {
             *limit = (*limit).clamp(crate::power_saving::LIMIT_MIN, crate::power_saving::LIMIT_MAX);
@@ -4459,6 +4589,12 @@ impl Settings {
             // on once, and turning it off since stays
             self.lod_lighten = true;
         }
+        if self.settings_version < 58 {
+            // Alt+Shift+C, the second default key of Show / hide HUDs
+            // (human request, 2026-12-24): every earlier file wrote the
+            // former empty slot; the user's own shortcuts stay
+            self.keybinds.add_second_huds_key();
+        }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -4679,6 +4815,7 @@ impl Settings {
         } else {
             512.0
         };
+        self.probe_refresh = self.probe_refresh.clamp(PROBE_REFRESH_MIN, PROBE_REFRESH_MAX);
         self.tonemapper = self.tonemapper.min(1);
         self.tonemap_mix = if self.tonemap_mix.is_finite() {
             self.tonemap_mix.clamp(0.0, 1.0)
@@ -4806,6 +4943,7 @@ impl Settings {
             save_blocked: old.save_blocked,
             // Named profiles are user content, like separate preset files.
             graphics_saved: old.graphics_saved,
+            looks: old.looks,
             // Reset this avatar's hover and transcript folder options while keeping other accounts.
             hover_height_accounts: old.hover_height_accounts,
             hover_height_account: old.hover_height_account,
@@ -4869,19 +5007,25 @@ impl Settings {
         });
     }
 
-    /// `save`, with the view angle `fov` (radians) written as the user's
-    /// own: the viewfinder puts its focal length in `camera.fov` while it
-    /// is on and gives the user's back when it closes, so a save made in
-    /// the meantime must not keep the focal length.
-    pub fn save_with_fov(&self, fov: Option<f32>) {
-        match fov {
-            Some(fov) if (fov - self.camera.fov).abs() > 1e-6 => {
-                let mut copy = self.clone();
-                copy.camera.fov = fov;
-                copy.save();
-            }
-            _ => self.save(),
-        }
+    /// The fields `old` holds that are never saved, onto a copy read back
+    /// from a document (`demo_control`).
+    pub(crate) fn keep_unsaved(&mut self, old: &Settings) {
+        self.debug = old.debug;
+        self.hover_height_account = old.hover_height_account;
+        self.draw_stepping = old.draw_stepping;
+        self.autotune_hold = old.autotune_hold;
+        self.autoresponse_account = old.autoresponse_account.clone();
+        self.interface_account = old.interface_account.clone();
+        self.photo_held = old.photo_held.clone();
+        self.photo_fov_before = old.photo_fov_before;
+        self.look_held = old.look_held.clone();
+        self.look_undo = old.look_undo.clone();
+        self.test_hold = old.test_hold.clone();
+        self.chat_log_account = old.chat_log_account.clone();
+        self.newer_file = old.newer_file.clone();
+        self.new_profile = old.new_profile;
+        self.save_blocked = old.save_blocked;
+        self.camera_limits_restored = old.camera_limits_restored;
     }
 
     /// What is written to the file: the user's own graphics values while
@@ -4894,6 +5038,9 @@ impl Settings {
     /// `to_saved`, with the demo's scripted cache folder `hold` (`None`: none).
     pub(crate) fn to_saved_holding(&self, hold: Option<&crate::cache_location::ScriptedHold>) -> Settings {
         let mut copy = self.clone();
+        // the Calibration Reference on: what is written is the user's own look,
+        // put back after the holds below (they were taken over the reference)
+        let look_held = copy.look_held.take();
         copy.remember_hover_account();
         copy.shared_autoresponse();
         copy.remember_chat_log_account();
@@ -4908,6 +5055,9 @@ impl Settings {
         if let Some(hold) = &self.test_hold {
             hold.restore(&mut copy);
         }
+        if let Some(mine) = look_held {
+            crate::looks::write(&mut copy, &mine);
+        }
         if !copy.remember_username {
             copy.username.clear();
             copy.last_login = None;
@@ -4918,11 +5068,14 @@ impl Settings {
     /// The values the viewer holds for a while (a photo's quality, the draw
     /// distance steps, Autotune) given back, and the holds let go of: for a
     /// copy.
-    fn end_passing_holds(&mut self) {
+    pub(crate) fn end_passing_holds(&mut self) {
         if let Some(mut held) = self.photo_held.take() {
             // a setting changed since the last frame is the user's too
             held.sync(self);
             held.restore(self);
+        }
+        if let Some(fov) = self.photo_fov_before.take() {
+            self.camera.fov = fov;
         }
         // the draw distance being stepped: the user's
         if let Some(steps) = self.draw_stepping.take() {
@@ -5010,7 +5163,7 @@ impl Settings {
         if self.save_blocked {
             static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::warn!("settings not saved: settings.json was unreadable at start");
+                log::warn!("settings not saved: settings.json was unreadable at start, or a controlled demo run");
             }
             return None;
         }
@@ -5157,6 +5310,14 @@ impl Settings {
     pub fn normals_high(&self) -> bool {
         let traced = self.shadow_quality > 0 && self.ray_tracing.enabled && self.ray_tracing.reflections;
         self.normal_precision().high(true, traced)
+    }
+
+    /// What the window's presentation follows: vsync and direct presentation.
+    pub fn presentation(&self) -> aurora_render::present::Presentation {
+        aurora_render::present::Presentation {
+            vsync: self.vsync,
+            direct: self.direct_present,
+        }
     }
 
     pub fn render_settings(&self) -> aurora_render::RenderSettings {
@@ -5911,6 +6072,19 @@ mod tests {
             }
             .sanitized();
             assert_eq!(s.probe_range, kept, "{asked} m");
+        }
+    }
+
+    #[test]
+    fn probe_refresh_is_kept_on_its_slider() {
+        assert_eq!(super::Settings::default().probe_refresh, 60);
+        for (asked, kept) in [(0, 5), (5, 5), (20, 20), (60, 60), (240, 60)] {
+            let s = super::Settings {
+                probe_refresh: asked,
+                ..Default::default()
+            }
+            .sanitized();
+            assert_eq!(s.probe_refresh, kept, "{asked} captures a second");
         }
     }
 
@@ -7328,6 +7502,24 @@ mod tests {
         assert!(!chosen.lod_lighten);
     }
 
+    /// Show / hide HUDs has a second default key since version 58: an
+    /// earlier file gets it once, and clearing it since stays.
+    #[test]
+    fn the_second_huds_key_comes_once() {
+        use crate::keybinds::Action::ShowHuds;
+        let default = Settings::default();
+        let keys = default.keybinds.get(ShowHuds);
+        assert!(keys.iter().all(Option::is_some));
+        for (version, expected) in [(56, keys.clone()), (57, keys.clone()), (SETTINGS_VERSION, [keys[0].clone(), None])] {
+            let mut file = Settings {
+                settings_version: version,
+                ..Settings::default()
+            };
+            file.keybinds.set(ShowHuds, 1, None);
+            assert_eq!(file.sanitized().keybinds.get(ShowHuds), expected, "version {version}");
+        }
+    }
+
     /// The bandwidth is the Second Life viewer's 3,000 by default since
     /// version 53 (#3249): an earlier file still on the former 4,000 takes
     /// it once; another value stays, as does 4,000 picked again since.
@@ -8735,6 +8927,28 @@ mod tests {
         assert_eq!(super::auto_render_scale(-1.0), 100);
         assert_eq!(super::auto_render_scale(f64::NAN), 100);
         assert_eq!(super::auto_render_scale(f64::INFINITY), 100);
+    }
+
+    #[test]
+    fn whose_offers_open_in_the_middle_of_the_view() {
+        use MomentsFrom::{Everyone, Friends, Partner};
+        assert_eq!(Settings::default().moments_from, Friends);
+        // (friend, partner, named): for everyone, friends, the partner
+        for (who, shown) in [
+            ((false, false, true), [true, false, false]),
+            ((true, false, true), [true, true, false]),
+            ((true, true, true), [true, true, true]),
+            // a partner is not always on the friends list
+            ((false, true, true), [true, true, true]),
+            // hidden by RLVa: nothing tells that it is a friend
+            ((true, true, false), [true, false, false]),
+        ] {
+            assert_eq!(
+                [Everyone, Friends, Partner].map(|from| from.includes(who.0, who.1, who.2)),
+                shown,
+                "{who:?}"
+            );
+        }
     }
 
     #[test]

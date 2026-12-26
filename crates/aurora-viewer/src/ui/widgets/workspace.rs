@@ -704,6 +704,8 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         "group_invite_choice" => "user-plus",
         "group_titles" => "tags-filled",
         "region_tracker" => "location-filled",
+        "my_lights" => "bulb-filled",
+        "distance_bands" => "stack-3-filled",
         "wearable_favorites" => "hanger-2-filled",
         "search" => "search-filled",
         "options" => "settings-filled",

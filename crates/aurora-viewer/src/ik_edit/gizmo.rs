@@ -78,7 +78,7 @@ pub(crate) struct Geometry {
 }
 
 /// Recover the current camera, including roll, from the rendered projection.
-pub(super) fn camera(proj: &Projector) -> Option<Cam> {
+pub(crate) fn camera(proj: &Projector) -> Option<Cam> {
     let inverse = proj.view_proj.inverse();
     let unproject = |x, y, z, w| {
         let p = inverse * Vec4::new(x, y, z, w);
