@@ -2474,6 +2474,8 @@ impl App {
             && let Ok(mode) = std::env::var("AURORA_DEMO_LOOKS")
         {
             panels.looks = true;
+            // the window the demo is about is not to be covered
+            panels.camera_controls = false;
             crate::looks::set_reference(&mut settings, mode == "reference");
         }
         let appearance_ui = ui::appearance::AppearanceUi::restored(settings.appearance_tab);
@@ -3229,7 +3231,7 @@ impl App {
                             true
                         }
                         LookVerb::Undo => self.undo_look(),
-                        LookVerb::Save(name) => self.save_look_as_shown(name),
+                        LookVerb::Save(name) => self.save_look_from_window(name),
                         LookVerb::Delete(name) => {
                             let known = crate::looks::names(&self.settings, &self.looks_store).contains(name);
                             self.delete_look(name);
@@ -25570,6 +25572,7 @@ impl App {
                 if self.panels.looks {
                     self.panels.looks_state.reference = self.reference_state();
                     self.panels.looks_state.unkept = self.unkept_changes();
+                    self.panels.looks_state.photo_left_out = self.world.eep.photo_chosen() && !self.snapshots.ui.light.env.is_empty();
                 }
                 let looks = ui::looks_window::show(
                     &ctx,
@@ -25580,7 +25583,7 @@ impl App {
                     &mut self.panels.looks,
                 );
                 if let Some(name) = &looks.save {
-                    self.save_look_as_shown(name);
+                    self.save_look_from_window(name);
                 }
                 if looks.switch_off {
                     self.leave_reference(reference_state::Leave::Off);

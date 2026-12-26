@@ -18647,6 +18647,7 @@ looks-unkept-sky-rights = Vos changements à ce ciel ne seront pas enregistrés 
 looks-unkept-water-rights = Vos changements à cette eau ne seront pas enregistrés avec un rendu : il faut toutes les permissions sur cette eau (enregistrer, copier, modifier, transférer) et aucune image de votre ordinateur.
 looks-unkept-sky-classic = Ce ciel n’indique aucune ambiance des sondes de réflexion (un ciel d’ancien type). Un rendu l’enregistre avec 0 et, chargé depuis ce rendu, il est éclairé autrement que ce que vous voyez maintenant (plus sombre à l’ombre lors de notre essai).
 looks-unkept-rule = Lire la règle sur les permissions des créateurs
+looks-photo-left-out = Un ciel, une eau, un soleil ou une heure choisis dans les outils photo ne sont pas enregistrés depuis ici.
 looks-not-in-look = non enregistré dans ce rendu
 looks-default-picture = l’image habituelle
 looks-own-picture = une image à part

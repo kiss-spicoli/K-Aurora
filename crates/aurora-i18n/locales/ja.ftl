@@ -18331,6 +18331,7 @@ looks-unkept-sky-rights = この空への変更はルックに保存されませ
 looks-unkept-water-rights = この水への変更はルックに保存されません。保存には、この水のすべての権限（保存、コピー、修正、譲渡）があり、PC上の画像を使っていないことが必要です。
 looks-unkept-sky-classic = この空には反射プローブの環境光が指定されていません（旧式の空）。ルックには値 0 で保存され、ルックから読み込むと今の見え方とは違う明るさになります（試験では影の部分が暗くなりました）。
 looks-unkept-rule = 制作者の権限に関する規則を読む
+looks-photo-left-out = フォトツールで選んだ空、水、太陽、時刻は、ここからは保存されません。
 looks-not-in-look = このルックには保存されていません
 looks-default-picture = 標準の画像
 looks-own-picture = 独自の画像

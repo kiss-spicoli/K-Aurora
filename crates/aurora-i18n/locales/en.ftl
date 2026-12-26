@@ -18632,6 +18632,7 @@ looks-unkept-sky-rights = Your changes to this sky will not be saved with a look
 looks-unkept-water-rights = Your changes to this water will not be saved with a look: that needs full permissions on it (save, copy, modify, transfer) and no picture from your computer.
 looks-unkept-sky-classic = This sky states no reflection probe ambiance (an older kind of sky). A look saves it with 0, and loaded from the look it is lit differently from what you see now (darker in shade in our test).
 looks-unkept-rule = Read the rule on creators’ permissions
+looks-photo-left-out = A sky, water, sun or time of day picked in the photo tools is not saved from here.
 looks-not-in-look = not saved in this look
 looks-default-picture = the usual picture
 looks-own-picture = a picture of its own

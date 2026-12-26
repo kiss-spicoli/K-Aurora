@@ -15,7 +15,7 @@ const WINDOW_SIZE: egui::Vec2 = egui::vec2(340.0, 460.0);
 #[derive(Debug, Clone, Default)]
 pub struct State {
     /// The name being typed for a new saved look.
-    name: String,
+    pub name: String,
     /// The saved look whose delete button was pressed once.
     deleting: Option<String>,
     /// The sky, the water the look last saved or loaded lacks (set by the
@@ -25,6 +25,8 @@ pub struct State {
     pub reference: crate::looks::ReferenceState,
     /// A changed sky, water that a look cannot keep (set by the app).
     pub unkept: (bool, bool, bool),
+    /// The photo window has picked something a Save here leaves out.
+    pub photo_left_out: bool,
     /// What the last save, load or delete could not do (set by the app).
     pub notice: Option<String>,
     /// The saved look whose differences are shown.
@@ -100,6 +102,17 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
     ui.add_space(8.0);
     widgets::divider(ui, p);
 
+    // what was asked for, at the top: below the sliders it was out of sight
+    if let Some(name) = state.comparing.clone() {
+        let export = differences(ui, p, s, store, state, &name).then_some(name);
+        return Outcome {
+            changed,
+            switch_off,
+            export,
+            ..Outcome::default()
+        };
+    }
+
     ui.strong(aurora_i18n::tr!("looks-balance"));
     for (label, value) in [
         (aurora_i18n::tr!("looks-sun-gain"), &mut s.sun_gain),
@@ -123,16 +136,6 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
     ui.add_space(8.0);
     widgets::divider(ui, p);
 
-    if let Some(name) = state.comparing.clone() {
-        let export = differences(ui, p, s, store, state, &name).then_some(name);
-        return Outcome {
-            changed,
-            switch_off,
-            export,
-            ..Outcome::default()
-        };
-    }
-
     ui.strong(aurora_i18n::tr!("looks-saved"));
     ui.horizontal(|ui| {
         widgets::text_field(ui, true, &mut state.name, |b, _| {
@@ -151,6 +154,9 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
             state.name.clear();
         }
     });
+    if state.photo_left_out {
+        ui.colored_label(p.warn, aurora_i18n::tr!("looks-photo-left-out"));
+    }
     let import = ui.button(aurora_i18n::tr!("looks-import")).clicked();
     not_kept(ui, state.not_kept);
     if let Some(notice) = &state.notice {

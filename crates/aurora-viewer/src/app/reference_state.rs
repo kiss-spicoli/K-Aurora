@@ -280,7 +280,9 @@ impl App {
     /// A sky, water or day picked in the photo tools is what is shown: made
     /// the local one, so that a save holds it. What to give back, if it was.
     fn keep_photo_for_save(&mut self) -> Option<KeptPhoto> {
-        if !self.world.eep.photo_chosen() {
+        // the Director's sun and the outfit portrait's studio light are
+        // momentary, not a pick of the photo window's
+        if !self.world.eep.photo_chosen() || self.world.eep.photo_choice() != self.snapshots.ui.light.env {
             return None;
         }
         let kept = KeptPhoto {
@@ -298,16 +300,16 @@ impl App {
         Some(kept)
     }
 
-    /// Save the look `name` with what is shown, a photo's pick included, and
-    /// leave the photo as it was. False: a sky is still loading.
-    pub(super) fn save_look_as_shown(&mut self, name: &str) -> bool {
-        if self.world.eep.photo_chosen() && (self.world.eep.local_loading() || self.world.eep.photo_loading()) {
+    /// The Looks window's Save and `look save`. What the photo window has
+    /// picked is not in it (the window says so). False: a sky is still on its
+    /// way, and the look would hold the one before it.
+    pub(super) fn save_look_from_window(&mut self, name: &str) -> bool {
+        if self.world.eep.local_loading() {
             self.panels.looks_state.notice = Some(aurora_i18n::tr!("looks-question-loading").to_string());
+            self.panels.looks_state.name = name.to_owned();
             return false;
         }
-        let kept = self.keep_photo_for_save();
         self.save_look(name);
-        self.unkeep_photo(kept);
         true
     }
 
