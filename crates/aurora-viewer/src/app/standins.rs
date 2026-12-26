@@ -67,7 +67,7 @@ pub(super) struct StandInSession {
     /// The file they are kept in; None when not to be written.
     store: Option<std::path::PathBuf>,
     /// What it holds, and the time since it was last compared.
-    saved: Option<String>,
+    saved: Option<store::Saved>,
     since_save: f32,
     /// Said already that one waits for our outfit.
     waiting_said: bool,
@@ -1166,13 +1166,15 @@ impl App {
         self.standins.outfits.keep(&folder, &cache, &worn);
         let mut kept = self.world.saved_standins();
         kept.grid = self.standin_grid().1;
-        let Ok(text) = serde_json::to_string_pretty(&kept) else {
-            return;
-        };
-        if self.standins.saved.as_ref() != Some(&text) {
+        // compared before it is written out: that costs milliseconds with
+        // many held poses, every second
+        if self.standins.saved.as_ref() != Some(&kept) {
+            let Ok(text) = serde_json::to_string_pretty(&kept) else {
+                return;
+            };
             match store::save(&path, &text) {
                 Ok(()) => {
-                    self.standins.saved = Some(text);
+                    self.standins.saved = Some(kept);
                     // only once the file no longer names them
                     self.standins.outfits.forget(&folder, &worn);
                 }
