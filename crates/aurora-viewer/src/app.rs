@@ -1555,7 +1555,7 @@ pub struct App {
     /// "Personal lighting" was open last frame (captures on opening).
     lighting_was_open: bool,
     /// What [`App::unkept_changes`] last found, for the sky and the water.
-    unkept_known: [Option<((crate::world::eep_env::SourceRights, u64), bool)>; 4],
+    unkept_known: [Option<((crate::world::eep_env::SourceRights, u64), bool)>; 3],
     /// Personal Lighting changed the night sky's place: saved once the
     /// mouse button is up.
     night_sky_unsaved: bool,
@@ -3037,7 +3037,7 @@ impl App {
             look_dialog: None,
             looks_store,
             lighting_was_open: false,
-            unkept_known: [None; 4],
+            unkept_known: [None; 3],
             night_sky_unsaved: false,
             env_editor: Default::default(),
             env_import: None,
@@ -3229,10 +3229,7 @@ impl App {
                             true
                         }
                         LookVerb::Undo => self.undo_look(),
-                        LookVerb::Save(name) => {
-                            self.save_look(name);
-                            true
-                        }
+                        LookVerb::Save(name) => self.save_look_as_shown(name),
                         LookVerb::Delete(name) => {
                             let known = crate::looks::names(&self.settings, &self.looks_store).contains(name);
                             self.delete_look(name);
@@ -3245,10 +3242,10 @@ impl App {
                         self.snapshots.settings_changed = true;
                         control.answer(&format!("ok look {verb:?}"));
                     } else {
-                        let why = if matches!(verb, LookVerb::Sky(_)) {
-                            "no sky to pick: the environment is held, or no loaded sky item has that asset"
-                        } else {
-                            "no such look"
+                        let why = match verb {
+                            LookVerb::Sky(_) => "no sky to pick: the environment is held, or no loaded sky item has that asset",
+                            LookVerb::Save(_) => "a sky is still loading",
+                            _ => "no such look",
                         };
                         control.answer(&format!("error look {verb:?}: {why}"));
                     }
@@ -25572,7 +25569,7 @@ impl App {
                 self.poll_looks();
                 if self.panels.looks {
                     self.panels.looks_state.reference = self.reference_state();
-                    self.panels.looks_state.unkept = self.unkept_changes(false);
+                    self.panels.looks_state.unkept = self.unkept_changes();
                 }
                 let looks = ui::looks_window::show(
                     &ctx,
@@ -25583,7 +25580,7 @@ impl App {
                     &mut self.panels.looks,
                 );
                 if let Some(name) = &looks.save {
-                    self.save_look(name);
+                    self.save_look_as_shown(name);
                 }
                 if looks.switch_off {
                     self.leave_reference(reference_state::Leave::Off);
@@ -25617,7 +25614,7 @@ impl App {
                 self.env_ui.rlva_locked = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
                 if open || lighting {
                     self.env_ui.reference = self.reference_state();
-                    self.env_ui.unkept = self.unkept_changes(true);
+                    self.env_ui.unkept = self.unkept_changes();
                 }
                 let water_before = self.settings.water_effects.clone();
                 // (the Fog card's "Set to my level": about our feet, the

@@ -210,22 +210,7 @@ impl App {
                     self.reference_question = Some(q);
                     return true;
                 }
-                // a sky, water or day picked in the photo tools is what is
-                // shown: kept, so that the look holds it
-                if self.world.eep.photo_chosen() {
-                    q.photo = Some(KeptPhoto {
-                        aside: self.world.eep.aside(),
-                        light: self.snapshots.ui.light.env,
-                        time_of_day: self.settings.time_of_day,
-                    });
-                    self.keep_photo_light();
-                    // a time of day picked there is the look's too
-                    if let Some(preset) = self.world.eep.take_preset_change() {
-                        self.panels.time_of_day = preset;
-                        self.settings.time_of_day = self.world.eep.session_time_of_day(preset);
-                    }
-                    self.sync_reference_environment();
-                }
+                q.photo = self.keep_photo_for_save();
                 self.save_look(&name);
                 q.not_kept = self.panels.looks_state.not_kept;
                 q.held = self.environment_held();
@@ -290,6 +275,40 @@ impl App {
         q.replace = Some(name);
         self.unkeep_photo(q.photo.take());
         self.reference_question = Some(q);
+    }
+
+    /// A sky, water or day picked in the photo tools is what is shown: made
+    /// the local one, so that a save holds it. What to give back, if it was.
+    fn keep_photo_for_save(&mut self) -> Option<KeptPhoto> {
+        if !self.world.eep.photo_chosen() {
+            return None;
+        }
+        let kept = KeptPhoto {
+            aside: self.world.eep.aside(),
+            light: self.snapshots.ui.light.env,
+            time_of_day: self.settings.time_of_day,
+        };
+        self.keep_photo_light();
+        // a time of day picked there is the look's too
+        if let Some(preset) = self.world.eep.take_preset_change() {
+            self.panels.time_of_day = preset;
+            self.settings.time_of_day = self.world.eep.session_time_of_day(preset);
+        }
+        self.sync_reference_environment();
+        Some(kept)
+    }
+
+    /// Save the look `name` with what is shown, a photo's pick included, and
+    /// leave the photo as it was. False: a sky is still loading.
+    pub(super) fn save_look_as_shown(&mut self, name: &str) -> bool {
+        if self.world.eep.photo_chosen() && (self.world.eep.local_loading() || self.world.eep.photo_loading()) {
+            self.panels.looks_state.notice = Some(aurora_i18n::tr!("looks-question-loading").to_string());
+            return false;
+        }
+        let kept = self.keep_photo_for_save();
+        self.save_look(name);
+        self.unkeep_photo(kept);
+        true
     }
 
     fn unkeep_photo(&mut self, kept: Option<KeptPhoto>) {

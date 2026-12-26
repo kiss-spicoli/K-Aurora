@@ -1895,13 +1895,15 @@ impl EnvSelector {
         true
     }
 
-    /// The sky [`Self::keep_photo`] would make the local one, with its
-    /// rights. None without a photo pick.
-    pub fn photo_sky_to_keep(&self) -> Option<(SourceRights, SkyFrame)> {
+    /// The sky shown once [`Self::keep_photo`] has run, with its rights: what
+    /// a save then stores. None without a photo pick (the sky shown now).
+    pub fn photo_sky_to_save(&self) -> Option<(SourceRights, SkyFrame)> {
         if self.photo.choice.is_empty() {
             return None;
         }
-        self.kept_photo().0.and_then(|l| l.sky).map(|s| (s.0.rights(), s.1))
+        let (local, input) = (self.kept_photo().0?, self.last_input?);
+        let (_, sky, _) = local.frames(&self.altitudes, &input);
+        Some((local_rights(&local, SettingsKind::Sky), sky))
     }
 
     /// A local environment kept by a camera preset (`saved_local`), chosen
@@ -3058,6 +3060,48 @@ pub(super) mod tests {
         assert!(!sel.photo_chosen() && !sel.local_is_reference());
         sel.unkeep_photo(aside);
         assert!(sel.photo_chosen() && sel.local_is_reference());
+    }
+
+    #[test]
+    fn a_kept_photo_is_what_was_foretold_and_can_be_given_back() {
+        let sun = Quat::from_rotation_y(0.6);
+        let picks = [
+            photo(Some(SKY), None),
+            photo(None, Some(WATER)),
+            PhotoChoice {
+                day: Some(DAY),
+                ..PhotoChoice::default()
+            },
+            PhotoChoice {
+                sun: Some(sun),
+                ..PhotoChoice::default()
+            },
+            PhotoChoice {
+                time: Some(3),
+                ..PhotoChoice::default()
+            },
+        ];
+        let preset = super::super::env::time_of_day_sky(3).expect("a preset");
+        for (n, pick) in picks.into_iter().enumerate() {
+            let mut sel = arrived(1.1);
+            sel.take_reference(0);
+            sel.frame(&input(1.0));
+            sel.set_photo(pick);
+            sel.on_settings(SKY, Some(sky_asset(0.7)));
+            sel.on_settings(WATER, Some(water_asset(9.0)));
+            sel.on_settings(DAY, Some(day_asset(1.7, 3.0)));
+            sel.on_settings(preset, Some(sky_asset(1.4)));
+            sel.frame(&input(1.0));
+            let before = (sel.current(), sel.changed_rights(), sel.photo_choice());
+            let foretold = sel.photo_sky_to_save().expect("a photo pick");
+            let aside = sel.aside();
+            assert!(sel.keep_photo(), "pick {n}");
+            // a save in the same call reads this, before any frame
+            assert_eq!(foretold.1, sel.current().0, "pick {n}");
+            assert_eq!(foretold.0, sel.current_rights(SettingsKind::Sky), "pick {n}");
+            sel.unkeep_photo(aside);
+            assert_eq!((sel.current(), sel.changed_rights(), sel.photo_choice()), before, "pick {n}");
+        }
     }
 
     #[test]
