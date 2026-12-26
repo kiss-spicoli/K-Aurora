@@ -2102,6 +2102,7 @@ mod tests {
         let n = w.new_standin(false).expect("made");
         w.adopt_standin(n).expect("adopted");
         let playing = |w: &World| w.standins.list[0].playing.iter().map(|a| a.id).collect::<Vec<_>>();
+        let stand = w.standins.list[0].playing[0];
         assert!(w.standin_act(dance, true));
         assert_eq!(playing(&w), [ANIM_STAND, dance]);
         assert!(!w.standin_act(Uuid::from_u128(78), false));
@@ -2116,6 +2117,7 @@ mod tests {
         w.standin_stopped(&id, dance);
         assert_eq!(w.standin_acting(&id), None);
         assert_eq!(playing(&w), [ANIM_STAND]);
+        assert_eq!(w.standins.list[0].playing[0], stand, "the stand carries on");
     }
 
     /// Timing only: what each save costs with a full set of held poses.

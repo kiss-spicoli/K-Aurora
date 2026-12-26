@@ -4813,6 +4813,17 @@ fn the_poser_holds_on_a_standin_only_what_was_edited() {
     walking.open_poser();
     layers(&mut walking, &world);
     assert!(!walking.poser.sessions.contains_key(&id), "nothing captured in mid-stride");
+    for _ in 0..30 {
+        world.drive_standin(&Default::default(), false, None, 0.033, true);
+        world.update_standins(0.033);
+    }
+    assert!(!world.standin_moving(&id));
+    layers(&mut walking, &world);
+    assert!(!walking.poser.sessions.contains_key(&id), "nor while the walk eases out");
+    let before = std::time::Instant::now() - std::time::Duration::from_secs(2);
+    walking.poser.moved.insert(id, before);
+    layers(&mut walking, &world);
+    assert!(walking.poser.sessions.contains_key(&id), "captured once it stands");
 }
 
 #[test]

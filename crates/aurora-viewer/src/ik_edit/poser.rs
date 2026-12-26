@@ -208,6 +208,8 @@ pub(super) struct State {
     /// The sessions on stand-ins, with the pose last given to each (at first,
     /// the pose it opened on, so that selecting alone holds nothing).
     holding: HashMap<Uuid, Option<Arc<SubjectPose>>>,
+    /// When a stand-in was last seen on the move, as the subject.
+    moved: HashMap<Uuid, std::time::Instant>,
     /// What the stand-ins are to hold, for the app (None: nothing any more).
     held_out: Vec<(Uuid, Option<crate::world::standins::held::HeldPose>)>,
     subject_names: HashMap<Uuid, String>,
