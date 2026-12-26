@@ -83,7 +83,9 @@ pub fn load(path: &Path) -> Loaded {
             let copy = path.with_extension(format!("v{}", saved.version));
             if saved.version < VERSION
                 && !copy.exists()
-                && let Err(e) = std::fs::copy(path, &copy)
+                // under its name only when whole
+                && let Err(e) = std::fs::copy(path, path.with_extension("tmp"))
+                    .and_then(|_| std::fs::rename(path.with_extension("tmp"), &copy))
             {
                 log::warn!("older stand-ins file not copied: {e}");
                 return Loaded::LeaveAlone;
