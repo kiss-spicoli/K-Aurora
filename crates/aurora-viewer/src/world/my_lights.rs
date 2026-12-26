@@ -117,11 +117,11 @@ pub struct Spot {
     pub ambiance: f32,
     /// Projected texture: an image built into the viewer; none is plain
     /// white (IMG_WHITE). A new spot takes Circle 40–50
-    /// (`scene::spot_images::DEFAULT`). In lights saved before
-    /// `texture_item`, any texture: `World::adopt_my_lights_items` finds its
-    /// item.
+    /// (`scene::spot_images::DEFAULT`). Any other texture only says what to
+    /// look for (`World::adopt_my_lights_items`): the one `texture_item` had,
+    /// or the one of a light saved before items were.
     pub texture: Option<Uuid>,
-    /// The inventory item whose texture is projected, in place of `texture`:
+    /// The inventory item whose texture is projected:
     /// looked up each frame with the rights held then
     /// (`World::spot_image`), as a studio light's (`LightTexture::Item`).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -163,16 +163,18 @@ impl Spot {
         self.texture_item = None;
     }
 
-    /// Project the texture of the inventory item `item`.
-    pub fn show_item(&mut self, item: Uuid) {
-        self.texture = None;
+    /// Project the texture of the inventory item `item`, `texture` now.
+    pub fn show_item(&mut self, item: Uuid, texture: Uuid) {
+        self.texture = Some(texture);
         self.texture_item = Some(item);
     }
 
-    /// A texture saved by its id alone, whose item is still to be found.
-    fn old_texture(&self) -> Option<Uuid> {
+    /// The texture whose item is to be found: the spot has none, or one that
+    /// is gone or may not be copied.
+    fn itemless(&self, inv: &super::inventory::Inventory) -> Option<Uuid> {
         self.texture
-            .filter(|id| self.texture_item.is_none() && !crate::scene::spot_images::is_spot_image(id))
+            .filter(|id| !crate::scene::spot_images::is_spot_image(id))
+            .filter(|_| self.texture_item.is_none_or(|item| actions::light_texture(inv, item).is_none()))
     }
 }
 
@@ -276,9 +278,10 @@ impl super::World {
         }
     }
 
-    /// Lights saved with a texture's id: each takes an item of the inventory
-    /// that has this texture and may be copied, not one in the Trash, soon
-    /// gone and the texture with it. Without one the id stays, and the item
+    /// Lights saved with a texture's id, or whose item is gone: each takes an
+    /// item of the inventory that has this texture and may be copied, not one
+    /// in the Trash, soon gone too. Without one the light stays as it is, and
+    /// the item
     /// is looked for again once the inventory changes. Not before the whole
     /// inventory is read.
     pub fn adopt_my_lights_items(&mut self) {
@@ -288,8 +291,8 @@ impl super::World {
         }
         let spots = |l: &MyLight| {
             [
-                l.spot.as_ref().and_then(Spot::old_texture),
-                l.kept_spot.as_ref().and_then(Spot::old_texture),
+                l.spot.as_ref().and_then(|s| s.itemless(inv)),
+                l.kept_spot.as_ref().and_then(|s| s.itemless(inv)),
             ]
         };
         let wanted: std::collections::HashSet<Uuid> = self.my_lights.lights.lights.iter().flat_map(spots).flatten().collect();
@@ -307,8 +310,8 @@ impl super::World {
         }
         for light in &mut self.my_lights.lights.lights {
             for spot in [&mut light.spot, &mut light.kept_spot].into_iter().flatten() {
-                if let Some(item) = spot.old_texture().and_then(|id| found.get(&id)) {
-                    spot.show_item(*item);
+                if let Some((texture, item)) = spot.itemless(inv).and_then(|id| Some((id, *found.get(&id)?))) {
+                    spot.show_item(item, texture);
                 }
             }
         }
@@ -983,7 +986,7 @@ pub(crate) mod tests {
         spot.show_texture(None);
         assert_eq!(world.spot_image(&spot), SpotImageNow::White);
         let item = give(&mut world, 0x11, 0x21, actions::COPY);
-        spot.show_item(item);
+        spot.show_item(item, Uuid::from_u128(0x21));
         assert_eq!(world.spot_image(&spot), SpotImageNow::Image(Uuid::from_u128(0x21)));
         // not there yet, then known not to be there
         world.inventory.items.clear();
@@ -1018,7 +1021,7 @@ pub(crate) mod tests {
         let lights = &world.my_lights.lights.lights;
         for spot in [&lights[0].spot, &lights[2].kept_spot] {
             let spot = spot.as_ref().expect("a spot");
-            assert_eq!((spot.texture, spot.texture_item), (None, Some(first)));
+            assert_eq!((spot.texture, spot.texture_item), (Some(Uuid::from_u128(0x21)), Some(first)));
         }
         assert_eq!(lights[1], saved.lights[1], "no copy: the id stays");
         assert_eq!(lights[3], saved.lights[3]);
@@ -1034,6 +1037,22 @@ pub(crate) mod tests {
         world.adopt_my_lights_items();
         let spot = world.my_lights.lights.lights[1].spot.as_ref().expect("a spot");
         assert_eq!(spot.texture_item, Some(later));
+        // its item deleted: another one of the same texture takes its place,
+        // and without another the light keeps what it knows
+        for next in [Some(0x12), None] {
+            let gone = world.my_lights.lights.lights[0]
+                .spot
+                .as_ref()
+                .and_then(|s| s.texture_item)
+                .expect("an item");
+            world.inventory.items.remove(&gone);
+            world.inventory.generation += 1;
+            world.adopt_my_lights_items();
+            let spot = world.my_lights.lights.lights[0].spot.clone().expect("a spot");
+            assert_eq!(spot.texture, Some(Uuid::from_u128(0x21)));
+            assert_eq!(spot.texture_item, Some(next.map_or(gone, Uuid::from_u128)));
+            assert_eq!(world.spot_image(&spot) == SpotImageNow::Refused, next.is_none());
+        }
     }
 
     /// The file: a light saved before items reads as it was, and one with an
@@ -1048,7 +1067,7 @@ pub(crate) mod tests {
         let again = serde_json::to_string(&read).expect("serialize");
         assert!(again.contains(&id.to_string()) && !again.contains("texture_item"));
         let mut item = spot;
-        item.show_item(id);
+        item.show_item(Uuid::from_u128(0x11), id);
         let json = serde_json::to_string(&item).expect("serialize");
         assert_eq!(serde_json::from_str::<Spot>(&json).expect("deserialize"), item);
     }
