@@ -5675,7 +5675,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_TEXANIM=1` | Texture animations (llSetTextureAnim) |
 | `AURORA_DEMO_GLOW_LAYERS=1` or `shell` | Transparent glowing layer over a glowing skin |
 | `AURORA_DEMO_PROJECTOR=1`, `point`, `cluster`, `cluster-orbit`, `cluster-scan` or `cluster-bench` | Projectors and overlapping shadow-map transitions |
-| `AURORA_DEMO_MY_LIGHTS=1\|only\|off\|negative\|negfloor\|fogspot\|negfogspot\|fogoff\|key\|rim\|floor\|plaza\|plaza-off` | My Lights around our avatar at dusk: a key spot, a rim light, a fixed floor spot, or one of them alone (see Details) |
+| `AURORA_DEMO_MY_LIGHTS=1\|only\|off\|negative\|negfloor\|fogspot\|negfogspot\|fogoff\|key\|rim\|floor\|floor-old\|floor-nocopy\|goes-out\|plaza\|plaza-off` | My Lights around our avatar at dusk: a key spot, a rim light, a fixed floor spot, or one of them alone (see Details) |
 | `AURORA_DEMO_MY_LIGHTS_WINDOW=1\|edit\|edit-minimized` | With `AURORA_DEMO_MY_LIGHTS`: the My Lights window open on the first light (`edit`: with its handles; `edit-minimized`: then minimized) |
 | `AURORA_DEMO_BANDS=1\|show\|window\|half` | Distance bands on for the session: a warm, brighter Mid and a dim blue Far, or Mid and Far at half their light (see Details) |
 | `AURORA_DEMO_BANDS_RAYS=<-2..2>` | With `AURORA_DEMO_BANDS`: the sun and moon rays' own brightness, in stops (see Details) |
@@ -6330,7 +6330,7 @@ both open states and the selection count. Capture at frame 620.
   alpha panels — smooth scrolling, grid of 4 × 4 frames, ping-pong,
   rotation, scale (alpha mask: prepass and shadows), a cube animated on
   a single face, a legacy material (the normal map follows) and a PBR face.
-- **`AURORA_DEMO_MY_LIGHTS=1|only|off|negative|negfloor|fogspot|negfogspot|fogoff|key|rim|floor|plaza|plaza-off`**: at frame 300, three My Lights
+- **`AURORA_DEMO_MY_LIGHTS=1|only|off|negative|negfloor|fogspot|negfogspot|fogoff|key|rim|floor|floor-old|floor-nocopy|goes-out|plaza|plaza-off`**: at frame 300, three My Lights
   (`world/my_lights.rs`) around our avatar, the sun low (3°, unless
   `AURORA_DEMO_SUN` says otherwise), the camera in front of the avatar: a
   warm key spot front left that follows the chest and aims at the head, a
@@ -6358,6 +6358,14 @@ both open states and the selection count. Capture at frame 620.
   Aurora Weather fog. A negative light only removes the sun's and the sky's
   light that is in the fog (the volume never goes below none), so it needs
   daylight fog or a lamp's glow to cut.
+  `floor-old` and `floor-nocopy` are `floor` with the image saved by its
+  texture's id, as lights were before they kept its inventory item: with
+  the image in the inventory and the right to copy it, the light takes the
+  item and looks as `floor`; without that right it projects the default
+  circle, and the window says so. `goes-out` turns the master switch off at
+  frame 900: a capture at frame 960 shows no light of them left in the
+  reflections. With `AURORA_DEMO_RLVA=sphere-dim` the lights are out from
+  frame 700, and the window is grey and says why.
   `plaza` and `plaza-off` show the floor spot alone on the plaza's bare,
   shiny floor (no rug), on and with the master switch off, from the same
   view: compare the two images to measure what the spot adds there.

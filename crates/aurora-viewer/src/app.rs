@@ -10149,6 +10149,7 @@ impl App {
             let name = self.world.regions.get(&region).map(|r| r.name.clone()).unwrap_or_default();
             let grid = self.world.grid_of(region).unwrap_or_default();
             let (at, yaw) = (self.world.agent.position, self.world.agent.yaw);
+            crate::demo::my_lights::seed(&mode, &mut self.world.inventory, self.world.agent_id);
             self.world
                 .my_lights
                 .set_session(crate::demo::my_lights::lights(&mode, at, yaw, region, &name, origin, &grid));
@@ -10166,6 +10167,10 @@ impl App {
                     self.my_lights_ui.edit(id);
                 }
             }
+        }
+        if self.frame_count == crate::demo::my_lights::OUT_FRAME && crate::demo::my_lights::mode().is_some_and(|m| m == "goes-out") {
+            self.world.my_lights.lights.master = false;
+            log::info!("demo My Lights: out");
         }
         if self.frame_count == crate::demo::my_lights::MINIMIZE_FRAME
             && crate::demo::my_lights::mode().is_some()

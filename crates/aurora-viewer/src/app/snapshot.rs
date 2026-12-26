@@ -2600,6 +2600,7 @@ impl App {
         self.photo_quality(renderer);
         self.photo_light();
         self.placed_update();
+        self.my_lights_update();
         // the photo's shadows and occlusion reach the renderer when they
         // change (the window opening and closing included), not every frame
         let drawn = (

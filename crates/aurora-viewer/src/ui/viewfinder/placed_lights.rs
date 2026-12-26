@@ -64,7 +64,7 @@ impl TexturePick {
     /// Choose the texture of `light`, which projects `shown` now.
     fn open(&mut self, light: &PlacedLight, shown: Option<Uuid>) {
         let title = tr!("photo-placed-texture-title", number = i64::from(light.slot) + 1);
-        self.picker.open_items(&title, shown.unwrap_or_default(), actions::COPY);
+        self.picker.open_items(&title, shown.unwrap_or_default(), actions::COPY, true);
         self.target = Some((light.slot, light.texture));
     }
 
@@ -329,7 +329,7 @@ fn slider(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut f32, range: R
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const VIEW: PlacedView = PlacedView {
@@ -339,17 +339,17 @@ mod tests {
         shadows: true,
     };
 
-    const ITEM: Uuid = Uuid::from_u128(0x11);
+    pub(crate) const ITEM: Uuid = Uuid::from_u128(0x11);
     const ASSET: Uuid = Uuid::from_u128(0x12);
     const NO_COPY: Uuid = Uuid::from_u128(0x13);
     const LOCAL: Uuid = Uuid::from_u128(0x14);
     /// Another item of the texture of [`ITEM`].
-    const COPY: Uuid = Uuid::from_u128(0x16);
+    pub(crate) const COPY: Uuid = Uuid::from_u128(0x16);
 
     /// Two spots, the first shown, and an inventory with a no-transfer
     /// texture ("Blinds"), a copy of it, a no-copy one ("Leaves") and an
     /// image of this PC.
-    fn studio() -> (World, PlacedLights) {
+    pub(crate) fn studio() -> (World, PlacedLights) {
         use crate::world::inventory::{FetchState, Folder};
         use aurora_net::inventory::{InvFolder, InvItem};
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
