@@ -673,6 +673,17 @@ pub fn test_probe_hold() -> (bool, bool) {
     (age >= from, age >= from && age < from + secs)
 }
 
+/// TEST BRANCH ONLY: `AURORA_TEST_NUDGE=<s>`: that long after the first
+/// frame another setting, that no atlas or probe set follows, changes.
+pub fn test_nudge() -> bool {
+    static START: OnceLock<Instant> = OnceLock::new();
+    let age = START.get_or_init(Instant::now).elapsed().as_secs_f32();
+    std::env::var("AURORA_TEST_NUDGE")
+        .ok()
+        .and_then(|v| v.trim().parse::<f32>().ok())
+        .is_some_and(|at| age >= at)
+}
+
 /// The other atlas size the hold asks for.
 pub fn test_atlas_size(current: u32) -> u32 {
     remake_resolution(current)
