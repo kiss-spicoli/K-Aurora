@@ -556,6 +556,8 @@ pub(super) struct Snapshots {
     world_freeze: Option<snapshot::Hold>,
     /// The free camera flies, started by the window.
     free_flying: bool,
+    /// The window's Free camera switch as last seen.
+    free_switch: bool,
     /// The Controls window was opened by the free camera: it closes with it.
     free_opened_controls: bool,
     /// The photo quality raised or restored the settings: applied like a
@@ -1009,6 +1011,7 @@ impl Default for Snapshots {
             target_bytes: None,
             world_freeze: None,
             free_flying: false,
+            free_switch: false,
             free_opened_controls: false,
             settings_changed: false,
             web_auth: Default::default(),
@@ -3442,14 +3445,16 @@ LUT_3D_SIZE {n}
             self.snapshots.folder_text = folder_text;
             self.env_ui = env_ui;
         } else if self.snapshots.ui.full_frame && self.panels.snapshot {
-            actions.extend(self.snapshots.ui.full_frame(
-                ctx,
-                p,
-                &mut self.settings.snapshot,
-                &mut self.settings.camera.fov,
-                crate::camera::DEFAULT_FOV,
-                photo,
-            ));
+            let mut fov = self.lens_fov();
+            let shown = fov;
+            actions.extend(
+                self.snapshots
+                    .ui
+                    .full_frame(ctx, p, &mut self.settings.snapshot, &mut fov, crate::camera::DEFAULT_FOV, photo),
+            );
+            if fov != shown {
+                self.set_lens_fov(fov);
+            }
         } else if self.panels.snapshot {
             let inventory = (self.snapshots.ui.destination == Destination::Inventory).then(|| self.photo_inventory_view(window));
             let profile = (self.snapshots.ui.destination == Destination::Profile).then(|| self.photo_profile_view(window));
@@ -3530,16 +3535,21 @@ LUT_3D_SIZE {n}
                 }),
             };
             let mut open = self.panels.snapshot;
+            let mut fov = self.lens_fov();
+            let shown = fov;
             actions.extend(state.show(
                 ctx,
                 p,
                 &mut open,
                 &mut self.settings.snapshot,
-                &mut self.settings.camera.fov,
+                &mut fov,
                 crate::camera::DEFAULT_FOV,
                 &view,
                 classic,
             ));
+            if fov != shown {
+                self.set_lens_fov(fov);
+            }
             self.snapshots.ui = state;
             self.panels.snapshot = open;
         }
@@ -3717,6 +3727,14 @@ LUT_3D_SIZE {n}
         if self.snapshots.free_flying && !flying {
             log::info!("free camera: ended by the camera (mouselook or teleport)");
             self.photo_free_finish();
+            return;
+        }
+        // the window's switch turned off leaves a restored Scene, as the
+        // Controls window's exit does
+        let switched_off = self.snapshots.free_switch && !self.snapshots.ui.free.on && self.panels.snapshot;
+        self.snapshots.free_switch = self.snapshots.ui.free.on;
+        if switched_off && self.camera.held().is_some() {
+            self.leave_scene();
             return;
         }
         if !self.panels.snapshot {

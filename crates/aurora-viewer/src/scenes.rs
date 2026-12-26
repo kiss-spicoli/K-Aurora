@@ -122,11 +122,12 @@ impl Scene {
         if at.sim.is_empty() {
             return Err(Invalid::Sim);
         }
-        if ![at.x, at.y, at.z].iter().all(|v| v.is_finite()) {
+        // (bounded, so that no number from a file overflows the camera's f32)
+        if ![at.x, at.y, at.z].iter().all(|v| v.abs() <= COORDINATE_LIMIT) {
             return Err(Invalid::Position);
         }
         let o = spec.camera_orientation;
-        if !(o.yaw.is_finite() && o.pitch.abs() <= PITCH_LIMIT && o.roll.abs() <= 180.0) {
+        if !(o.yaw.abs() <= 360.0 && o.pitch.abs() <= PITCH_LIMIT && o.roll.abs() <= 180.0) {
             return Err(Invalid::Orientation);
         }
         if !FOV_RANGE.contains(&spec.camera_field_of_view) {
@@ -140,7 +141,7 @@ impl Scene {
             return Err(Invalid::DrawDistance);
         }
         if let Some(me) = &self.local_only_content.me_avatar
-            && (me.sim.is_empty() || ![me.x, me.y, me.z].iter().all(|v| v.is_finite()))
+            && (me.sim.is_empty() || ![me.x, me.y, me.z].iter().all(|v| v.abs() <= COORDINATE_LIMIT))
         {
             return Err(Invalid::Position);
         }
@@ -372,12 +373,17 @@ pub fn delete(dir: &Path, file: &str) -> Result<(), Refused> {
     }
 }
 
+/// The farthest from a region's corner a camera or avatar may be recorded.
+const COORDINATE_LIMIT: f64 = 1.0e6;
+
 /// The longest grid or region name a file from elsewhere may hold.
 const PLACE_LIMIT: usize = 255;
 
 /// Control characters, line separators and what reorders text.
 fn hidden_char(c: char) -> bool {
-    c.is_control() || matches!(c, '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+    // (not the joiners U+200C and U+200D: emoji and some scripts need them)
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
 
 /// `name` on one line, nothing hidden in it, within the window's limit.
@@ -717,12 +723,14 @@ mod tests {
     #[test]
     fn bad_and_out_of_range_records_are_refused() {
         type Spoil = fn(&mut Scene);
-        let cases: [(Spoil, Invalid); 11] = [
+        let cases: [(Spoil, Invalid); 13] = [
             (|s| s.format = 2, Invalid::Format),
             (|s| s.name = "  ".to_owned(), Invalid::Name),
             (|s| s.camera_specification.camera_location.grid = "agni".to_owned(), Invalid::Grid),
             (|s| s.camera_specification.camera_location.sim.clear(), Invalid::Sim),
             (|s| s.camera_specification.camera_location.x = f64::NAN, Invalid::Position),
+            (|s| s.camera_specification.camera_location.x = 1e300, Invalid::Position),
+            (|s| s.camera_specification.camera_orientation.yaw = 1e300, Invalid::Orientation),
             (|s| s.camera_specification.camera_orientation.pitch = 89.0, Invalid::Orientation),
             (|s| s.camera_specification.camera_orientation.roll = 181.0, Invalid::Orientation),
             (|s| s.camera_specification.camera_field_of_view = 4.0, Invalid::FieldOfView),

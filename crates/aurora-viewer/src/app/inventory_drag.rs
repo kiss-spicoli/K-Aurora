@@ -489,7 +489,7 @@ impl App {
         self.inventory_drag.refresh_surface(
             &self.scene,
             &self.world,
-            self.settings.draw_distance,
+            self.camera.held_draw_distance(self.settings.draw_distance),
             ray,
             (pos.x * ppp, pos.y * ppp),
             released,
@@ -557,7 +557,7 @@ impl App {
         self.inventory_drag.refresh_surface(
             &self.scene,
             &self.world,
-            self.settings.draw_distance,
+            self.camera.held_draw_distance(self.settings.draw_distance),
             ray,
             (pos.x * ppp, pos.y * ppp),
             released,
@@ -648,7 +648,7 @@ impl App {
         self.inventory_drag.refresh_surface(
             &self.scene,
             &self.world,
-            self.settings.draw_distance,
+            self.camera.held_draw_distance(self.settings.draw_distance),
             ray,
             (pos.x * ppp, pos.y * ppp),
             released,
@@ -709,7 +709,7 @@ impl App {
         self.inventory_drag.refresh_surface(
             &self.scene,
             &self.world,
-            self.settings.draw_distance,
+            self.camera.held_draw_distance(self.settings.draw_distance),
             ray,
             (drag.position.x * ppp, drag.position.y * ppp),
             drag.released,
@@ -763,7 +763,7 @@ impl App {
             self.inventory_drag.refresh_surface(
                 &self.scene,
                 &self.world,
-                self.settings.draw_distance,
+                self.camera.held_draw_distance(self.settings.draw_distance),
                 ray,
                 (pos.x * ppp, pos.y * ppp),
                 released,
@@ -888,7 +888,7 @@ impl App {
         self.inventory_drag.refresh_surface(
             &self.scene,
             &self.world,
-            self.settings.draw_distance,
+            self.camera.held_draw_distance(self.settings.draw_distance),
             ray,
             (pos.x * ppp, pos.y * ppp),
             released,

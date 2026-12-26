@@ -997,7 +997,10 @@ impl App {
                 }
                 Action::Play => self.director_play(),
                 Action::Lens(fov) => self.director_lens(fov),
-                Action::Roll(roll) => self.camera.roll = roll,
+                Action::Roll(roll) => match self.camera.held_mut() {
+                    Some(held) => held.roll = roll,
+                    None => self.camera.roll = roll,
+                },
                 Action::Free(on) => {
                     if !on {
                         self.leave_scene();
@@ -1085,7 +1088,13 @@ impl App {
         self.world.rlva.user_chose_fov();
         let aspect = self.camera_aspect();
         let limits = self.world.rlva.camera_fov_limits(aspect);
-        self.settings.camera.fov = crate::camera::zoom_lens(fov, Some(1.0), aspect, limits);
+        let fov = crate::camera::zoom_lens(fov, Some(1.0), aspect, limits);
+        // a restored Scene zooms its own lens, the setting untouched
+        if let Some(held) = self.camera.held_mut() {
+            held.fov = fov;
+            return;
+        }
+        self.settings.camera.fov = fov;
         if let Some(flight) = &mut self.camera.flycam {
             flight.set_fov(self.settings.camera.fov);
         }

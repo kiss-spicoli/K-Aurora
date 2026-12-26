@@ -23,7 +23,10 @@ impl App {
             self.gfx
                 .as_ref()
                 .and_then(|gfx| gfx.renderer.cursor_ray(self.cursor_pos.0, self.cursor_pos.1))
-                .and_then(|ray| self.scene.pipette_face_at_ray(&self.world, ray, false, self.settings.draw_distance))
+                .and_then(|ray| {
+                    self.scene
+                        .pipette_face_at_ray(&self.world, ray, false, self.camera.held_draw_distance(self.settings.draw_distance))
+                })
         });
         let hit = face.and_then(|(idx, face)| {
             let object = self.world.objects.get(idx)?;

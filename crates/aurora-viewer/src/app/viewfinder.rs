@@ -55,7 +55,13 @@ impl super::snapshot::Snapshots {
     /// Record a tilt input immediately: the viewfinder may close before the
     /// next frame. Tilt from a different camera owner is not kept.
     fn vf_set_roll(&mut self, blocked: bool, camera: &mut crate::camera::Camera, degrees: f32) {
-        camera.roll = degrees.clamp(-vf::ROLL_MAX, vf::ROLL_MAX).to_radians();
+        let roll = degrees.clamp(-vf::ROLL_MAX, vf::ROLL_MAX).to_radians();
+        // a restored Scene tilts its own view, the user's kept tilt untouched
+        if let Some(held) = camera.held_mut() {
+            held.roll = roll;
+            return;
+        }
+        camera.roll = roll;
         if !blocked {
             self.roll_kept = camera.roll;
         }
@@ -149,7 +155,9 @@ impl App {
     }
 
     fn vf_open_view(&self) -> vf::OpenView {
-        let temporary_owner = self.outfit_photo_mode()
+        // (a restored Scene's view is not the user's framing)
+        let temporary_owner = self.camera.held().is_some()
+            || self.outfit_photo_mode()
             || self.avatar_studio.active
             || self.studio_photo_session.is_some()
             || self.director.free
@@ -779,7 +787,7 @@ impl App {
         }
         let dir = if steps > 0.0 { 1 } else { -1 };
         if tilt {
-            let roll = vf::step_roll(self.camera.roll.to_degrees(), dir);
+            let roll = vf::step_roll(self.lens_roll().to_degrees(), dir);
             let blocked = self.vf_framing_blocked();
             self.snapshots.vf_set_roll(blocked, &mut self.camera, roll);
             return true;
@@ -800,9 +808,9 @@ impl App {
         let s = &mut self.settings.snapshot;
         match dial {
             Dial::Focal => {
-                let mm = crate::snapshot::focal_of_fov(self.settings.camera.fov);
+                let mm = crate::snapshot::focal_of_fov(self.lens_fov());
                 let next = vf::step_focal(mm, dir, crate::ui::snapshot::FOCAL_RANGE);
-                self.settings.camera.fov = crate::snapshot::fov_of_focal(next);
+                self.set_lens_fov(crate::snapshot::fov_of_focal(next));
             }
             // past the last stop, all sharp (the photo's depth of field off), and back
             Dial::Aperture => {
@@ -924,10 +932,10 @@ impl App {
             a.yaw -= pad.orbit.x * 1.6 * dt;
             a.pitch = (a.pitch - pad.orbit.y * 1.2 * dt).clamp(-1.5, 1.5);
             if pad.rocker != 0.0 {
-                let mm = crate::snapshot::focal_of_fov(self.settings.camera.fov);
+                let mm = crate::snapshot::focal_of_fov(self.lens_fov());
                 let range = crate::ui::snapshot::FOCAL_RANGE;
                 let next = (mm * (-pad.rocker * 0.9 * dt).exp()).clamp(*range.start(), *range.end());
-                self.settings.camera.fov = crate::snapshot::fov_of_focal(next);
+                self.set_lens_fov(crate::snapshot::fov_of_focal(next));
             }
             return None;
         }
@@ -1044,7 +1052,7 @@ impl App {
             d => {
                 let i = d.to_digit(10).unwrap_or(3) as usize;
                 let mm = vf::FOCAL_PRESETS[i.clamp(1, 5) - 1];
-                self.settings.camera.fov = crate::snapshot::fov_of_focal(mm);
+                self.set_lens_fov(crate::snapshot::fov_of_focal(mm));
                 self.settings.save();
             }
         }
@@ -1171,20 +1179,15 @@ impl App {
                 .map(|(_, r, id)| (r, false, self.vf_name(&id)));
         }
         // the zone kept sharp, as the renderer blurs it
+        let fov = self.lens_fov();
         let s = &self.settings;
-        let mm = crate::snapshot::focal_of_fov(s.camera.fov);
+        let mm = crate::snapshot::focal_of_fov(fov);
         let lens = s.snapshot.dof.applied(&s.dof).0;
         // a group's zone from its nearest subject to its farthest
         let lens_at = self.snapshots.vf.af.distance();
         let zone = self.snapshots.vf.zone.filter(|_| held).map(|z| z.at(lens_at));
         let (near, far) = zone.unwrap_or((lens_at, lens_at));
-        let k = dof::coc_scale(
-            dof::focal_length_at(&lens, s.camera.fov),
-            lens.f_number,
-            near,
-            s.camera.fov,
-            window.1,
-        );
+        let k = dof::coc_scale(dof::focal_length_at(&lens, fov), lens.f_number, near, fov, window.1);
         let sharp = vf::sharp_zone(k, near, far);
         let ev = vf::ev_of(self.photo_exposure(), s.exposure);
         let dir = (self.camera.target - self.camera.position).normalize_or_zero();
@@ -1223,7 +1226,7 @@ impl App {
             first_person: self.camera.mouselook(),
             first_person_allowed: first_allowed,
             base_exposure: self.settings.exposure,
-            roll: self.camera.roll.to_degrees(),
+            roll: self.lens_roll().to_degrees(),
             free_camera: self.camera.free().is_some(),
             keys: Keys {
                 menu: &menu_key,

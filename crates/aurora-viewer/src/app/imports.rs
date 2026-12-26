@@ -1229,9 +1229,12 @@ impl App {
         let (x, y) = self.cursor_pos;
         let ray = self.build.cam.ray(x, y);
         let mut candidates = std::mem::take(&mut self.scene.creation_preview.candidates);
-        let surface = self
-            .scene
-            .creation_surface(&self.world, ray, self.settings.draw_distance, &mut candidates);
+        let surface = self.scene.creation_surface(
+            &self.world,
+            ray,
+            self.camera.held_draw_distance(self.settings.draw_distance),
+            &mut candidates,
+        );
         self.scene.creation_preview.candidates = candidates;
         let size = self.anchor_size();
         let settings = crate::build::BuildTool::anchor_settings(&self.settings.build, size);

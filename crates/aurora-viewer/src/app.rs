@@ -6893,9 +6893,7 @@ impl App {
                 // a restored Scene zooms its own lens, the setting untouched
                 let limits = self.world.rlva.camera_fov_limits(aspect);
                 if let Some(held) = self.camera.held_mut() {
-                    if let Some(factor) = factor {
-                        held.fov = crate::camera::zoom_lens(held.fov, Some(factor), aspect, limits);
-                    }
+                    held.fov = crate::camera::zoom_lens(held.fov, factor, aspect, limits);
                     return;
                 }
                 let shown = self.world.rlva.camera_settings(&self.settings.camera, aspect).fov;

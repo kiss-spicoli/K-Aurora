@@ -161,7 +161,7 @@ impl App {
             depth,
             self.build.open,
             self.settings.build.select_probes,
-            self.settings.draw_distance,
+            self.camera.held_draw_distance(self.settings.draw_distance),
         );
         // the ray its touch is read on: to a far face taken where it is
         // drawn, beside the cursor's (`Scene::surface_ray`); Sit keeps the

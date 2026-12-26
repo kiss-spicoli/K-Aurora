@@ -925,7 +925,7 @@ impl App {
                     &self.world,
                     ray,
                     false,
-                    self.settings.draw_distance,
+                    self.camera.held_draw_distance(self.settings.draw_distance),
                     &mut self.library_drag.candidates,
                 )
             });
@@ -937,9 +937,12 @@ impl App {
             } else {
                 // What stands before a worn face: land above all, which the
                 // faces drawn do not tell. An avatar's box holds what it wears.
-                let found = self
-                    .scene
-                    .inventory_surface(&self.world, ray, self.settings.draw_distance, &mut self.library_drag.candidates);
+                let found = self.scene.inventory_surface(
+                    &self.world,
+                    ray,
+                    self.camera.held_draw_distance(self.settings.draw_distance),
+                    &mut self.library_drag.candidates,
+                );
                 let avatar = found
                     .and_then(|(_, idx)| self.world.objects.get(idx?))
                     .is_some_and(|o| o.is_avatar());

@@ -174,7 +174,13 @@ impl App {
         {
             return Err(tr!("scenes-export-hidden").to_owned());
         }
-        let bytes = scenes::to_file(scene, with_avatar).map_err(|why| tr!("scenes-failed", error = format!("{why:?}")))?;
+        let bytes = scenes::to_file(scene, with_avatar).map_err(|why| {
+            log::warn!("scenes: {file} cannot be written as a file: {why:?}");
+            match why {
+                Invalid::Name => tr!("scenes-refused-name").to_owned(),
+                _ => tr!("scenes-refused-view").to_owned(),
+            }
+        })?;
         Ok((scene.name.clone(), bytes))
     }
 
@@ -211,6 +217,7 @@ impl App {
         }
         let (tx, rx) = channel();
         self.scenes_ui.dialog = Some(rx);
+        self.scenes_ui.dialog_account = self.world.agent_id;
         std::thread::spawn(move || {
             let _ = tx.send(ask());
         });
@@ -226,6 +233,10 @@ impl App {
             None | Some(FileDone::Saved(None) | FileDone::Picked(None)) => {}
             Some(FileDone::Saved(Some(Ok(())))) => self.scene_message(tr!("scenes-exported").to_owned()),
             Some(FileDone::Saved(Some(Err(e)))) => self.scene_message(tr!("scenes-failed", error = e.to_string())),
+            // the list is per account: not into the one logged out of
+            Some(FileDone::Picked(Some(_))) if self.scenes_ui.dialog_account != self.world.agent_id => {
+                log::info!("scenes: a file was chosen for another account; not loaded");
+            }
             Some(FileDone::Picked(Some(read))) => self.scene_take_in(read),
         }
     }
@@ -234,6 +245,12 @@ impl App {
     fn scene_take_in(&mut self, read: Result<Box<Scene>, String>) {
         match read {
             Ok(scene) if self.in_world() => {
+                // the window may have been closed since a change of account
+                let dir = crate::settings::account_dir(&self.world.agent_id).join(scenes::FOLDER);
+                if let Err(e) = self.scene_store.follow(dir) {
+                    self.scene_message(tr!("scenes-failed", error = e.to_string()));
+                    return;
+                }
                 if let Err(e) = self.scene_store.ask(Request::Add { scene }) {
                     self.scene_message(tr!("scenes-failed", error = e.to_string()));
                 }
@@ -246,6 +263,24 @@ impl App {
                 self.scene_message(why);
             }
         }
+    }
+
+    /// The view angle that the lens controls act on: a restored Scene's own
+    /// while it is held, else the setting.
+    pub(super) fn lens_fov(&self) -> f32 {
+        self.camera.held().map_or(self.settings.camera.fov, |held| held.fov)
+    }
+
+    pub(super) fn set_lens_fov(&mut self, fov: f32) {
+        match self.camera.held_mut() {
+            Some(held) => held.fov = fov,
+            None => self.settings.camera.fov = fov,
+        }
+    }
+
+    /// The tilt shown, likewise.
+    pub(super) fn lens_roll(&self) -> f32 {
+        self.camera.held().map_or(self.camera.roll, |held| held.roll)
     }
 
     /// Ends a restored view: the free camera goes with it, whoever's switch
@@ -333,8 +368,14 @@ impl App {
                 camera_field_of_view: f64::from(self.camera.fov_y.to_degrees()),
                 frustum_aspect_ratio: scenes::aspect(width, height),
                 frustum_draw_distance: f64::from(
+                    // (the user's own value, not one that stepping or
+                    // Autotune has lowered for the moment)
                     self.camera
-                        .held_draw_distance(self.settings.draw_stepping.map_or(self.settings.draw_distance, |s| s.user)),
+                        .held_draw_distance(match (self.settings.draw_stepping, &self.settings.autotune_hold) {
+                            (Some(stepping), _) => stepping.user,
+                            (None, Some(hold)) => hold.user(&self.settings).draw_distance,
+                            (None, None) => self.settings.draw_distance,
+                        }),
                 ),
             },
             local_only_content: LocalOnlyContent { me_avatar },

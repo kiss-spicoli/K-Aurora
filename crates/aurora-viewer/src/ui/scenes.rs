@@ -30,6 +30,8 @@ pub struct ScenesUi {
     pub exporting: Option<(String, bool)>,
     /// The file dialog open, on its own thread.
     pub dialog: Option<Receiver<FileDone>>,
+    /// The account logged in when it was opened.
+    pub dialog_account: uuid::Uuid,
 }
 
 /// What a file dialog ended with; None: nothing was chosen.

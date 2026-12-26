@@ -136,7 +136,7 @@ impl App {
         };
         self.left_down = true;
         let ray = picked.ray;
-        let far = self.settings.draw_distance;
+        let far = self.camera.held_draw_distance(self.settings.draw_distance);
         // (the modifiers of the press, which a click run again has restored)
         self.scene.rigged_clicks = self.rigged_clicks();
         let depth = self.scene.touch_depth(&self.world, &picked.drawn, ray, picked.depth, far);
