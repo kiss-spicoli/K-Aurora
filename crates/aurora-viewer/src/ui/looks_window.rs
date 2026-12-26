@@ -24,7 +24,7 @@ pub struct State {
     /// The Reference's state (set by the app).
     pub reference: crate::looks::ReferenceState,
     /// A changed sky, water that a look cannot keep (set by the app).
-    pub unkept: (bool, bool),
+    pub unkept: (bool, bool, bool),
     /// What the last save, load or delete could not do (set by the app).
     pub notice: Option<String>,
     /// The saved look whose differences are shown.
@@ -42,6 +42,13 @@ pub struct State {
 /// What a comparison was worked out of: the looks compared, the files'
 /// revision, and the two as settings.json holds them, where older ones are.
 type Comparison = (String, Option<String>, u64, [Option<SavedLook>; 2]);
+
+impl State {
+    /// Show what `name` changes, against `against` or the Reference.
+    pub fn compare(&mut self, name: String, against: Option<String>) {
+        (self.comparing, self.against) = (Some(name), against);
+    }
+}
 
 /// What the window asks for.
 #[derive(Debug, Default)]

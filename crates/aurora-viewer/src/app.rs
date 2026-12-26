@@ -3184,6 +3184,19 @@ impl App {
                             }
                             known
                         }
+                        LookVerb::Compare(name, other) => {
+                            let names = crate::looks::names(&self.settings, &self.looks_store);
+                            let known = names.contains(name) && other.as_ref().is_none_or(|o| names.contains(o));
+                            if known {
+                                self.panels.looks = true;
+                                self.panels.looks_state.compare(name.clone(), other.clone());
+                            }
+                            known
+                        }
+                        LookVerb::Sky(asset) => {
+                            self.world.eep.request_local(*asset, crate::world::env_select::SettingsKind::Sky);
+                            true
+                        }
                         LookVerb::Time(preset) => {
                             // what the time buttons do
                             self.pick_time_of_day(*preset);

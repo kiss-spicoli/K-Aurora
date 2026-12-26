@@ -179,7 +179,7 @@ pub struct EnvView<'a> {
     /// An item the photo picked is still loading.
     pub loading: bool,
     /// A changed sky, a water that no saved look can keep.
-    pub unkept: (bool, bool),
+    pub unkept: (bool, bool, bool),
 }
 
 /// A photo for the inventory: the texture it becomes and its price.
@@ -2168,7 +2168,7 @@ mod tests {
                 sun: (0.0, 45.0),
                 locked: false,
                 loading: false,
-                unkept: (false, false),
+                unkept: (false, false, false),
             },
             back_key: None,
             free_refused: false,
@@ -2294,7 +2294,7 @@ mod tests {
             sun: (123.456, 21.7),
             locked: false,
             loading: false,
-            unkept: (false, false),
+            unkept: (false, false, false),
         };
         for _ in 0..2 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {

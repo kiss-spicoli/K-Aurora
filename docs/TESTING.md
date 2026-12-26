@@ -6196,7 +6196,7 @@ both open states and the selection count. Capture at frame 620.
   written to `settings.json` while it is on. `look reference on|off` switches
   the Calibration Reference, `look shared` loads the shared environment over it,
   `look undo` puts back what the last load replaced (again: forward) and
-  `look apply <name>` loads a saved look. `look save <name>` and `look delete <name>` keep and forget one (in a controlled run, in memory only). `look export <name> | <file>` saves a look to that file and `look import <file>` loads one into the saved looks (answering with the name it got). `look differences <name>` (or `<name> | <other>`) answers one line with what differs from the Calibration Reference (or the other look). `sky <field> <json>` sets one
+  `look apply <name>` loads a saved look. `look save <name>` and `look delete <name>` keep and forget one (in a controlled run, in memory only). `look export <name> | <file>` saves a look to that file and `look import <file>` loads one into the saved looks (answering with the name it got). `look differences <name>` (or `<name> | <other>`) answers one line with what differs from the Calibration Reference (or the other look). `look compare <name> [| <other>]` opens the same list in the Looks window and `look sky <asset>` picks a sky of the demo inventory. `sky <field> <json>` sets one
   control of Personal Lighting on the shown sky, which becomes a fixed local
   one as when that window opens: `ambient`, `sunlight`, `blue_horizon`,
   `blue_density`, `cloud_color` (`[r,g,b]`), `haze_horizon`, `haze_density`,

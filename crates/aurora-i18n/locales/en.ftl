@@ -18629,6 +18629,7 @@ looks-sky-missing = This look holds no sky. A sky is stored only with full permi
 looks-water-missing = This look holds no water. A water is stored only with full permissions on it, without pictures from your computer, and not while a restriction holds the environment.
 looks-unkept-sky-rights = Your changes to this sky will not be saved with a look: that needs full permissions on it (save, copy, modify, transfer) and no picture from your computer.
 looks-unkept-water-rights = Your changes to this water will not be saved with a look: that needs full permissions on it (save, copy, modify, transfer) and no picture from your computer.
+looks-unkept-sky-classic = This sky states no reflection probe ambiance (an older kind of sky). A look saves it with 0, and loaded from the look it is lit differently from what you see now (darker in shade in our test).
 looks-unkept-rule = Read the rule on creators’ permissions
 looks-not-in-look = not saved in this look
 looks-default-picture = the usual picture

@@ -276,8 +276,9 @@ impl App {
         if own { self.env_editor_source_rights() } else { rights }
     }
 
-    /// Has the person changed a sky, a water that a look cannot keep?
-    pub(super) fn unkept_changes(&mut self) -> (bool, bool) {
+    /// Has the person changed a sky, a water that a look cannot keep? The
+    /// third: a sky it keeps but does not light the same (no probe ambiance).
+    pub(super) fn unkept_changes(&mut self) -> (bool, bool, bool) {
         let (changed_sky, changed_water) = self.world.eep.changed_frames();
         let mut unkept = |rights: Option<SourceRights>, slot: usize| {
             let Some(rights) = rights else {
@@ -301,7 +302,8 @@ impl App {
         let local = |map: &aurora_llsd::Llsd, water| crate::world::env_apply::local_texture(map, water, &is_local).is_some();
         sky |= changed_sky.is_some_and(|s| local(&s.1.settings_llsd(), false));
         water |= changed_water.is_some_and(|w| local(&w.1.settings_llsd(), true));
-        (sky, water)
+        let classic = !sky && changed_sky.is_some_and(|s| s.1.can_auto_adjust);
+        (sky, water, classic)
     }
 
     /// Take in how the looks' files were written.

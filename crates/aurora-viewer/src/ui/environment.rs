@@ -181,7 +181,7 @@ pub struct EnvironmentUi {
     /// app).
     pub reference: crate::looks::ReferenceState,
     /// A changed sky, water that a look cannot keep (set by the app).
-    pub unkept: (bool, bool),
+    pub unkept: (bool, bool, bool),
     /// `AURORA_DEMO_WEATHER_WINDOW` was looked at (once, at the start).
     demo_weather_done: bool,
 }
@@ -1248,8 +1248,12 @@ pub(crate) fn colour_names() -> [&'static str; 4] {
 pub const PERMISSIONS_RULE: &str = "https://github.com/kiss-spicoli/K-Aurora/blob/main/AGENTS.md#creators-permissions";
 
 /// Said from the first change to a sky or water that no look can keep: what
-/// is left out, why, and the rule.
-pub(crate) fn unkept_warning(ui: &mut egui::Ui, p: &Palette, (sky, water): (bool, bool)) {
+/// is left out, why, and the rule. `classic`: a sky that is kept but loads
+/// lit differently.
+pub(crate) fn unkept_warning(ui: &mut egui::Ui, p: &Palette, (sky, water, classic): (bool, bool, bool)) {
+    if classic {
+        ui.label(RichText::new(aurora_i18n::tr!("looks-unkept-sky-classic")).size(12.0).color(p.warn));
+    }
     if sky {
         ui.label(RichText::new(aurora_i18n::tr!("looks-unkept-sky-rights")).size(12.0).color(p.warn));
     }

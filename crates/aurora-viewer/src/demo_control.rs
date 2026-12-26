@@ -60,6 +60,11 @@ pub enum LookVerb {
     /// What a saved look changes (`compare`), against another one or the
     /// Reference.
     Differences(String, Option<String>),
+    /// The same list, opened in the Looks window.
+    Compare(String, Option<String>),
+    /// A sky of the demo's inventory by its asset, as the environment
+    /// window picks one.
+    Sky(uuid::Uuid),
     /// The Reference's state, the time button lit and My Lights.
     State,
     /// A time of day button (`time <1-4>`), or the shared sky (`time 0`).
@@ -196,6 +201,14 @@ fn parse(line: &str) -> Result<Command, String> {
                 Ok(Command::Look(LookVerb::Export(name.trim().to_owned(), PathBuf::from(path.trim()))))
             }
             ("import", path) if !path.is_empty() => Ok(Command::Look(LookVerb::Import(PathBuf::from(path)))),
+            ("sky", id) if uuid::Uuid::parse_str(id).is_ok() => Ok(Command::Look(LookVerb::Sky(uuid::Uuid::parse_str(id).unwrap_or_default()))),
+            ("compare", names) if !names.is_empty() => {
+                let (name, other) = match names.split_once('|') {
+                    Some((name, other)) => (name.trim(), Some(other.trim().to_owned())),
+                    None => (names, None),
+                };
+                Ok(Command::Look(LookVerb::Compare(name.to_owned(), other)))
+            }
             ("differences", names) if !names.is_empty() => {
                 let (name, other) = match names.split_once('|') {
                     Some((name, other)) => (name.trim(), Some(other.trim().to_owned())),
@@ -204,7 +217,7 @@ fn parse(line: &str) -> Result<Command, String> {
                 Ok(Command::Look(LookVerb::Differences(name.to_owned(), other)))
             }
             _ => Err(
-                "look reference on|off, look apply|save|delete <name>, look differences <name> [| <other>], look export <name> | <file>, look import <file>, look shared, look undo, look state, look time <0-4>, look lights on|off, look answer save <name>|skip|cancel"
+                "look reference on|off, look apply|save|delete <name>, look differences|compare <name> [| <other>], look sky <asset>, look export <name> | <file>, look import <file>, look shared, look undo, look state, look time <0-4>, look lights on|off, look answer save <name>|skip|cancel"
                     .to_owned(),
             ),
         },
