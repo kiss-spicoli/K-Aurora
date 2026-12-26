@@ -302,15 +302,22 @@ impl App {
         let local = |map: &aurora_llsd::Llsd, water| crate::world::env_apply::local_texture(map, water, &is_local).is_some();
         sky |= changed_sky.is_some_and(|s| local(&s.1.settings_llsd(), false));
         water |= changed_water.is_some_and(|w| local(&w.1.settings_llsd(), true));
-        let classic = !sky && self.keeps_classic_sky();
+        // a changed sky is what a save keeps (a photo's light with it, once
+        // the Reference's question keeps it); else the sky shown
+        let classic = !sky
+            && !self.environment_held()
+            && match changed_sky {
+                Some((_, s)) => s.can_auto_adjust,
+                None => self.keeps_classic_sky(),
+            };
         (sky, water, classic)
     }
 
-    /// Would a save now keep a classic sky of the person's (one that loads
-    /// lit differently)? Judged on the sky shown, as `save_look` stores it:
-    /// one picked and never edited too.
+    /// Would a save now keep the sky shown, and is it classic (one that
+    /// loads lit differently)? As `save_look` stores it: one picked and never
+    /// edited too.
     fn keeps_classic_sky(&mut self) -> bool {
-        if self.settings.reference_sky || self.environment_held() || self.world.eep.personal_sky().is_none() {
+        if self.settings.reference_sky {
             return false;
         }
         let sky = self.world.eep.current().0;

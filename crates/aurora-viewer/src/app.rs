@@ -3196,7 +3196,12 @@ impl App {
                         LookVerb::Sky(asset) => {
                             // known only once its folder has loaded
                             let known = !self.world.eep.rlva_locked
-                                && self.world.inventory.items.values().any(|it| it.asset_type == 56 && it.asset_id == *asset);
+                                && self.world.inventory.items.values().any(|it| {
+                                    it.asset_type == 56
+                                        && it.asset_id == *asset
+                                        && crate::world::env_select::SettingsKind::from_flags(it.flags)
+                                            == Some(crate::world::env_select::SettingsKind::Sky)
+                                });
                             if known {
                                 self.world.eep.request_local(*asset, crate::world::env_select::SettingsKind::Sky);
                             }
@@ -3240,7 +3245,12 @@ impl App {
                         self.snapshots.settings_changed = true;
                         control.answer(&format!("ok look {verb:?}"));
                     } else {
-                        control.answer(&format!("error look {verb:?}: no such look"));
+                        let why = if matches!(verb, LookVerb::Sky(_)) {
+                            "no sky to pick: the environment is held, or no loaded sky item has that asset"
+                        } else {
+                            "no such look"
+                        };
+                        control.answer(&format!("error look {verb:?}: {why}"));
                     }
                 }
                 Command::Sky(field, value) => {

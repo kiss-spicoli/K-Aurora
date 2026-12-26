@@ -35,6 +35,8 @@ pub(super) struct Question {
     stay: bool,
     /// What that save left out: a sky or a water a look may not store.
     not_kept: (bool, bool),
+    /// A restriction held the environment at that save: why it left them out.
+    held: bool,
     /// The photo light the save kept, as it was before.
     photo: Option<KeptPhoto>,
 }
@@ -111,6 +113,7 @@ impl App {
                 saving: None,
                 stay: false,
                 not_kept: (false, false),
+                held: false,
                 photo: None,
             });
         } else {
@@ -225,6 +228,7 @@ impl App {
                 }
                 self.save_look(&name);
                 q.not_kept = self.panels.looks_state.not_kept;
+                q.held = self.environment_held();
                 q.saving = Some(name);
                 q.stay = false;
                 self.reference_question = Some(q);
@@ -255,7 +259,7 @@ impl App {
                 (false, _) => format!("{}\n{held}", aurora_i18n::tr!("looks-question-not-written")),
                 // left out because the restriction holds it, not for
                 // its permissions
-                (true, true) if self.environment_held() => aurora_i18n::tr!("looks-question-held-missing").to_string(),
+                (true, true) if q.held => aurora_i18n::tr!("looks-question-held-missing").to_string(),
                 (true, true) => format!("{}\n{held}", aurora_i18n::tr!("looks-question-missing")),
                 (true, false) => held.to_string(),
             });
@@ -276,7 +280,9 @@ impl App {
             return;
         }
         // not left: Skip it still leaves the Reference
-        q.error = Some(if written {
+        q.error = Some(if written && q.held {
+            aurora_i18n::tr!("looks-question-held-missing").to_string()
+        } else if written {
             aurora_i18n::tr!("looks-question-missing").to_string()
         } else {
             aurora_i18n::tr!("looks-question-not-written").to_string()
