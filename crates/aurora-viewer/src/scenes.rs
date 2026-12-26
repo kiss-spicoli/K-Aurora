@@ -644,6 +644,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_file_cut_off_in_the_middle_is_not_loaded() {
+        let dir = Folder::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("cut.json");
+        let whole = to_file(&scene("Fine"), true).unwrap();
+        for end in 0..whole.len() {
+            assert!(parse(&whole[..end]).is_err(), "cut at {end}");
+        }
+        std::fs::write(&path, &whole[..whole.len() / 2]).unwrap();
+        assert!(from_file(&path).is_err());
+        // the same file, whole, is one the viewer reads
+        std::fs::write(&path, &whole).unwrap();
+        assert!(from_file(&path).is_ok());
+    }
+
     fn scene(name: &str) -> Scene {
         Scene {
             format: FORMAT,
