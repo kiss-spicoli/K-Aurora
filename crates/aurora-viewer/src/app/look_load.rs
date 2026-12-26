@@ -277,7 +277,7 @@ impl App {
 
     /// Has the person changed a sky, a water that a look cannot keep? The
     /// third: a sky it keeps but does not light the same (no probe ambiance).
-    pub(super) fn unkept_changes(&mut self) -> (bool, bool, bool) {
+    pub(super) fn unkept_changes(&mut self, question: bool) -> (bool, bool, bool) {
         let (changed_sky, changed_water) = self.world.eep.changed_frames();
         let mut unkept = |rights: Option<SourceRights>, slot: usize| {
             let Some(rights) = rights else {
@@ -302,12 +302,8 @@ impl App {
         sky |= changed_sky.is_some_and(|s| local(&s.1.settings_llsd(), false));
         water |= changed_water.is_some_and(|w| local(&w.1.settings_llsd(), true));
         // two saves: the Looks window's stores the sky shown; the Reference's
-        // question keeps a photo's turned sky first (`changed_sky` then)
-        let photo = crate::looks::reference_on(&self.settings)
-            && self.world.eep.photo_chosen()
-            && !sky
-            && !self.environment_held()
-            && changed_sky.is_some_and(|s| s.1.can_auto_adjust);
+        // question keeps a photo's pick first (`question`)
+        let photo = question && self.question_keeps_classic_sky();
         let classic = photo || self.keeps_classic_sky();
         (sky, water, classic)
     }
@@ -340,6 +336,29 @@ impl App {
         }
         let answer = crate::looks::full_rights(self.source_flags(key.0));
         self.unkept_known[2] = Some((key, answer));
+        answer
+    }
+
+    /// The same for a photo's sky the Reference's question would keep.
+    fn question_keeps_classic_sky(&mut self) -> bool {
+        if !crate::looks::reference_on(&self.settings) || self.environment_held() {
+            return false;
+        }
+        let Some((rights, sky)) = self.world.eep.photo_sky_to_keep() else {
+            return false;
+        };
+        let is_local = |id: uuid::Uuid| !id.is_nil() && self.world.local_assets.contains_key(&id);
+        if !sky.can_auto_adjust || crate::world::env_apply::local_texture(&sky.settings_llsd(), false, &is_local).is_some() {
+            return false;
+        }
+        let key = (rights, self.world.inventory.generation);
+        if let Some((held, answer)) = self.unkept_known[3]
+            && held == key
+        {
+            return answer;
+        }
+        let answer = crate::looks::full_rights(self.source_flags(rights));
+        self.unkept_known[3] = Some((key, answer));
         answer
     }
 

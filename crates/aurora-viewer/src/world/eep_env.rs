@@ -1890,7 +1890,18 @@ impl EnvSelector {
         self.instant_next = true;
         self.photo.set(PhotoChoice::default());
         self.photo_changed = true;
+        // a save in the same call reads the sky and water shown
+        self.retarget();
         true
+    }
+
+    /// The sky [`Self::keep_photo`] would make the local one, with its
+    /// rights. None without a photo pick.
+    pub fn photo_sky_to_keep(&self) -> Option<(SourceRights, SkyFrame)> {
+        if self.photo.choice.is_empty() {
+            return None;
+        }
+        self.kept_photo().0.and_then(|l| l.sky).map(|s| (s.0.rights(), s.1))
     }
 
     /// A local environment kept by a camera preset (`saved_local`), chosen
@@ -3047,6 +3058,21 @@ pub(super) mod tests {
         assert!(!sel.photo_chosen() && !sel.local_is_reference());
         sel.unkeep_photo(aside);
         assert!(sel.photo_chosen() && sel.local_is_reference());
+    }
+
+    #[test]
+    fn a_kept_photo_sky_is_the_current_one_at_once() {
+        let mut sel = arrived(1.1);
+        sel.take_reference(0);
+        sel.set_photo(PhotoChoice {
+            sky: Some(SKY),
+            ..PhotoChoice::default()
+        });
+        sel.on_settings(SKY, Some(sky_asset(0.7)));
+        sel.frame(&input(1.0));
+        assert!(sel.keep_photo());
+        // a save in the same call reads it, before any frame
+        assert!((sel.current().0.gamma - 0.7).abs() < 1e-6);
     }
 
     #[test]

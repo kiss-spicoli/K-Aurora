@@ -2968,7 +2968,7 @@ LUT_3D_SIZE {n}
         if self.snapshots.capturing.is_some_and(|c| c.interface) {
             return;
         }
-        self.env_ui.unkept = self.unkept_changes();
+        self.env_ui.unkept = self.unkept_changes(true);
         let window = renderer.size();
         let photo = self.photo_size(window);
         // (not while it climbs: it is on its way up, not held back)

@@ -1555,7 +1555,7 @@ pub struct App {
     /// "Personal lighting" was open last frame (captures on opening).
     lighting_was_open: bool,
     /// What [`App::unkept_changes`] last found, for the sky and the water.
-    unkept_known: [Option<((crate::world::eep_env::SourceRights, u64), bool)>; 3],
+    unkept_known: [Option<((crate::world::eep_env::SourceRights, u64), bool)>; 4],
     /// Personal Lighting changed the night sky's place: saved once the
     /// mouse button is up.
     night_sky_unsaved: bool,
@@ -3037,7 +3037,7 @@ impl App {
             look_dialog: None,
             looks_store,
             lighting_was_open: false,
-            unkept_known: [None; 3],
+            unkept_known: [None; 4],
             night_sky_unsaved: false,
             env_editor: Default::default(),
             env_import: None,
@@ -25572,7 +25572,7 @@ impl App {
                 self.poll_looks();
                 if self.panels.looks {
                     self.panels.looks_state.reference = self.reference_state();
-                    self.panels.looks_state.unkept = self.unkept_changes();
+                    self.panels.looks_state.unkept = self.unkept_changes(false);
                 }
                 let looks = ui::looks_window::show(
                     &ctx,
@@ -25617,7 +25617,7 @@ impl App {
                 self.env_ui.rlva_locked = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
                 if open || lighting {
                     self.env_ui.reference = self.reference_state();
-                    self.env_ui.unkept = self.unkept_changes();
+                    self.env_ui.unkept = self.unkept_changes(true);
                 }
                 let water_before = self.settings.water_effects.clone();
                 // (the Fog card's "Set to my level": about our feet, the

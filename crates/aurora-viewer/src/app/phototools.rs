@@ -88,7 +88,7 @@ impl App {
     /// room to move in, "Personal lighting", the environment actions).
     pub(super) fn phototools_over_photo(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
         if self.panels.phototools {
-            self.env_ui.unkept = self.unkept_changes();
+            self.env_ui.unkept = self.unkept_changes(true);
             if !self.env_scan {
                 self.env_scan = true;
                 self.env_ui.scan_left = usize::MAX;
