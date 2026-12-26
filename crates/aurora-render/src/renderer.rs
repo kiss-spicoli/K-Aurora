@@ -59,7 +59,7 @@ use crate::gpu_cull::{
 use crate::helpers::Helpers;
 use crate::light_tiles::{self, LightCulling, LightSets};
 use crate::outside::NoImage;
-use crate::packet::{Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState};
+use crate::packet::{Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState, draws_capture, in_parts};
 use crate::pipeline_cache::CachedPipelines;
 use crate::shader_paths::{PathUse, ShaderPaths};
 use crate::types::*;
@@ -3529,12 +3529,13 @@ pub(crate) struct Backend {
     hud_depth: Option<(u32, u32, wgpu::TextureView)>,
     probes: crate::probes::Probes,
     /// Probe slots the video memory refused (`make_probes`): `probes` keeps
-    /// the set made before, and these are asked again once an extra may be
-    /// made.
+    /// the set made before, and these are asked again after a wait of their
+    /// own (`Refusals::probes_ready`, `Refusals::late_sets_ready`).
     probes_wanted: Option<u32>,
     /// The video memory refused the shadow atlas the settings ask for: the
     /// one made before is drawn in until it can be made (`make_shadows`).
-    shadows_refused: bool,
+    /// The size refused.
+    shadows_refused: Option<(u32, u32)>,
     /// Faces (bit per face) of the probe being captured that have their
     /// irradiance capture: all six, its irradiance comes from it.
     probe_irr_faces: u8,
@@ -4051,10 +4052,35 @@ struct SecondView {
 #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 struct XrWorld {
     backends: [Backend; 2],
+    /// Both eyes have drawn a frame: until then the window draws them all,
+    /// the eyes hold the start's probes, not those of the settings, and the
+    /// captures go to the window's (`with_eye_probes`).
+    drew: bool,
     mirror: crate::vr_mirror::Mirror,
     grading: Option<crate::vr_mirror::HeadsetGrade>,
     session: crate::xr_frame::Session,
     runtime: openxr::Instance,
+}
+
+/// `stats` with the probes of both eyes: each has a set of its own, made or
+/// refused on its own, and the viewer places and captures the same probes for
+/// the two.
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn with_eye_probes(mut stats: RenderStats, eyes: &[Backend; 2]) -> RenderStats {
+    // (0: nothing was drawn, the last answer stays)
+    if stats.probe_slots != 0 {
+        let [left, right] = eyes.each_ref().map(|eye| (eye.probes.slots, eye.probes.set));
+        (stats.probe_slots, stats.probe_set) = probes_of_both(left, right);
+    }
+    stats
+}
+
+/// The slots and the set to tell of for two eyes, each `(slots, set)`: the
+/// slots both hold, and the set made last. Either eye's new set thus has a
+/// number not told before.
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+fn probes_of_both(left: (u32, u32), right: (u32, u32)) -> (u32, u32) {
+    (left.0.min(right.0), left.1.max(right.1))
 }
 
 /// What the main thread's `Renderer` creates the backend from.
@@ -6007,7 +6033,9 @@ fn first_use(oom: &mut crate::gpu_alloc::Refusals, what: &str, required: bool, r
 }
 
 /// How long `Targets::water_copy` is kept unused before it is let go: a
-/// shower that stops and starts again does not make it anew each time.
+/// shower that stops and starts again does not make it anew each time. Also
+/// how long the large sets that can wait do so after a required target was
+/// refused (`Refusals::required_quiet`).
 const WATER_COPY_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// An extra made on first use with `make`, checked: `None` while refused
@@ -8387,7 +8415,7 @@ impl Backend {
             capture_ended: None,
             settings_applied: false,
             probes_wanted: None,
-            shadows_refused: false,
+            shadows_refused: None,
             shader_paths,
             path_use: PathUse::new(shader_paths, Instant::now(), keep_all),
             gbuf_pipelines,
@@ -11744,22 +11772,23 @@ impl Backend {
         });
     }
 
-    /// `rebuild_bind_groups` outside the render targets' remake, checked: it
-    /// remakes the TAA history, which a full video memory can refuse; then
-    /// the interface alone until the next try makes every target again.
     /// The reflection probes for `slots` (`Probes::new`), in an error scope.
     /// Refused by a full card, the set made before stays (valid, of its
-    /// own slot count) and `slots` is asked again once an extra may be
-    /// made (`render_view`). Made unscoped, a refusal after the start left
+    /// own slot count) and `slots` is asked again after a wait of its
+    /// own (`render_view`). Made unscoped, a refusal after the start left
     /// an invalid probe array bound to every frame: each frame's bind groups
     /// were refused and the world stayed black for the session, the memory
     /// freed or not (#3016 covers the start only). True when made.
     fn make_probes(&mut self, slots: u32) -> bool {
         let device = self.device.clone();
-        let (probes, refused) = crate::gpu_alloc::scoped(&device, || crate::probes::Probes::new(&device, slots));
+        // (any error of the scope refuses the set, as for the atlas
+        // (`make_shadows`): one that is not worded as a full memory must not
+        // reach the frames' groups either)
+        let (probes, error) = crate::gpu_alloc::scoped_error(&device, || crate::probes::Probes::new(&device, slots));
+        let refused = error.is_some();
         let now = Instant::now();
         if refused && !self.lost.get() {
-            if self.oom.extra(true, now) {
+            if self.oom.probes(true, now) {
                 log::warn!(
                     "reflection probes: {slots} slot(s) refused by the video memory, the {} made before kept until they can be made",
                     self.probes.slots
@@ -11769,7 +11798,7 @@ impl Backend {
             return false;
         }
         if self.probes_wanted.take().is_some() {
-            self.oom.extra(false, now);
+            self.oom.probes(false, now);
             log::info!("reflection probes: {slots} slot(s) made after a refusal");
         }
         self.probes = probes;
@@ -11779,7 +11808,7 @@ impl Backend {
     /// The shadow atlas and the merge's scratch map for `s`, where they
     /// differ from those made, in an error scope. Refused by a full card,
     /// the set made before stays (valid, of its own size and maps) and is
-    /// asked again once an extra may be made (`render_view`). Made unscoped,
+    /// asked again after a wait of its own (`render_view`). Made unscoped,
     /// a refusal after the start left an invalid atlas in every frame group:
     /// the world stayed black, and each remake of the render targets was
     /// refused for it, until another change of the shadows made a new one.
@@ -11797,7 +11826,7 @@ impl Backend {
         let count = crate::projector_shadows::effective_limit(res, s.projector_shadow_limit, max_dimension);
         if !((asked > 0 && res != self.shadow_size) || count != self.shadow_count) {
             // (back to the atlas made: nothing left to ask for)
-            self.shadows_refused = false;
+            self.shadows_refused = None;
             return false;
         }
         // one more map for the rain's shelter where it fits: free up to
@@ -11820,18 +11849,18 @@ impl Backend {
         let refused = error.is_some();
         let now = Instant::now();
         if refused && !self.lost.get() {
-            if self.oom.extra(true, now) {
+            if self.oom.shadow_atlas(true, now) {
                 log::warn!(
                     "shadow atlas: {width}x{height} refused by the video memory, the {}x{} made before kept until it can be made",
                     self.shadow_dims.0,
                     self.shadow_dims.1
                 );
             }
-            self.shadows_refused = true;
+            self.shadows_refused = Some((width, height));
             return false;
         }
-        if std::mem::take(&mut self.shadows_refused) {
-            self.oom.extra(false, now);
+        if self.shadows_refused.take().is_some() {
+            self.oom.shadow_atlas(false, now);
             log::info!("shadow atlas: made after a refusal");
         }
         self.shadow_view = view;
@@ -11856,6 +11885,9 @@ impl Backend {
         true
     }
 
+    /// `rebuild_bind_groups` outside the render targets' remake, checked: it
+    /// remakes the TAA history, which a full video memory can refuse; then
+    /// the interface alone until the next try makes every target again.
     fn rebuild_bind_groups_checked(&mut self, what: &str) {
         // (a set aside was made with what has just changed)
         self.aside = None;
@@ -13017,9 +13049,14 @@ impl Backend {
             self.probes_wanted = None;
             false
         } else {
-            self.make_probes(slots)
+            // (refused before, and only another setting changed: left to the
+            // retry, which waits for the targets and for a photo,
+            // `render_view`)
+            self.probes_wanted != Some(slots) && self.make_probes(slots)
         };
-        let shadows_made = self.make_shadows(&s);
+        // (as for the probes)
+        let shadows_wait = self.shadows_refused.is_some() && s.asks_same_atlas(&self.settings);
+        let shadows_made = !shadows_wait && self.make_shadows(&s);
         // (the soft shadows' mask reads the atlas)
         targets_dirty |= shadows_made && self.targets.soft.is_some();
         // (`AURORA_SOFT_SHADOWS=1|alt` asks for the mask whatever the setting;
@@ -15103,6 +15140,7 @@ impl Backend {
                 let right = Backend::new(init)?;
                 Ok(XrWorld {
                     backends: [left, right],
+                    drew: false,
                     mirror: crate::vr_mirror::Mirror::new(&self.device, &self.config, &self.present_modes),
                     grading: ([packet.settings.vr_gamma, packet.settings.vr_vibrancy] != [1.0; 2] && !session.grades_on_submission())
                         .then(|| crate::vr_mirror::HeadsetGrade::new(&self.device, session.output_template())),
@@ -15231,6 +15269,7 @@ impl Backend {
             drawn: Vec::new(),
             drawn_forgotten: Vec::new(),
             capture: None,
+            capture_under_way: packet.capture_under_way,
             memory_free: None,
             equirect: None,
             histogram: None,
@@ -15296,6 +15335,8 @@ impl Backend {
         let mirror_size = desktop_size;
         let mut first = world.backends[0].render_view(packet);
         let _second = world.backends[1].render_view(other);
+        world.drew = true;
+        first.stats = with_eye_probes(first.stats, &world.backends);
         if let Some(grading) = grading.as_ref() {
             grading.encode(&self.device, &self.queue, &eyes.textures, grade);
         }
@@ -15447,6 +15488,16 @@ impl Backend {
         let mut packet = packet;
         let second = self.second_view_packet(&mut packet);
         let result = self.render_view(packet);
+        // (a frame the headset skipped between those it draws: its session
+        // goes on, and the probes are still placed for its eyes)
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        let result = match &self.xr_world {
+            Some(world) if world.drew => FrameResult {
+                stats: with_eye_probes(result.stats, &world.backends),
+                ..result
+            },
+            _ => result,
+        };
         self.render_second_view(second);
         result
     }
@@ -15764,6 +15815,7 @@ impl Backend {
     }
 
     fn render_view_inner(&mut self, packet: FramePacket) -> FrameResult {
+        let probe_set = self.probes.set;
         // (here, not in `render`: the eyes' backends of VR are made, and
         // can be refused, like the window's)
         // (the remake makes a whole renderer on this thread, pipelines
@@ -15772,8 +15824,19 @@ impl Backend {
         if self.remake && self.oom.targets_due(Instant::now()) && !self.frame_slow() {
             self.remake_refused(&packet.scene, packet.settings);
         }
-        // a shadow atlas the memory refused, asked again (`make_shadows`)
-        if self.shadows_refused && !self.remake && self.oom.extras_ready(Instant::now()) {
+        // (this frame's own: `capturing` is still the last frame's here)
+        let capturing = packet.capture_under_way || self.snapshot_window.is_some();
+        let late_set = |oom: &crate::gpu_alloc::Refusals, shrinks| oom.late_sets_ready(Instant::now(), WATER_COPY_IDLE, capturing, shrinks);
+        let texels = |(width, height): (u32, u32)| u64::from(width) * u64::from(height);
+        // a shadow atlas the memory refused, asked again (`make_shadows`), but
+        // not one this frame's settings no longer ask for: they are applied
+        // below, and making the old one first would only fill the card
+        if let Some(refused) = self.shadows_refused
+            && late_set(&self.oom, texels(refused) < texels(self.shadow_dims))
+            && !self.remake
+            && packet.settings.asks_same_atlas(&self.settings)
+            && self.oom.shadow_atlas_ready(Instant::now())
+        {
             let settings = self.settings;
             if self.make_shadows(&settings) {
                 if self.targets.soft.is_some() {
@@ -15783,10 +15846,14 @@ impl Backend {
                 }
             }
         }
-        // probes the memory refused, asked again (`make_probes`)
+        // probes the memory refused, asked again (`make_probes`), as long as
+        // this frame's settings still ask for them (the atlas just made may
+        // have left the targets no room: they wait for those too)
         if let Some(slots) = self.probes_wanted
+            && late_set(&self.oom, slots < self.probes.slots)
             && !self.remake
-            && self.oom.extras_ready(Instant::now())
+            && slots == crate::probes::Probes::fitted_slots(&self.device, packet.settings.probe_slots)
+            && self.oom.probes_ready(Instant::now())
             && self.make_probes(slots)
         {
             self.rebuild_bind_groups_checked("TAA history after a shadow or probe change");
@@ -15810,6 +15877,7 @@ impl Backend {
             drawn,
             drawn_forgotten,
             capture: wanted,
+            capture_under_way: _,
             memory_free,
             // (taken by `render` before the frame)
             equirect: _,
@@ -15904,10 +15972,7 @@ impl Backend {
         // `rr_wanted` either way)
         self.end_snapshot_rr_off();
         let was_held = self.capturing || self.snapshot_window.is_some();
-        self.capturing = cube_face
-            || params.photo_job.is_some()
-            || params.photo_context != crate::types::PhotoContext::None
-            || matches!(&wanted, Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _)) if s.width > 0 && s.height > 0);
+        self.capturing = draws_capture(wanted.as_ref(), in_parts(&params));
         let held = self.capturing || self.snapshot_window.is_some();
         // a capture's first frame decides for all of it whether a refused
         // Ray Reconstruction is tried again (an external renderer has none)
@@ -15980,6 +16045,14 @@ impl Backend {
                 .chain(self.reload_build.as_ref().map(|_| false)),
         );
         stats.snow_lying = self.rain_wet.snow > RAIN_WET_DRY;
+        stats.probe_slots = self.probes.slots;
+        stats.probe_set = self.probes.set;
+        // (a probe set made in this frame has none of the faces captured
+        // into the one before: the face asked would finish a capture from
+        // an empty cube. The viewer captures all again, `probe_set`)
+        if self.probes.set != probe_set {
+            params.probes.capture = None;
+        }
         // (the last upscale's: set here, so that a skipped frame says it too)
         stats.dlss_drawing = self.dlss_drew;
         // the tiled photo is done: its context goes with the targets that
@@ -17687,7 +17760,9 @@ impl Backend {
             (!lists.water.is_empty()).then_some(&water_words),
             pipelines_settled,
         );
-        let capture = f.probes.capture;
+        // (a capture for a slot the set kept does not have would overwrite its
+        // last one: the viewer places probes in `RenderStats::probe_slots`)
+        let capture = f.probes.capture.filter(|c| c.slot < self.probes.slots);
         // skies with a probe ambiance light with the probes' irradiance
         // (shade_pbr), which gets a capture of its own
         let irr_capture = capture.is_some() && !f.sky.classic && !f.sky.no_post;
@@ -24243,7 +24318,7 @@ impl Backend {
         stats.gpu_pixels = self.timer.as_ref().map_or(0, |t| t.last_pixels);
         stats.gpu_snapshot = self.timer.as_ref().and_then(|t| t.last_snapshot).map(|(_, time)| time);
         stats.gpu_photo_ms = self.timer.as_ref().and_then(|t| t.last_photo_ms);
-        stats.target_bytes_per_pixel = self
+        stats.target_memory = self
             .target_bytes
             .filter(|&(bytes, pixels)| bytes > 0 && pixels > 0)
             .map(|(bytes, pixels)| {
@@ -24251,8 +24326,20 @@ impl Backend {
                 let water_copy = self.targets.water_copy.as_ref().map_or(0, |(t, _)| {
                     u64::from(t.width()) * u64::from(t.height()) * u64::from(HDR_FORMAT.block_copy_size(None).unwrap_or(8))
                 });
-                (bytes + self.taa_bytes + water_copy) as f32 / pixels as f32
+                let (w, h) = self.taa_display();
+                crate::TargetMemory {
+                    world: bytes + water_copy,
+                    world_pixels: pixels,
+                    taa: self.taa_bytes,
+                    taa_pixels: u64::from(w) * u64::from(h),
+                    blend_lists: if exact_mode {
+                        crate::blend_exact::unbound_bytes(pixels, self.device.features())
+                    } else {
+                        0
+                    },
+                }
             });
+        stats.target_bytes_per_pixel = stats.target_memory.map(|m| (m.world + m.taa) as f32 / m.world_pixels as f32);
         stats.gpu_elements = self.timer.as_ref().and_then(|t| t.last_elements);
         stats.gpu_by_pass = self.timer.as_ref().is_some_and(|t| t.marks && !t.pass_marks);
         stats.shadow.gpu_ms = self.timer.as_ref().and_then(|t| t.last_shadow_parts);
@@ -24487,6 +24574,20 @@ fn reflex_alone_logs(before: Option<u64>, now: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One eye's larger set refused, and made on a later try of its own.
+    #[test]
+    #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+    fn both_eyes_probes_are_told_of() {
+        let (left, right) = ((16, 2), (16, 3));
+        assert_eq!(probes_of_both(left, right), (16, 3));
+        // the left eye gets 32 slots, the right one is refused
+        let left = (32, 4);
+        assert_eq!(probes_of_both(left, right), (16, 4), "no probe goes in a slot the right eye lacks");
+        // the right eye's are made after all
+        let right = (32, 5);
+        assert_eq!(probes_of_both(left, right), (32, 5), "a new set, whichever eye's");
+    }
 
     /// #7203: a film's targets serve its next frame unless new ones would
     /// draw it otherwise.
