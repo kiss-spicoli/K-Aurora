@@ -295,7 +295,16 @@ impl App {
             self.unkept_known[slot] = Some((key, answer));
             answer
         };
-        (unkept(sky, 0), unkept(water, 1))
+        let (mut sky, mut water) = (unkept(sky, 0), unkept(water, 1));
+        let (changed_sky, changed_water) = self.world.eep.changed_rights();
+        if changed_sky.is_some() || changed_water.is_some() {
+            let (shown_sky, shown_water) = self.world.eep.current();
+            let is_local = |id: uuid::Uuid| !id.is_nil() && self.world.local_assets.contains_key(&id);
+            let local = |map: &aurora_llsd::Llsd, water| crate::world::env_apply::local_texture(map, water, &is_local).is_some();
+            sky |= changed_sky.is_some() && local(&shown_sky.settings_llsd(), false);
+            water |= changed_water.is_some() && local(&shown_water.settings_llsd(), true);
+        }
+        (sky, water)
     }
 
     /// Take in how the looks' files were written.

@@ -255,6 +255,8 @@ struct Pending {
     timing: Option<(f64, f64)>,
     /// The time of day preset whose library sky this is (0: none).
     preset: u8,
+    /// Restored as something the person had changed (`changed_sky`).
+    changed: bool,
 }
 
 /// Fixed sky and water, both the Reference's (they cover a day beneath).
@@ -948,6 +950,8 @@ impl EnvSelector {
         self.pending = std::mem::take(&mut person.outside.pending);
         self.local_preset = person.outside.preset;
         self.script_sky = person.outside.script_sky;
+        self.changed_sky = person.outside.changed_sky;
+        self.changed_water = person.outside.changed_water;
         // picked afresh: the region may have changed since it was set aside
         self.shown = person.shown.or(flags.2);
         self.retarget();
@@ -957,6 +961,8 @@ impl EnvSelector {
         self.pending = live.pending;
         self.local_preset = live.preset;
         self.script_sky = live.script_sky;
+        self.changed_sky = live.changed_sky;
+        self.changed_water = live.changed_water;
         (self.preset_dropped, self.preset_moved, self.shown) = flags;
         self.person = Some(person);
         out
@@ -1232,6 +1238,7 @@ impl EnvSelector {
             state: PendingState::Waiting,
             timing: None,
             preset,
+            changed: false,
         });
         self.local_preset = preset;
     }
@@ -1298,6 +1305,7 @@ impl EnvSelector {
             state: PendingState::Waiting,
             timing: None,
             preset: 0,
+            changed: false,
         });
     }
 
@@ -1364,7 +1372,16 @@ impl EnvSelector {
                 return;
             };
             match p.state {
-                PendingState::Ready(s, origin) => self.apply_settings(p.asset, &s, origin, p.timing),
+                PendingState::Ready(s, origin) => {
+                    self.apply_settings(p.asset, &s, origin, p.timing);
+                    if p.changed {
+                        match *s {
+                            Settings::Sky(_) => self.changed_sky = self.personal_sky(),
+                            Settings::Water(_) => self.changed_water = self.local.as_ref().and_then(|l| l.water.map(|w| w.1)),
+                            Settings::Day(_) => {}
+                        }
+                    }
+                }
                 PendingState::Failed if p.preset != 0 => {
                     log::warn!(
                         "library sky {} of time of day preset {} could not be loaded: built-in sky with the preset's sun",
@@ -1903,6 +1920,7 @@ impl EnvSelector {
                 state: PendingState::Waiting,
                 timing: Some((data["day_length"].as_i32() as f64, data["day_offset"].as_i32() as f64)),
                 preset: 0,
+                changed: false,
             });
         }
         for (kind, id_key, llsd_key) in [
@@ -1916,6 +1934,7 @@ impl EnvSelector {
                     state: PendingState::Waiting,
                     timing: None,
                     preset: 0,
+                    changed: false,
                 });
             } else if data.has(llsd_key)
                 && let Some(s) = Settings::from_llsd(&data[llsd_key])
@@ -1933,16 +1952,16 @@ impl EnvSelector {
                     state: PendingState::Ready(Arc::new(s), Some(origin)),
                     timing: None,
                     preset: 0,
+                    changed: data[if kind == SettingsKind::Sky {
+                        "sky_changed"
+                    } else {
+                        "water_changed"
+                    }]
+                    .as_bool(),
                 });
             }
         }
         self.drain_pending();
-        if data["sky_changed"].as_bool() {
-            self.changed_sky = self.personal_sky();
-        }
-        if data["water_changed"].as_bool() {
-            self.changed_water = self.local.as_ref().and_then(|l| l.water.map(|w| w.1));
-        }
     }
 
     /// The selected shared slot (getSelectedEnvironmentInstance below ENV_LOCAL).

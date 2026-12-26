@@ -30,7 +30,7 @@ pub(super) struct Question {
     focus: bool,
     /// The name saved under, while its file is written.
     saving: Option<String>,
-    /// What that save left out: a sky or a water without the right to copy.
+    /// What that save left out: a sky or a water a look may not store.
     not_kept: (bool, bool),
     /// The photo light the save kept, as it was before.
     photo: Option<KeptPhoto>,
@@ -170,6 +170,10 @@ impl App {
             // the environment: the question stays
             Answer::Cancel if q.photo.is_some() && self.world.eep.rlva_locked => {
                 q.error = Some(aurora_i18n::tr!("looks-question-held").to_string());
+                // the save under way no longer leaves the Reference
+                if let Some(name) = q.saving.take() {
+                    q.replace = Some(name);
+                }
                 self.reference_question = Some(q);
             }
             Answer::Cancel => self.unkeep_photo(q.photo.take()),
