@@ -244,6 +244,7 @@ mod particle_editor;
 mod portals;
 mod poser;
 mod power_saving;
+mod reference_notice;
 mod reference_state;
 mod sound_explorer;
 // Bug report form (disabled, see main.rs):
@@ -1139,6 +1140,8 @@ pub struct App {
     focused: bool,
     /// Autotune while it runs or holds its values (app/autotune.rs).
     autotune: autotune::State,
+    /// What the Calibration Reference's notices last saw.
+    reference_tracker: reference_notice::Tracker,
     /// Loading / teleport screen background (last view, blurred).
     backdrop: ui::backdrop::Backdrop,
     /// Capture the 3D view on the next frame; a capture is on its way.
@@ -2783,6 +2786,7 @@ impl App {
             screen_rate: Default::default(),
             focused: true,
             autotune: Default::default(),
+            reference_tracker: Default::default(),
             backdrop,
             want_scene_capture: false,
             scene_capture_pending: false,
@@ -3338,10 +3342,9 @@ impl App {
             // written back to the settings later in the frame (as #742)
             // Not for a look's Reference sky: loading that preset would replace it
             if !self.sync_reference_environment()
-                && self.settings.time_of_day != time_of_day
-                && (!self.settings.reference_sky || self.world.eep.reference_live())
+                && let Some(t) = crate::looks::time_of_day_for_panels(time_of_day, &self.settings, self.world.eep.reference_live())
             {
-                self.panels.time_of_day = self.settings.time_of_day;
+                self.panels.time_of_day = t;
             }
         }
         self.demo_control = Some(control);
@@ -21811,6 +21814,7 @@ impl App {
         let beacon_hovered = !self.interface_under_cursor() && !ctx.egui_wants_pointer_input() && self.beacon_hover();
         self.beacon_hit = None;
         let mut t = Instant::now();
+        self.reference_notices(renderer);
         if self.exit_prompt.open {
             ui.disable();
             ctx.memory_mut(|m| m.set_modal_layer(egui::Modal::default_area(egui::Id::unique("viewer_exit")).layer()));
@@ -22160,6 +22164,7 @@ impl App {
                         self.flush_build();
                     }
                     self.photo_ui(&ctx, &p, projector, renderer);
+                    self.show_reference_sign(&ctx, &p, false);
                     // My Lights stays over it too: the shot lit as it is framed
                     self.my_lights_over_photo(&ctx, &p, projector);
                     // the poser stays over it (#1389): pose, then shoot
@@ -24256,6 +24261,7 @@ impl App {
                 timed!("show_imports", self.show_imports(&ctx, &p));
                 timed!("show_lod_repair_bar", self.show_lod_repair_bar(&ctx, &p));
                 timed!("show_blender_live", self.show_blender_live(&ctx, &p));
+                self.show_reference_sign(&ctx, &p, true);
                 let inventory_preferences = self.settings.inventory.clone();
                 let import_preferences = self.settings.imports.clone();
                 let mut open = self.panels.inventory;
@@ -25607,10 +25613,9 @@ impl App {
                 // back to the settings later in the frame (as for Preferences, #742).
                 // Not for a look's Reference sky: loading that preset would replace it
                 if !self.sync_reference_environment()
-                    && self.settings.time_of_day != time_of_day
-                    && (!self.settings.reference_sky || self.world.eep.reference_live())
+                    && let Some(t) = crate::looks::time_of_day_for_panels(time_of_day, &self.settings, self.world.eep.reference_live())
                 {
-                    self.panels.time_of_day = self.settings.time_of_day;
+                    self.panels.time_of_day = t;
                 }
                 let mut open = self.panels.environment;
                 let mut lighting = self.panels.personal_lighting;

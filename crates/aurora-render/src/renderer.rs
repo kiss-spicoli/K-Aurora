@@ -12256,6 +12256,13 @@ impl Backend {
         self.device.features().contains(crate::blend_exact::EARLY_TEST)
     }
 
+    /// Whether the samplers filter anisotropically: without it wgpu makes
+    /// them without, and says nothing.
+    pub fn anisotropy_supported(&self) -> bool {
+        let flags = self.st_init.adapter.get_downlevel_capabilities().flags;
+        flags.contains(wgpu::DownlevelFlags::ANISOTROPIC_FILTERING)
+    }
+
     /// Apply quality settings (rebuilds pipelines / targets only when
     /// needed). The anisotropy belongs to the scene's texture table.
     pub fn apply_settings(&mut self, s: RenderSettings) {

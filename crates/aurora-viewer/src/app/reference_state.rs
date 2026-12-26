@@ -157,10 +157,9 @@ impl App {
         // the settings later in the frame (as for Preferences, #742). Not for
         // a look's Reference sky: loading that preset would replace it
         if !self.sync_reference_environment()
-            && self.settings.time_of_day != time_of_day
-            && (!self.settings.reference_sky || self.world.eep.reference_live())
+            && let Some(t) = crate::looks::time_of_day_for_panels(time_of_day, &self.settings, self.world.eep.reference_live())
         {
-            self.panels.time_of_day = self.settings.time_of_day;
+            self.panels.time_of_day = t;
         }
         true
     }

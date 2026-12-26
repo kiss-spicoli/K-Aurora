@@ -67,6 +67,21 @@ impl App {
                 true,
             ),
             Field::new("bug-language", "Viewer language", aurora_i18n::language(), true),
+            // (empty while it is off, and an empty field is not written)
+            Field::new(
+                "looks-reference",
+                "Calibration Reference",
+                if crate::looks::reference_on(s) {
+                    crate::ui::about::Value::Reference {
+                        version: crate::looks::REFERENCE_VERSION,
+                        skipped: App::reference_skipped(renderer),
+                    }
+                    .english()
+                } else {
+                    String::new()
+                },
+                true,
+            ),
             Field::new(
                 "bug-duration",
                 "Session duration",

@@ -48,6 +48,11 @@ const KEY_W: f32 = 138.0;
 pub enum Value {
     Text(String),
     Key(&'static str),
+    /// The Calibration Reference that is on.
+    Reference {
+        version: u32,
+        skipped: Vec<&'static str>,
+    },
 }
 
 impl Value {
@@ -55,15 +60,27 @@ impl Value {
         match self {
             Value::Text(t) => t.clone(),
             Value::Key(k) => aurora_i18n::text(k).to_owned(),
+            Value::Reference { version, skipped } => reference_text(*version, skipped, aurora_i18n::text),
         }
     }
 
-    fn english(&self) -> String {
+    pub(crate) fn english(&self) -> String {
         match self {
             Value::Text(t) => t.clone(),
             Value::Key(k) => aurora_i18n::text_in("en", k).to_owned(),
+            Value::Reference { version, skipped } => reference_text(*version, skipped, |k| aurora_i18n::text_in("en", k)),
         }
     }
+}
+
+/// The Calibration Reference's version, then the settings this computer cannot
+/// do, if there are any.
+fn reference_text<'a>(version: u32, skipped: &[&'a str], text: impl Fn(&'a str) -> &'a str) -> String {
+    if skipped.is_empty() {
+        return version.to_string();
+    }
+    let names = skipped.iter().map(|k| text(k)).collect::<Vec<_>>().join(", ");
+    format!("{version}; {}: {names}", text("reference-not-done"))
 }
 
 /// One line of information: the key of its label, and its value.
@@ -483,6 +500,16 @@ fn heading_icon(title: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_reference_line_names_its_version_and_what_is_left_out() {
+        let line = |skipped| Value::Reference { version: 1, skipped }.english();
+        assert_eq!(line(Vec::new()), "1");
+        assert_eq!(
+            line(vec!["ui-options-blend-order", "ui-options-probe-count"]),
+            "1; not done on this computer: Order of transparent surfaces, Probe count"
+        );
+    }
+
     use super::*;
 
     /// The Libraries tab's text is close to a megabyte: the window keeps

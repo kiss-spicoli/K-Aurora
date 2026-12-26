@@ -215,6 +215,18 @@ impl App {
                 },
             ],
         });
+        if crate::looks::reference_on(s) {
+            let value = crate::ui::about::Value::Reference {
+                version: crate::looks::REFERENCE_VERSION,
+                skipped: App::reference_skipped(renderer),
+            };
+            if let Some(viewer) = sections.last_mut() {
+                viewer.rows.push(Row {
+                    label: "looks-reference",
+                    value,
+                });
+            }
+        }
         sections.push(Section {
             icon: "device-desktop-filled",
             title: "about-section-computer",

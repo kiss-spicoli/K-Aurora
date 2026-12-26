@@ -22,7 +22,7 @@ use uuid::Uuid;
 /// values and [`reference_environment`]. A change to what either shows is a
 /// new version, and [`base`] goes on giving the older ones; a setting added
 /// at the value it had all along is not.
-const REFERENCE_VERSION: u32 = 1;
+pub(crate) const REFERENCE_VERSION: u32 = 1;
 
 /// The Calibration Reference, every field of [`KEYS`].
 const REFERENCE: &str = include_str!("reference.json");
@@ -302,6 +302,14 @@ fn reference() -> Map<String, Value> {
     static PARSED: std::sync::LazyLock<Map<String, Value>> =
         std::sync::LazyLock::new(|| serde_json::from_str(REFERENCE).unwrap_or_default());
     PARSED.clone()
+}
+
+/// The time of day the environment panels take over after a look was loaded
+/// (they write theirs back to the settings later in the frame), `before` being
+/// the one they hold. None for a look's Reference sky while the Reference does
+/// not hold the environment: loading that preset would replace the sky.
+pub(crate) fn time_of_day_for_panels(before: u8, s: &Settings, reference_live: bool) -> Option<u8> {
+    (s.time_of_day != before && (!s.reference_sky || reference_live)).then_some(s.time_of_day)
 }
 
 /// Is the Calibration Reference on?
@@ -797,6 +805,22 @@ pub fn contrast_stops(sun: f32, ambient: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panels_follow_a_looks_time_of_day_only_where_it_would_not_replace_the_reference_sky() {
+        let mut s = Settings::default();
+        let before = s.time_of_day;
+        set_reference(&mut s, true);
+        // the Reference's sky while nothing holds the environment for it
+        assert_eq!(time_of_day_for_panels(before, &s, false), None);
+        // while it does, the panels follow
+        assert_eq!(time_of_day_for_panels(before, &s, true), Some(s.time_of_day));
+        set_reference(&mut s, false);
+        assert_eq!(time_of_day_for_panels(before, &s, false), None);
+        // an ordinary look's time of day
+        s.time_of_day = 4;
+        assert_eq!(time_of_day_for_panels(before, &s, false), Some(4));
+    }
 
     /// A store that keeps its looks in memory.
     fn memory() -> Store {
