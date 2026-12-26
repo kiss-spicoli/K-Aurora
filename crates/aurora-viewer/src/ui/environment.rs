@@ -1249,7 +1249,7 @@ pub const PERMISSIONS_RULE: &str = "https://github.com/kiss-spicoli/K-Aurora/blo
 
 /// Said from the first change to a sky or water that no look can keep: what
 /// is left out, why, and the rule. `classic`: a sky that is kept but loads
-/// lit differently.
+/// lit differently, said whenever a save would store it, changed or not.
 pub(crate) fn unkept_warning(ui: &mut egui::Ui, p: &Palette, (sky, water, classic): (bool, bool, bool)) {
     if classic {
         ui.label(RichText::new(aurora_i18n::tr!("looks-unkept-sky-classic")).size(12.0).color(p.warn));

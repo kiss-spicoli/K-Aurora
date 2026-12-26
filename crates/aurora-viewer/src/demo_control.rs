@@ -749,7 +749,10 @@ mod tests {
         assert!(parse("look time 9").is_err());
         assert_eq!(parse("look save Mine"), Ok(Command::Look(LookVerb::Save("Mine".into()))));
         assert_eq!(parse("look delete Mine"), Ok(Command::Look(LookVerb::Delete("Mine".into()))));
-        assert_eq!(parse("look compare Mine"), Ok(Command::Look(LookVerb::Compare("Mine".into(), None))));
+        assert_eq!(
+            parse("look compare Mine"),
+            Ok(Command::Look(LookVerb::Compare("Mine".into(), None)))
+        );
         assert_eq!(
             parse("look compare Mine | Harder sun"),
             Ok(Command::Look(LookVerb::Compare("Mine".into(), Some("Harder sun".into()))))

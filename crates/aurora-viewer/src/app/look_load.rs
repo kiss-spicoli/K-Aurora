@@ -45,15 +45,14 @@ impl App {
     /// allow it.
     pub(super) fn save_look(&mut self, name: &str) {
         let (mut sky, mut water) = (None, None);
-        // the Reference's own sky is the look's `reference_sky`
+        if let Some(shown_sky) = self.sky_a_save_reads() {
+            let flags = self.source_flags(self.shown_rights(SettingsKind::Sky));
+            sky = crate::looks::sky_to_keep(&shown_sky, flags);
+        }
+        // the Reference's own water is the look's `reference_sky` too
         if !self.settings.reference_sky && !self.environment_held() {
-            let (shown_sky, shown_water) = self.world.eep.current();
-            // nothing leaves with a local texture: its id means nothing later
+            let shown_water = self.world.eep.current().1;
             let is_local = |id: uuid::Uuid| !id.is_nil() && self.world.local_assets.contains_key(&id);
-            if crate::world::env_apply::local_texture(&shown_sky.settings_llsd(), false, &is_local).is_none() {
-                let flags = self.source_flags(self.shown_rights(SettingsKind::Sky));
-                sky = crate::looks::sky_to_keep(&shown_sky, flags);
-            }
             if crate::world::env_apply::local_texture(&shown_water.settings_llsd(), true, &is_local).is_none() {
                 let flags = self.source_flags(self.shown_rights(SettingsKind::Water));
                 water = crate::looks::water_to_keep(&shown_water, flags);
@@ -302,30 +301,28 @@ impl App {
         let local = |map: &aurora_llsd::Llsd, water| crate::world::env_apply::local_texture(map, water, &is_local).is_some();
         sky |= changed_sky.is_some_and(|s| local(&s.1.settings_llsd(), false));
         water |= changed_water.is_some_and(|w| local(&w.1.settings_llsd(), true));
-        // a changed sky is what a save keeps (a photo's light with it, once
-        // the Reference's question keeps it); else the sky shown
-        let classic = !sky
-            && !self.environment_held()
-            && match changed_sky {
-                Some((_, s)) => s.can_auto_adjust,
-                None => self.keeps_classic_sky(),
-            };
+        let classic = !sky && self.keeps_classic_sky();
         (sky, water, classic)
     }
 
-    /// Would a save now keep the sky shown, and is it classic (one that
-    /// loads lit differently)? As `save_look` stores it: one picked and never
-    /// edited too.
-    fn keeps_classic_sky(&mut self) -> bool {
-        if self.settings.reference_sky {
-            return false;
+    /// The sky a save would store now, its rights aside: none under the
+    /// Reference's own sky (the look's `reference_sky`), a restriction, or
+    /// with a picture from this computer, whose id means nothing later.
+    fn sky_a_save_reads(&self) -> Option<crate::world::eep::SkyFrame> {
+        if self.settings.reference_sky || self.environment_held() {
+            return None;
         }
         let sky = self.world.eep.current().0;
-        if !sky.can_auto_adjust {
-            return false;
-        }
         let is_local = |id: uuid::Uuid| !id.is_nil() && self.world.local_assets.contains_key(&id);
-        if crate::world::env_apply::local_texture(&sky.settings_llsd(), false, &is_local).is_some() {
+        crate::world::env_apply::local_texture(&sky.settings_llsd(), false, &is_local)
+            .is_none()
+            .then_some(sky)
+    }
+
+    /// Would a save now keep the sky shown, and is it classic (one that
+    /// loads lit differently)? One picked and never edited counts.
+    fn keeps_classic_sky(&mut self) -> bool {
+        if !self.world.eep.current().0.can_auto_adjust || self.sky_a_save_reads().is_none() {
             return false;
         }
         let key = (self.shown_rights(SettingsKind::Sky), self.world.inventory.generation);

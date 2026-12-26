@@ -253,7 +253,11 @@ impl EnvEditorUi {
                 .is_some_and(|doc| self.local_picture || !crate::looks::full_rights(self.rights.source_flags(doc.flags())));
             let unkept = self.dirty && barred;
             // a look keeps a sky and a water, never a day cycle
-            let classic = !barred && !self.held && !self.not_drawn && kind == SettingsKind::Sky && self.doc.as_ref().is_some_and(|doc| doc.sky().can_auto_adjust);
+            let classic = !barred
+                && !self.held
+                && !self.not_drawn
+                && kind == SettingsKind::Sky
+                && self.doc.as_ref().is_some_and(|doc| doc.sky().can_auto_adjust);
             crate::ui::environment::unkept_warning(
                 ui,
                 p,
