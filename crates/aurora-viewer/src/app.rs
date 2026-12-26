@@ -1555,7 +1555,7 @@ pub struct App {
     /// "Personal lighting" was open last frame (captures on opening).
     lighting_was_open: bool,
     /// What [`App::unkept_changes`] last found, for the sky and the water.
-    unkept_known: [Option<((crate::world::eep_env::SourceRights, u64), bool)>; 2],
+    unkept_known: [Option<((crate::world::eep_env::SourceRights, u64), bool)>; 3],
     /// Personal Lighting changed the night sky's place: saved once the
     /// mouse button is up.
     night_sky_unsaved: bool,
@@ -3037,7 +3037,7 @@ impl App {
             look_dialog: None,
             looks_store,
             lighting_was_open: false,
-            unkept_known: [None; 2],
+            unkept_known: [None; 3],
             night_sky_unsaved: false,
             env_editor: Default::default(),
             env_import: None,
@@ -3194,8 +3194,13 @@ impl App {
                             known
                         }
                         LookVerb::Sky(asset) => {
-                            self.world.eep.request_local(*asset, crate::world::env_select::SettingsKind::Sky);
-                            true
+                            // known only once its folder has loaded
+                            let known = !self.world.eep.rlva_locked
+                                && self.world.inventory.items.values().any(|it| it.asset_type == 56 && it.asset_id == *asset);
+                            if known {
+                                self.world.eep.request_local(*asset, crate::world::env_select::SettingsKind::Sky);
+                            }
+                            known
                         }
                         LookVerb::Time(preset) => {
                             // what the time buttons do

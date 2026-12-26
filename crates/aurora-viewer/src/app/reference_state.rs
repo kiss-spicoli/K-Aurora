@@ -253,6 +253,9 @@ impl App {
             let held = aurora_i18n::tr!("looks-question-held");
             q.error = Some(match (written, sky || water) {
                 (false, _) => format!("{}\n{held}", aurora_i18n::tr!("looks-question-not-written")),
+                // left out because the restriction holds it, not for
+                // its permissions
+                (true, true) if self.environment_held() => aurora_i18n::tr!("looks-question-held-missing").to_string(),
                 (true, true) => format!("{}\n{held}", aurora_i18n::tr!("looks-question-missing")),
                 (true, false) => held.to_string(),
             });

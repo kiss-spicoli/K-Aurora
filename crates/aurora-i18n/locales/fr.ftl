@@ -18620,6 +18620,7 @@ looks-question-loading = Un ciel est encore en cours de chargement.
 looks-question-not-written = Les rendus ne peuvent pas être écrits ici.
 looks-question-missing = Le rendu a été enregistré sans son ciel ou son eau, qu’un rendu ne peut pas conserver. Choisissez Ne pas enregistrer pour quitter quand même.
 looks-question-saved = Enregistré sous { $name }. Vous êtes toujours dans la Référence.
+looks-question-held-missing = Enregistré sans votre ciel ou votre eau modifiés : une restriction bloque l’environnement. Attendez qu’elle se termine et enregistrez à nouveau, ou choisissez Ne pas enregistrer pour quitter maintenant.
 looks-question-held = Une restriction bloque l’environnement : attendez qu’elle se termine, ou choisissez Ne pas enregistrer pour quitter maintenant.
 looks-balance = Équilibre de la lumière
 looks-sun-gain = Gain du soleil

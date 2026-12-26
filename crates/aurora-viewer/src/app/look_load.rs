@@ -131,7 +131,7 @@ impl App {
     }
 
     /// RLVa holds the environment.
-    fn environment_held(&self) -> bool {
+    pub(super) fn environment_held(&self) -> bool {
         self.world.rlva.has("setenv") || self.world.rlva.has("setsphere")
     }
 
@@ -302,8 +302,34 @@ impl App {
         let local = |map: &aurora_llsd::Llsd, water| crate::world::env_apply::local_texture(map, water, &is_local).is_some();
         sky |= changed_sky.is_some_and(|s| local(&s.1.settings_llsd(), false));
         water |= changed_water.is_some_and(|w| local(&w.1.settings_llsd(), true));
-        let classic = !sky && changed_sky.is_some_and(|s| s.1.can_auto_adjust);
+        let classic = !sky && self.keeps_classic_sky();
         (sky, water, classic)
+    }
+
+    /// Would a save now keep a classic sky of the person's (one that loads
+    /// lit differently)? Judged on the sky shown, as `save_look` stores it:
+    /// one picked and never edited too.
+    fn keeps_classic_sky(&mut self) -> bool {
+        if self.settings.reference_sky || self.environment_held() || self.world.eep.personal_sky().is_none() {
+            return false;
+        }
+        let sky = self.world.eep.current().0;
+        if !sky.can_auto_adjust {
+            return false;
+        }
+        let is_local = |id: uuid::Uuid| !id.is_nil() && self.world.local_assets.contains_key(&id);
+        if crate::world::env_apply::local_texture(&sky.settings_llsd(), false, &is_local).is_some() {
+            return false;
+        }
+        let key = (self.shown_rights(SettingsKind::Sky), self.world.inventory.generation);
+        if let Some((held, answer)) = self.unkept_known[2]
+            && held == key
+        {
+            return answer;
+        }
+        let answer = crate::looks::full_rights(self.source_flags(key.0));
+        self.unkept_known[2] = Some((key, answer));
+        answer
     }
 
     /// Take in how the looks' files were written.

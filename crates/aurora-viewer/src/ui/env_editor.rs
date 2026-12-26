@@ -142,6 +142,9 @@ pub struct EnvEditorUi {
     /// The sky or water edited has a picture from this computer (set by the
     /// app).
     pub local_picture: bool,
+    /// A restriction holds the environment: no look takes a sky (set by the
+    /// app).
+    pub held: bool,
     /// The sun and moon beacons (the sunbeacon / moonbeacon settings, kept
     /// by the app).
     pub beacons: [bool; 2],
@@ -250,7 +253,7 @@ impl EnvEditorUi {
                     .as_ref()
                     .is_some_and(|doc| self.local_picture || !crate::looks::full_rights(self.rights.source_flags(doc.flags())));
             // a look keeps a sky and a water, never a day cycle
-            let classic = self.dirty && !unkept && kind == SettingsKind::Sky && self.doc.as_ref().is_some_and(|doc| doc.sky().can_auto_adjust);
+            let classic = !unkept && !self.held && kind == SettingsKind::Sky && self.doc.as_ref().is_some_and(|doc| doc.sky().can_auto_adjust);
             crate::ui::environment::unkept_warning(
                 ui,
                 p,

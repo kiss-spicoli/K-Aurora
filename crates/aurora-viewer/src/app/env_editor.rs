@@ -188,6 +188,7 @@ impl App {
         let access = self.env_editor_access();
         self.env_editor.beacons = [self.settings.sun_beacon, self.settings.moon_beacon];
         self.env_editor.not_drawn = self.world.eep.reference_live();
+        self.env_editor.held = self.environment_held();
         self.env_editor.local_picture = self.env_editor.doc.as_ref().is_some_and(|doc| {
             let water = doc.kind() == SettingsKind::Water;
             let map = if water {

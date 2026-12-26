@@ -749,6 +749,16 @@ mod tests {
         assert!(parse("look time 9").is_err());
         assert_eq!(parse("look save Mine"), Ok(Command::Look(LookVerb::Save("Mine".into()))));
         assert_eq!(parse("look delete Mine"), Ok(Command::Look(LookVerb::Delete("Mine".into()))));
+        assert_eq!(parse("look compare Mine"), Ok(Command::Look(LookVerb::Compare("Mine".into(), None))));
+        assert_eq!(
+            parse("look compare Mine | Harder sun"),
+            Ok(Command::Look(LookVerb::Compare("Mine".into(), Some("Harder sun".into()))))
+        );
+        assert_eq!(
+            parse("look sky 00000000-0000-0000-0000-000000000206"),
+            Ok(Command::Look(LookVerb::Sky(uuid::Uuid::from_u128(0x206))))
+        );
+        assert!(parse("look sky 206").is_err());
         assert_eq!(
             parse("look differences Mine | Harder sun"),
             Ok(Command::Look(LookVerb::Differences("Mine".into(), Some("Harder sun".into()))))
