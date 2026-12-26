@@ -139,6 +139,9 @@ pub struct EnvEditorUi {
     /// The Calibration Reference is on: the editor's work is not drawn (set
     /// by the app).
     pub not_drawn: bool,
+    /// The sky or water edited has a picture from this computer (set by the
+    /// app).
+    pub local_picture: bool,
     /// The sun and moon beacons (the sunbeacon / moonbeacon settings, kept
     /// by the app).
     pub beacons: [bool; 2],
@@ -245,7 +248,7 @@ impl EnvEditorUi {
                 && self
                     .doc
                     .as_ref()
-                    .is_some_and(|doc| !crate::looks::full_rights(self.rights.source_flags(doc.flags())));
+                    .is_some_and(|doc| self.local_picture || !crate::looks::full_rights(self.rights.source_flags(doc.flags())));
             // a look keeps a sky and a water, never a day cycle
             crate::ui::environment::unkept_warning(ui, p, (unkept && kind == SettingsKind::Sky, unkept && kind == SettingsKind::Water));
             self.top_row(ui, p, inv, kind, &mut out);

@@ -1251,10 +1251,14 @@ pub const PERMISSIONS_RULE: &str = "https://github.com/kiss-spicoli/K-Aurora/blo
 /// is left out, why, and the rule.
 pub(crate) fn unkept_warning(ui: &mut egui::Ui, p: &Palette, (sky, water): (bool, bool)) {
     if sky {
-        ui.label(RichText::new(aurora_i18n::tr!("looks-unkept-sky")).size(12.0).color(p.warn));
+        ui.label(RichText::new(aurora_i18n::tr!("looks-unkept-sky-rights")).size(12.0).color(p.warn));
     }
     if water {
-        ui.label(RichText::new(aurora_i18n::tr!("looks-unkept-water")).size(12.0).color(p.warn));
+        ui.label(
+            RichText::new(aurora_i18n::tr!("looks-unkept-water-rights"))
+                .size(12.0)
+                .color(p.warn),
+        );
     }
     if sky || water {
         ui.hyperlink_to(aurora_i18n::tr!("looks-unkept-rule"), PERMISSIONS_RULE);

@@ -30,6 +30,9 @@ pub(super) struct Question {
     focus: bool,
     /// The name saved under, while its file is written.
     saving: Option<String>,
+    /// Cancel was refused while that save was under way: its end is still
+    /// reported, and it no longer leaves the Reference.
+    stay: bool,
     /// What that save left out: a sky or a water a look may not store.
     not_kept: (bool, bool),
     /// The photo light the save kept, as it was before.
@@ -104,6 +107,7 @@ impl App {
                 error: None,
                 focus: true,
                 saving: None,
+                stay: false,
                 not_kept: (false, false),
                 photo: None,
             });
@@ -171,9 +175,7 @@ impl App {
             Answer::Cancel if q.photo.is_some() && self.world.eep.rlva_locked => {
                 q.error = Some(aurora_i18n::tr!("looks-question-held").to_string());
                 // the save under way no longer leaves the Reference
-                if let Some(name) = q.saving.take() {
-                    q.replace = Some(name);
-                }
+                q.stay |= q.saving.is_some();
                 self.reference_question = Some(q);
             }
             Answer::Cancel => self.unkeep_photo(q.photo.take()),
@@ -222,6 +224,7 @@ impl App {
                 self.save_look(&name);
                 q.not_kept = self.panels.looks_state.not_kept;
                 q.saving = Some(name);
+                q.stay = false;
                 self.reference_question = Some(q);
             }
         }
@@ -243,14 +246,22 @@ impl App {
         let (sky, water) = q.not_kept;
         // a kept photo light to take back cannot be while @setenv holds the
         // environment: waited for
-        if (!written || sky || water) && q.photo.is_some() && self.world.eep.rlva_locked {
+        if (!written || sky || water || q.stay) && q.photo.is_some() && self.world.eep.rlva_locked {
             q.error = Some(aurora_i18n::tr!("looks-question-held").to_string());
             self.reference_question = Some(q);
             return;
         }
         q.saving = None;
         if written && !sky && !water {
-            self.do_leave(q.by);
+            if !q.stay {
+                self.do_leave(q.by);
+                return;
+            }
+            // saved, as asked before the Cancel: the question stays
+            q.error = None;
+            q.replace = Some(name);
+            self.unkeep_photo(q.photo.take());
+            self.reference_question = Some(q);
             return;
         }
         // not left: Skip it still leaves the Reference

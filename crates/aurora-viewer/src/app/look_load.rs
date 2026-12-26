@@ -278,7 +278,7 @@ impl App {
 
     /// Has the person changed a sky, a water that a look cannot keep?
     pub(super) fn unkept_changes(&mut self) -> (bool, bool) {
-        let (sky, water) = self.world.eep.changed_rights();
+        let (changed_sky, changed_water) = self.world.eep.changed_frames();
         let mut unkept = |rights: Option<SourceRights>, slot: usize| {
             let Some(rights) = rights else {
                 return false;
@@ -295,15 +295,12 @@ impl App {
             self.unkept_known[slot] = Some((key, answer));
             answer
         };
-        let (mut sky, mut water) = (unkept(sky, 0), unkept(water, 1));
-        let (changed_sky, changed_water) = self.world.eep.changed_rights();
-        if changed_sky.is_some() || changed_water.is_some() {
-            let (shown_sky, shown_water) = self.world.eep.current();
-            let is_local = |id: uuid::Uuid| !id.is_nil() && self.world.local_assets.contains_key(&id);
-            let local = |map: &aurora_llsd::Llsd, water| crate::world::env_apply::local_texture(map, water, &is_local).is_some();
-            sky |= changed_sky.is_some() && local(&shown_sky.settings_llsd(), false);
-            water |= changed_water.is_some() && local(&shown_water.settings_llsd(), true);
-        }
+        let mut sky = unkept(changed_sky.map(|s| s.0), 0);
+        let mut water = unkept(changed_water.map(|w| w.0), 1);
+        let is_local = |id: uuid::Uuid| !id.is_nil() && self.world.local_assets.contains_key(&id);
+        let local = |map: &aurora_llsd::Llsd, water| crate::world::env_apply::local_texture(map, water, &is_local).is_some();
+        sky |= changed_sky.is_some_and(|s| local(&s.1.settings_llsd(), false));
+        water |= changed_water.is_some_and(|w| local(&w.1.settings_llsd(), true));
         (sky, water)
     }
 

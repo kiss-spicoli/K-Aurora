@@ -1537,17 +1537,20 @@ impl EnvSelector {
     /// A sun turned by the photo's sliders is a change too, before it is
     /// kept.
     pub fn changed_rights(&self) -> (Option<SourceRights>, Option<SourceRights>) {
+        let (sky, water) = self.changed_frames();
+        (sky.map(|s| s.0), water.map(|w| w.0))
+    }
+
+    /// The same sky and water, with the rights.
+    pub fn changed_frames(&self) -> (Option<(SourceRights, SkyFrame)>, Option<(SourceRights, WaterFrame)>) {
         let local = self.local.as_ref();
         let sky = if self.photo.choice.sun.is_some() {
-            self.kept_photo().0.and_then(|l| l.sky).map(|s| s.0.rights())
+            self.kept_photo().0.and_then(|l| l.sky)
         } else {
-            local
-                .and_then(|l| l.sky)
-                .filter(|(_, sky)| self.changed_sky == Some(*sky))
-                .map(|s| s.0.rights())
+            local.and_then(|l| l.sky).filter(|(_, sky)| self.changed_sky == Some(*sky))
         };
         let water = local.and_then(|l| l.water).filter(|(_, water)| self.changed_water == Some(*water));
-        (sky, water.map(|w| w.0.rights()))
+        (sky.map(|s| (s.0.rights(), s.1)), water.map(|w| (w.0.rights(), w.1)))
     }
 
     /// The local fixed sky, if any ("Personal lighting" shows it).
@@ -3078,6 +3081,37 @@ pub(super) mod tests {
         let water = sel.current().1;
         sel.apply_local_water(water, SourceRights::Flags(0));
         assert_eq!(sel.changed_rights(), (Some(SourceRights::Flags(0)), Some(SourceRights::Flags(0))));
+    }
+
+    /// What a session in which the person changed their sky would save.
+    fn saved_changed_sky() -> Llsd {
+        let mut sel = arrived(1.1);
+        sel.capture_personal();
+        assert!(sel.edit_personal(|sky| {
+            sky.gamma = 2.0;
+            true
+        }));
+        sel.saved_session().expect("a local sky")
+    }
+
+    #[test]
+    fn a_change_restored_behind_a_loading_day_is_still_a_change() {
+        let mut saved = saved_changed_sky();
+        saved.insert("day_id", DAY);
+        let mut sel = arrived(1.1);
+        sel.restore_local(&saved);
+        sel.on_settings(DAY, Some(day_asset(0.5, 8.0)));
+        assert!(sel.changed_rights().0.is_some());
+    }
+
+    #[test]
+    fn a_change_restored_under_the_reference_stays_the_persons() {
+        let saved = saved_changed_sky();
+        let mut sel = arrived(1.1);
+        sel.take_reference(0);
+        sel.restore_local(&saved);
+        assert_eq!(sel.changed_rights(), (None, None), "not the Reference's");
+        assert!(sel.saved_session().expect("the person's")["sky_changed"].as_bool());
     }
 
     #[test]

@@ -188,6 +188,16 @@ impl App {
         let access = self.env_editor_access();
         self.env_editor.beacons = [self.settings.sun_beacon, self.settings.moon_beacon];
         self.env_editor.not_drawn = self.world.eep.reference_live();
+        self.env_editor.local_picture = self.env_editor.doc.as_ref().is_some_and(|doc| {
+            let water = doc.kind() == SettingsKind::Water;
+            let map = if water {
+                doc.water().settings_llsd()
+            } else {
+                doc.sky().settings_llsd()
+            };
+            let is_local = |id: uuid::Uuid| !id.is_nil() && self.world.local_assets.contains_key(&id);
+            crate::world::env_apply::local_texture(&map, water, &is_local).is_some()
+        });
         let actions = self.env_editor.show(ctx, p, &self.world.inventory, &self.ui_images, access);
         if self.env_editor.open {
             self.set_env_beacons(self.env_editor.beacons);

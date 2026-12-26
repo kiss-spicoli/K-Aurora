@@ -2356,7 +2356,7 @@ impl App {
         // writes no look either
         // AURORA_DEMO_LOOKS_DIR: a controlled demo run saves and reads its
         // looks in that folder, so that saving can be shown (docs/TESTING.md)
-        let looks_store = match std::env::var_os("AURORA_DEMO_LOOKS_DIR").filter(|_| demo_control.is_some()) {
+        let looks_store = match std::env::var_os("AURORA_DEMO_LOOKS_DIR").filter(|dir| demo_control.is_some() && !dir.is_empty()) {
             Some(dir) => crate::looks::store::Store::load(dir.into(), true),
             None => crate::looks::store::Store::load(crate::settings::config_dir().join("looks"), !settings.save_blocked),
         };
