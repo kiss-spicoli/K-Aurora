@@ -66,12 +66,13 @@ pub fn mode() -> Option<String> {
 }
 
 /// AURORA_DEMO_MY_LIGHTS_WINDOW=1: the My Lights window opens with the
-/// scenario's first light selected; `edit`: and its handles shown, as
+/// scenario's first light selected; `beacons`: with Show beacons on;
+/// `edit`: and its handles shown, as
 /// Edit in world does; `edit-minimized`: then the window is minimized
 /// (`MINIMIZE_FRAME`), which hides the handles.
 pub fn window() -> Option<bool> {
     match std::env::var("AURORA_DEMO_MY_LIGHTS_WINDOW").ok()?.as_str() {
-        "1" => Some(false),
+        "1" | "beacons" => Some(false),
         "edit" | "edit-minimized" => Some(true),
         _ => None,
     }
@@ -228,7 +229,7 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
     MyLights {
         master: mode != "off" && mode != "plaza-off" && mode != "fogoff",
         only_mine: mode == "only",
-        beacons: false,
+        beacons: std::env::var("AURORA_DEMO_MY_LIGHTS_WINDOW").is_ok_and(|m| m == "beacons"),
         lights,
     }
 }

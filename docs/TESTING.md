@@ -5676,7 +5676,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_GLOW_LAYERS=1` or `shell` | Transparent glowing layer over a glowing skin |
 | `AURORA_DEMO_PROJECTOR=1`, `point`, `cluster`, `cluster-orbit`, `cluster-scan` or `cluster-bench` | Projectors and overlapping shadow-map transitions |
 | `AURORA_DEMO_MY_LIGHTS=1\|only\|off\|negative\|negfloor\|fogspot\|negfogspot\|fogoff\|key\|rim\|floor\|floor-old\|floor-nocopy\|goes-out\|plaza\|plaza-off` | My Lights around our avatar at dusk: a key spot, a rim light, a fixed floor spot, or one of them alone (see Details) |
-| `AURORA_DEMO_MY_LIGHTS_WINDOW=1\|edit\|edit-minimized` | With `AURORA_DEMO_MY_LIGHTS`: the My Lights window open on the first light (`edit`: with its handles; `edit-minimized`: then minimized) |
+| `AURORA_DEMO_MY_LIGHTS_WINDOW=1\|beacons\|edit\|edit-minimized` | With `AURORA_DEMO_MY_LIGHTS`: the My Lights window open on the first light (`beacons`: with Show beacons on; `edit`: with its handles; `edit-minimized`: then minimized) |
 | `AURORA_DEMO_BANDS=1\|show\|window\|half` | Distance bands on for the session: a warm, brighter Mid and a dim blue Far, or Mid and Far at half their light (see Details) |
 | `AURORA_DEMO_BANDS_RAYS=<-2..2>` | With `AURORA_DEMO_BANDS`: the sun and moon rays' own brightness, in stops (see Details) |
 | `AURORA_DEMO_SKY=<gamma>[,<haze>[,<ambient>[,<probe ambiance>[,<sun colour>]]]]\|midday` | EEP sky with this gamma, classic unless it has a probe ambiance; or the library Midday |
@@ -6373,15 +6373,16 @@ both open states and the selection count. Capture at frame 620.
   view: compare the two images to measure what the spot adds there.
   The lights are for the session: nothing is written to the account's
   `my_lights.json`.
-- **`AURORA_DEMO_MY_LIGHTS_WINDOW=1|edit|edit-minimized`**: with `AURORA_DEMO_MY_LIGHTS`, the
+- **`AURORA_DEMO_MY_LIGHTS_WINDOW=1|beacons|edit|edit-minimized`**: with `AURORA_DEMO_MY_LIGHTS`, the
   My Lights window opens when the lights are set (frame 300), the
   scenario's first light selected: capture at frame 640 to check the
-  window's sections. The window open, every lit light has its beacon (a
-  dot in its colour, a spot's beam as a line). `edit` also shows the key
-  light's handles, as Edit in world does: the arrows move it; hold Ctrl
+  window's sections; no light has a beacon. `beacons` turns Show beacons
+  on: every light has its beacon (a dot in its colour, a spot's beam as a
+  line). `edit` shows the key light's beacon alone, and its
+  handles, as Edit in world does: the arrows move it; hold Ctrl
   for the rings, Ctrl + Shift for the stretch boxes. The scenario's lights stay session-only, so editing
   them in the window saves nothing. `edit-minimized` minimizes the window at
-  frame 360: the handles go (the beacons too, Show beacons being off) and
+  frame 360: the handles go (the beacon too, Show beacons being off) and
   come back when the window is expanded. With `AURORA_DEMO_BARS=hidden`
   (the interface hidden at frame 600), no beacon, edge marker nor handle
   is drawn.
