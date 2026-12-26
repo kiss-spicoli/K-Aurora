@@ -301,7 +301,14 @@ impl App {
         let local = |map: &aurora_llsd::Llsd, water| crate::world::env_apply::local_texture(map, water, &is_local).is_some();
         sky |= changed_sky.is_some_and(|s| local(&s.1.settings_llsd(), false));
         water |= changed_water.is_some_and(|w| local(&w.1.settings_llsd(), true));
-        let classic = !sky && self.keeps_classic_sky();
+        // two saves: the Looks window's stores the sky shown; the Reference's
+        // question keeps a photo's turned sky first (`changed_sky` then)
+        let photo = crate::looks::reference_on(&self.settings)
+            && self.world.eep.photo_chosen()
+            && !sky
+            && !self.environment_held()
+            && changed_sky.is_some_and(|s| s.1.can_auto_adjust);
+        let classic = photo || self.keeps_classic_sky();
         (sky, water, classic)
     }
 

@@ -142,9 +142,9 @@ pub struct EnvEditorUi {
     /// The sky or water edited has a picture from this computer (set by the
     /// app).
     pub local_picture: bool,
-    /// A restriction holds the environment: no look takes a sky (set by the
-    /// app).
-    pub held: bool,
+    /// No look takes a sky now: a restriction holds the environment, or the
+    /// Reference's own sky is the one saved (set by the app).
+    pub no_sky_saved: bool,
     /// The sun and moon beacons (the sunbeacon / moonbeacon settings, kept
     /// by the app).
     pub beacons: [bool; 2],
@@ -254,7 +254,7 @@ impl EnvEditorUi {
             let unkept = self.dirty && barred;
             // a look keeps a sky and a water, never a day cycle
             let classic = !barred
-                && !self.held
+                && !self.no_sky_saved
                 && !self.not_drawn
                 && kind == SettingsKind::Sky
                 && self.doc.as_ref().is_some_and(|doc| doc.sky().can_auto_adjust);
