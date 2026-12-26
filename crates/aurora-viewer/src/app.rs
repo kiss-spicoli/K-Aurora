@@ -3178,10 +3178,7 @@ impl App {
                         }
                         LookVerb::Time(preset) => {
                             // what the time buttons do
-                            if *preset == 0 {
-                                self.world.eep.clear_local();
-                            }
-                            self.panels.time_of_day = *preset;
+                            self.pick_time_of_day(*preset);
                             true
                         }
                         LookVerb::Lights(on) => {
@@ -8833,6 +8830,11 @@ impl App {
             return;
         }
         self.exit_prompt.request();
+        self.release_held_input();
+    }
+
+    /// Held keys and buttons let go: a dialog takes their releases.
+    fn release_held_input(&mut self) {
         self.down.clear();
         self.right_drag = false;
         self.mic_button_held = false;
@@ -8916,8 +8918,11 @@ impl App {
         // someone away, whom the question would only keep logged in
         if action != ui::exit::Action::Cancel && !self.world.away_too_long(Instant::now()) && self.changed_to_lose() {
             self.exit_prompt.open = false;
-            let restart = self.restart_after_exit;
-            self.leave_reference(reference_state::Leave::Exit(action, restart));
+            // the restarts asked travel with the question; none is left
+            // waiting for another quit
+            let restart = std::mem::take(&mut self.restart_after_exit);
+            let vr = std::mem::take(&mut self.restart_into_vr);
+            self.leave_reference(reference_state::Leave::Exit(action, restart, vr));
             return;
         }
         if !self.exit_prompt.confirm(action, Instant::now()) {
@@ -9102,7 +9107,7 @@ impl App {
         let Some(update) = &self.dlss_update_dialog else {
             return;
         };
-        if self.exit_prompt.open || self.interface.ui_off {
+        if self.modal_open() || self.interface.ui_off {
             return;
         }
         let Some(body) = ui::options::dlss_update_line(update) else {
@@ -19958,7 +19963,7 @@ impl App {
                 let url = self.world.group_money.linden_home_url().to_owned();
                 self.open_web_link(url, None);
             }
-            BarAction::SharedEnvironment => self.world.eep.clear_local(),
+            BarAction::SharedEnvironment => self.pick_time_of_day(0),
             BarAction::TimeOfDay(time) => self.pick_time_of_day(time),
             BarAction::ResumeClouds => self.snapshots.ui.light.clouds_paused = false,
             BarAction::Looks => ui::widgets::open_floater(&self.egui_ctx, "aurora_looks", &mut self.panels.looks),
@@ -21776,7 +21781,7 @@ impl App {
             ctx.memory_mut(|m| m.set_modal_layer(egui::Modal::default_area(egui::Id::unique("viewer_exit")).layer()));
         }
         // the update card is interface too (Ctrl+Alt+F1)
-        a.update_quit = !self.exit_prompt.open
+        a.update_quit = !self.modal_open()
             && !self.interface.ui_off
             && ui::update::show_real(
                 &ctx,

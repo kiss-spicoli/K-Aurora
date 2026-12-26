@@ -15,7 +15,7 @@ pub(super) enum Leave {
     Look(String),
     /// Quit or log out.
     /// The exit that was asked, and whether a restart follows it.
-    Exit(exit::Action, bool),
+    Exit(exit::Action, bool, bool),
 }
 
 /// The question while it is open.
@@ -29,6 +29,18 @@ pub(super) struct Question {
     focus: bool,
     /// The name saved under, while its file is written.
     saving: Option<String>,
+    /// What that save left out: a sky or a water without the right to copy.
+    not_kept: (bool, bool),
+    /// The photo light the save kept, as it was before.
+    photo: Option<KeptPhoto>,
+}
+
+/// The environment before the photo's light was kept for a save.
+#[derive(Debug)]
+struct KeptPhoto {
+    aside: crate::world::eep_env::LocalAside,
+    light: crate::world::eep_photo::PhotoChoice,
+    time_of_day: u8,
 }
 
 /// An answer to the question.
@@ -83,7 +95,11 @@ impl App {
                 error: None,
                 focus: true,
                 saving: None,
+                not_kept: (false, false),
+                photo: None,
             });
+            // the question takes the input, releases included
+            self.release_held_input();
         } else {
             self.reference_question = None;
             self.do_leave(by);
@@ -96,11 +112,12 @@ impl App {
             Leave::Look(name) => {
                 self.take_look(&name);
             }
-            Leave::Exit(action, restart) => {
+            Leave::Exit(action, restart, vr) => {
                 // off first: the restart keeps the settings, not the sky
                 self.reference_off();
                 self.exit_prompt.request();
                 self.restart_after_exit = restart;
+                self.restart_into_vr = vr;
                 self.confirm_exit(action);
                 self.restart_after_exit = restart && self.exit_prompt.quitting();
             }
@@ -142,12 +159,7 @@ impl App {
             return false;
         };
         match answer {
-            Answer::Cancel => {
-                // no restart is left waiting for a later quit
-                if matches!(q.by, Leave::Exit(..)) {
-                    (self.restart_after_exit, self.restart_into_vr) = (false, false);
-                }
-            }
+            Answer::Cancel => self.unkeep_photo(q.photo.take()),
             Answer::Skip => self.do_leave(q.by),
             // one save at a time
             Answer::Save(_) if q.saving.is_some() => self.reference_question = Some(q),
@@ -164,7 +176,7 @@ impl App {
                     self.reference_question = Some(q);
                     return true;
                 }
-                if self.world.eep.local_loading() {
+                if self.world.eep.local_loading() || self.world.eep.photo_loading() {
                     q.error = Some(aurora_i18n::tr!("looks-question-loading").to_string());
                     self.reference_question = Some(q);
                     return true;
@@ -177,6 +189,11 @@ impl App {
                 // a sky, water or day picked in the photo tools is what is
                 // shown: kept, so that the look holds it
                 if self.world.eep.photo_chosen() {
+                    q.photo = Some(KeptPhoto {
+                        aside: self.world.eep.aside(),
+                        light: self.snapshots.ui.light.env,
+                        time_of_day: self.settings.time_of_day,
+                    });
                     self.keep_photo_light();
                     // a time of day picked there is the look's too
                     if let Some(preset) = self.world.eep.take_preset_change() {
@@ -186,6 +203,7 @@ impl App {
                     self.sync_reference_environment();
                 }
                 self.save_look(&name);
+                q.not_kept = self.panels.looks_state.not_kept;
                 q.saving = Some(name);
                 self.reference_question = Some(q);
             }
@@ -206,7 +224,7 @@ impl App {
             return;
         };
         q.saving = None;
-        let (sky, water) = self.panels.looks_state.not_kept;
+        let (sky, water) = q.not_kept;
         if written && !sky && !water {
             self.do_leave(q.by);
             return;
@@ -218,7 +236,19 @@ impl App {
             aurora_i18n::tr!("looks-question-not-written").to_string()
         });
         q.replace = Some(name);
+        self.unkeep_photo(q.photo.take());
         self.reference_question = Some(q);
+    }
+
+    fn unkeep_photo(&mut self, kept: Option<KeptPhoto>) {
+        let Some(kept) = kept else {
+            return;
+        };
+        self.world.eep.unkeep_photo(kept.aside);
+        self.snapshots.ui.light.env = kept.light;
+        self.settings.time_of_day = kept.time_of_day;
+        self.panels.time_of_day = self.world.eep.local_preset();
+        self.sync_reference_environment();
     }
 
     /// The question or the exit's dialog holds the keyboard and the pointer.

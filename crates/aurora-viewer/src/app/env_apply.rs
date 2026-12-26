@@ -269,6 +269,7 @@ impl App {
                         );
                     }
                     self.world.eep.clear_local();
+                    self.world.eep.photo_yield_sky();
                     self.panels.time_of_day = 0;
                 }
                 EnvAction::Preset(n) => {

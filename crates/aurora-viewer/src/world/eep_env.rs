@@ -701,6 +701,19 @@ impl EnvSelector {
         LocalAside(self.outside_now(), self.person.clone(), self.photo.choice)
     }
 
+    /// Take back a photo light that was kept for a save which did not leave
+    /// the Calibration Reference: the environment and the photo's picks as
+    /// `aside` held them.
+    pub fn unkeep_photo(&mut self, aside: LocalAside) {
+        if self.rlva_locked {
+            return;
+        }
+        let choice = aside.2;
+        self.put_back(aside);
+        self.photo.set(choice);
+        self.photo_changed = true;
+    }
+
     /// Put `aside` back and return what it replaced. Under RLVa nothing
     /// changes and `aside` is returned.
     pub fn put_back(&mut self, aside: LocalAside) -> LocalAside {
