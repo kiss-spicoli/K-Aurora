@@ -18604,6 +18604,7 @@ looks-question-taken = A look named { $name } exists. Press Replace to overwrite
 looks-question-loading = A sky is still loading.
 looks-question-not-written = Looks cannot be written here.
 looks-question-missing = The look was saved without its sky or water, which a look may not store. Skip it to leave anyway.
+looks-question-saved = Saved as { $name }. You are still in the Reference.
 looks-question-held = A restriction holds the environment: wait until it ends, or choose Skip it to leave now.
 looks-balance = Light balance
 looks-sun-gain = Sunlight gain

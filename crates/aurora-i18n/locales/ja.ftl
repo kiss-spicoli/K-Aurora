@@ -18303,6 +18303,7 @@ looks-question-taken = 「{ $name }」というルックがあります。置き
 looks-question-loading = 空をまだ読み込んでいます。
 looks-question-not-written = ここではルックを書き込めません。
 looks-question-missing = ルックに保存できない空または水は含めずに保存しました。そのまま終了するには「保存しない」を選んでください。
+looks-question-saved = { $name } として保存しました。校正基準のままです。
 looks-question-held = 制限により環境が固定されています。解除されるまで待つか、「保存しない」を選んで今すぐ終了してください。
 looks-balance = 光のバランス
 looks-sun-gain = 日光のゲイン

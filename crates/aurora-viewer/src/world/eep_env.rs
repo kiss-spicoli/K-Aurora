@@ -1532,16 +1532,16 @@ impl EnvSelector {
         true
     }
 
-    /// The rights of the sky and of the water the person changed, while
-    /// that change is still the local one.
-    /// A sun turned by the photo's sliders is a change too, before it is
-    /// kept.
+    /// The rights alone of `changed_frames`.
+    #[cfg(test)]
     pub fn changed_rights(&self) -> (Option<SourceRights>, Option<SourceRights>) {
         let (sky, water) = self.changed_frames();
         (sky.map(|s| s.0), water.map(|w| w.0))
     }
 
-    /// The same sky and water, with the rights.
+    /// The sky and the water the person changed, with their rights, while
+    /// that change is still the local one. A sun turned by the photo's
+    /// sliders is a change too, before it is kept.
     pub fn changed_frames(&self) -> (Option<(SourceRights, SkyFrame)>, Option<(SourceRights, WaterFrame)>) {
         let local = self.local.as_ref();
         let sky = if self.photo.choice.sun.is_some() {

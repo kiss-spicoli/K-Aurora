@@ -98,6 +98,8 @@ impl App {
             // the name typed and a save under way stay
             if let Some(q) = self.reference_question.as_mut() {
                 q.by = by;
+                // asked anew: the save under way leaves again
+                q.stay = false;
                 return;
             }
             self.reference_question = Some(Question {
@@ -258,7 +260,7 @@ impl App {
                 return;
             }
             // saved, as asked before the Cancel: the question stays
-            q.error = None;
+            q.error = Some(aurora_i18n::tr!("looks-question-saved", name = name.clone()).to_string());
             q.replace = Some(name);
             self.unkeep_photo(q.photo.take());
             self.reference_question = Some(q);
