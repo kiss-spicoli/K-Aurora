@@ -2354,7 +2354,12 @@ impl App {
         settings.save_blocked |= demo_control.is_some();
         // a controlled demo run, like a settings file that cannot be read,
         // writes no look either
-        let looks_store = crate::looks::store::Store::load(crate::settings::config_dir().join("looks"), !settings.save_blocked);
+        // AURORA_DEMO_LOOKS_DIR: a controlled demo run saves and reads its
+        // looks in that folder, so that saving can be shown (docs/TESTING.md)
+        let looks_store = match std::env::var_os("AURORA_DEMO_LOOKS_DIR").filter(|_| demo_control.is_some()) {
+            Some(dir) => crate::looks::store::Store::load(dir.into(), true),
+            None => crate::looks::store::Store::load(crate::settings::config_dir().join("looks"), !settings.save_blocked),
+        };
         crate::language_file::select(&settings.language, settings.custom_language);
         // Preferences' link table, read by their first opening
         crate::ui::options::prepare_setting_links();
