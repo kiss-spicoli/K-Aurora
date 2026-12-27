@@ -4770,8 +4770,9 @@ fn ll_banded(a: LLAtmos, world_pos: vec3<f32>) -> LLAtmos {
     var o = a;
     let light_atten = (frame.sky_blue_density.rgb + vec3<f32>(frame.sky_blue_density.w * 0.25))
         * (frame.sky_ambient.w * frame.sky_glow.w);
-    o.sunlit = band_light_row(9u, world_pos) * exp(-light_atten * (1.0 / max(1e-6, frame.sky_light.z)));
-    let amb = band_light_row(6u, world_pos);
+    let sun = max(frame.sky_obj_light.rgb + band_light_row(9u, world_pos), vec3<f32>(0.0));
+    o.sunlit = sun * exp(-light_atten * (1.0 / max(1e-6, frame.sky_light.z)));
+    let amb = max(frame.sky_ambient.rgb + band_light_row(6u, world_pos), vec3<f32>(0.0));
     let tmp_ambient = max(amb + (vec3<f32>(1.0) - amb) * frame.sky_sunlight.w * 0.5, vec3<f32>(0.0));
     o.amblit = pow(tmp_ambient, vec3<f32>(0.9)) * 0.57;
     if (colored_sky_ambient()) {

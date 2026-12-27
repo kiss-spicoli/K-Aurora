@@ -2862,10 +2862,11 @@ pub struct BandLight {
     /// Over the indirect light a surface receives (sky hemisphere or
     /// probes); may be above 1.
     pub ambient_gain: [Vec3; 3],
-    /// The sky's ambient colour (classic and linear shading).
-    pub sky_ambient: [Vec3; 3],
-    /// The objects' sun colour (`SkyParams::object_sunlight`).
-    pub object_sunlight: [Vec3; 3],
+    /// Added to the frame's sky ambient colour (classic and linear shading):
+    /// what else lights the frame (a lightning flash) stays in it.
+    pub ambient_more: [Vec3; 3],
+    /// Added to the objects' sun colour (`SkyParams::object_sunlight`).
+    pub sun_more: [Vec3; 3],
 }
 
 impl DistanceBands {
@@ -2898,8 +2899,8 @@ impl DistanceBands {
                 .sun_gain
                 .iter()
                 .chain(&light.ambient_gain)
-                .chain(&light.sky_ambient)
-                .chain(&light.object_sunlight);
+                .chain(&light.ambient_more)
+                .chain(&light.sun_more);
             for (row, v) in rows.iter_mut().zip(all) {
                 *row = v.extend(0.0).to_array();
             }

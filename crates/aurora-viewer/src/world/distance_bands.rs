@@ -64,10 +64,12 @@ pub struct Own {
     pub water: Option<f32>,
 }
 
-/// The distances' settings. Kept outside the sky, so they work in the shared
+/// The distances' settings (read and written below). Kept outside the sky, so they work in the shared
 /// environment too. Ambient and sun colour of "All" are the sky's.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
+// `remote`: the derived code is `Self::serialize` and `Self::deserialize`,
+// which the two impls below call
+#[serde(default, remote = "Self")]
 pub struct DistanceBands {
     /// Colour the bands on screen: for this session only.
     #[serde(skip)]
@@ -92,6 +94,48 @@ pub struct DistanceBands {
     /// The sun's and the moon's rays' own brightness in stops, while the
     /// distances are drawn: they no longer fade with Far (Aurora's own).
     pub rays_exposure: f32,
+}
+
+impl Serialize for DistanceBands {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        DistanceBands::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for DistanceBands {
+    /// Also reads what the version before saved: a switch and one brightness,
+    /// tint and water brightness per distance.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let saved = serde_json::Value::deserialize(deserializer)?;
+        let mut bands = DistanceBands::deserialize(&saved).map_err(serde::de::Error::custom)?;
+        if let Some(on) = saved.get("enabled").and_then(serde_json::Value::as_bool) {
+            bands.take_older(&saved, on);
+        }
+        Ok(bands)
+    }
+}
+
+impl DistanceBands {
+    /// The values of a file of the version before. Switched off there: none
+    /// of them was drawn, so none is taken.
+    fn take_older(&mut self, saved: &serde_json::Value, on: bool) {
+        // there the edges came from the draw distance unless set by hand
+        self.from_scene = false;
+        if !on {
+            self.rays_exposure = 0.0;
+            return;
+        }
+        let number = |name: &str| saved.get(name).and_then(serde_json::Value::as_f64).map(|v| v as f32);
+        for (band, name) in ["near", "mid", "far"].into_iter().enumerate() {
+            let own = &mut self.own[band];
+            own.exposure = number(&format!("{name}_exposure")).filter(|v| *v != 0.0);
+            own.water = number(&format!("water_{name}_exposure")).filter(|v| *v != 0.0);
+            own.tint = saved
+                .get(format!("{name}_tint"))
+                .and_then(|v| serde_json::from_value::<[f32; 3]>(v.clone()).ok())
+                .filter(|t| *t != [1.0; 3]);
+        }
+    }
 }
 
 impl Default for DistanceBands {
@@ -258,8 +302,8 @@ impl DistanceBands {
         let mut light = BandLight {
             sun_gain: [Vec3::ONE; 3],
             ambient_gain: [Vec3::ONE; 3],
-            sky_ambient: [all.sky.ambient; 3],
-            object_sunlight: [all.sky.object_sunlight; 3],
+            ambient_more: [Vec3::ZERO; 3],
+            sun_more: [Vec3::ZERO; 3],
         };
         for (band, own) in self.own.iter().enumerate() {
             let mut s = *sky;
@@ -273,8 +317,8 @@ impl DistanceBands {
             let env = build(&s);
             light.sun_gain[band] = over(env.sun_color, all.sun_color, MAX_AMBIENT_GAIN);
             light.ambient_gain[band] = over(received(&s), received(sky), MAX_AMBIENT_GAIN);
-            light.sky_ambient[band] = env.sky.ambient;
-            light.object_sunlight[band] = env.sky.object_sunlight;
+            light.ambient_more[band] = env.sky.ambient - all.sky.ambient;
+            light.sun_more[band] = env.sky.object_sunlight - all.sky.object_sunlight;
         }
         Some(light)
     }
@@ -337,6 +381,7 @@ mod tests {
         let light = bands.light(&sky, false).unwrap();
         assert_eq!(light.ambient_gain, [Vec3::ONE; 3]);
         assert_eq!(light.sun_gain, [Vec3::ONE; 3]);
+        assert_eq!((light.ambient_more, light.sun_more), ([Vec3::ZERO; 3], [Vec3::ZERO; 3]));
         bands.own[MID].ambient = Some((sky.ambient + Vec3::splat(0.3)).to_array());
         let light = bands.light(&sky, false).unwrap();
         assert!(light.ambient_gain[MID].x > 1.0, "{:?}", light.ambient_gain);
@@ -434,6 +479,29 @@ mod tests {
         assert!(close(gain(-1.0, [1.0; 3]).x, 0.5));
         assert!(close(gain(1.0, [1.0; 3]).x, 2.0));
         assert!(close(gain(0.0, [0.5; 3]).x, 0.214));
+    }
+
+    #[test]
+    fn a_file_of_the_version_before_keeps_its_distances() {
+        let older = r#"{"enabled":true,"far_exposure":-2.0,"far_tint":[0.5,0.6,1.0],"mid_exposure":0.0,
+            "mid_tint":[1.0,1.0,1.0],"water_far_exposure":-1.0,"rays_exposure":-0.5}"#;
+        let bands: DistanceBands = serde_json::from_str(older).unwrap();
+        assert_eq!(
+            bands.own[FAR],
+            Own {
+                exposure: Some(-2.0),
+                tint: Some([0.5, 0.6, 1.0]),
+                water: Some(-1.0),
+                ..Own::default()
+            }
+        );
+        assert_eq!((bands.own[NEAR], bands.own[MID]), (Own::default(), Own::default()));
+        assert_eq!((bands.rays_exposure, bands.from_scene), (-0.5, false));
+        let off: DistanceBands = serde_json::from_str(&older.replace("\"enabled\":true", "\"enabled\":false")).unwrap();
+        assert!(!off.active());
+        // what is written now reads back as it is
+        let again: DistanceBands = serde_json::from_str(&serde_json::to_string(&bands).unwrap()).unwrap();
+        assert_eq!(again, bands);
     }
 
     #[test]
