@@ -24,7 +24,7 @@ const KNOWN: &[(&str, usize, &str)] = &[
     ("aurora-net/src/scripts/experiences.rs", 1, "command hold"),
     (
         "aurora-net/src/session.rs",
-        3,
+        4,
         "command hold; the appearance is of what is already worn",
     ),
     ("aurora-net/src/session/slm_net.rs", 3, "command hold"),

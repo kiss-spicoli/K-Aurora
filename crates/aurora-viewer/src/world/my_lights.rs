@@ -505,12 +505,12 @@ const SAVE_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 
 impl Store {
     /// Read the account's lights (a small file); an unreadable one is kept
-    /// aside (`tolerant::backup`) and the lights start empty.
+    /// aside (`tolerant::backup_bytes`) and the lights start empty.
     pub fn load(path: &std::path::Path) -> Self {
         let lights = match std::fs::read(path) {
             Ok(bytes) => serde_json::from_slice(&bytes).and_then(from_stored).unwrap_or_else(|error| {
                 log::warn!("Cannot read My Lights: {error}");
-                crate::tolerant::backup(path);
+                crate::tolerant::backup_bytes(path, bytes);
                 MyLights::default()
             }),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => MyLights::default(),

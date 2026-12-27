@@ -106,7 +106,9 @@ impl App {
             // viewfinder's dock, whose shutter it must not cover
             let mut room = ctx.content_rect();
             if self.viewfinder_on() {
-                room.max.x -= ui::viewfinder::DOCK_ROOM;
+                // (the dock folds in two columns on a short window)
+                let dock = ui::viewfinder::windows_room(room, self.photo_inventory_facts().button());
+                room.max.x = (room.max.x - ui::viewfinder::DOCK_ROOM).min(dock.max.x);
             }
             ui::layout::set_work_area(ctx, room);
             ui::layout::set_move_area(ctx, room);
