@@ -39,6 +39,7 @@ mod scale_gizmo;
 mod silhouette;
 mod storage;
 mod subjects;
+pub(crate) use subjects::carried;
 mod together;
 mod trackball;
 mod ui;

@@ -8226,6 +8226,8 @@ impl Scene {
             });
             motions.control = control;
             motions.point = point;
+            // how far a stand-in's floor moved since it was last drawn
+            let mut floor_moved = None;
             let model =
                 Self::object_transform(world, idx, now, 0).map(|(p, q, _)| anchors::skeleton_model(world, &self.meshes, idx, p, q, 1.0));
             if let Some(model) = model {
@@ -8237,10 +8239,16 @@ impl Scene {
                 // the root less what the body and hover lift it by
                 let lift = world.avatar_shape_dz.get(&owner).copied().unwrap_or(0.0) + world.appearance_hover(&owner);
                 if let Some(floor) = world.standin_floor_under(&owner, p - Vec3::Z * lift) {
-                    world.avatar_floors.insert(owner, Mat4::from_rotation_translation(q, floor));
+                    let now_floor = Mat4::from_rotation_translation(q, floor);
+                    let was = world.avatar_floors.insert(owner, now_floor);
+                    floor_moved = was.and_then(|was| crate::ik_edit::poser::carried(was, now_floor));
                 }
             }
-            motions.poser = self.poser.get(&owner).zip(model).map(|(pose, model)| (pose.clone(), model));
+            // locks are still where the floor was last drawn: moved with it
+            motions.poser = self.poser.get(&owner).zip(model).map(|(pose, model)| {
+                let pose = floor_moved.map_or_else(|| pose.clone(), |by| pose.with_locks_moved(by));
+                (pose, model)
+            });
             motions.sitting = !control && world.objects.get(idx).is_some_and(|o| o.parent_id != 0);
             // (the import window's copy follows its player's own clock)
             let preview = if owner == world.agent_id && !self.ik_edit.active {

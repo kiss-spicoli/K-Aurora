@@ -1174,6 +1174,6 @@ fn anchor(world: &World, id: Uuid, model: Mat4) -> Option<(Mat4, Mat4)> {
 
 /// What locks placed with the stand-in's floor at `was` move by at `now`.
 /// None when it has not moved.
-pub(super) fn carried(was: Mat4, now: Mat4) -> Option<Mat4> {
+pub(crate) fn carried(was: Mat4, now: Mat4) -> Option<Mat4> {
     (!now.abs_diff_eq(was, 1e-4)).then(|| now * was.inverse())
 }

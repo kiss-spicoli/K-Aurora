@@ -4873,6 +4873,23 @@ fn drawn_at(rig: &Rig, session: &data::Session, model: Mat4) -> Vec<Vec3> {
 }
 
 #[test]
+fn a_pose_drawn_on_a_moved_floor_takes_its_locks_along() {
+    let mut pose = SubjectPose {
+        rotations: Vec::new(),
+        positions: Vec::new(),
+        scales: Vec::new(),
+        locks: Default::default(),
+        origin: Default::default(),
+        hold_rotation: Vec::new(),
+    };
+    pose.locks.insert(1, Mat4::from_translation(Vec3::X));
+    let pose = Arc::new(pose);
+    let moved = pose.with_locks_moved(Mat4::from_translation(Vec3::Z));
+    assert!(moved.locks[&1].w_axis.truncate().distance(Vec3::new(1.0, 0.0, 1.0)) < 1e-5);
+    assert_eq!(pose.locks[&1], Mat4::from_translation(Vec3::X));
+}
+
+#[test]
 fn a_standins_locks_go_with_its_floor() {
     let at = |z: f32| Mat4::from_translation(Vec3::new(1.0, 2.0, z));
     assert_eq!(subjects::carried(at(10.0), at(10.0)), None);

@@ -335,6 +335,20 @@ pub(super) struct Session {
     pub undo: Vec<Arc<Pose>>,
     pub redo: Vec<Arc<Pose>>,
 }
+impl Pose {
+    /// This pose with every lock moved by `by`, as `Session::move_locks`
+    /// moves them.
+    pub fn with_locks_moved(self: &Arc<Self>, by: Mat4) -> Arc<Self> {
+        let mut pose = self.clone();
+        if !pose.locks.is_empty() {
+            for lock in Arc::make_mut(&mut pose).locks.values_mut() {
+                *lock = by * *lock;
+            }
+        }
+        pose
+    }
+}
+
 impl Session {
     pub fn new(pose: Pose) -> Self {
         let pose = Arc::new(pose);
@@ -385,11 +399,7 @@ impl Session {
             .chain(self.undo.iter_mut())
             .chain(self.redo.iter_mut())
         {
-            if !pose.locks.is_empty() {
-                for lock in Arc::make_mut(pose).locks.values_mut() {
-                    *lock = by * *lock;
-                }
-            }
+            *pose = pose.with_locks_moved(by);
         }
     }
     pub fn checkpoint(&mut self) {
