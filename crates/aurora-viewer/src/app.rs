@@ -1702,6 +1702,8 @@ pub struct App {
     /// _NIGHT_SKY) in an automated capture, held until its last frame
     /// (`hold_demo_sky_view`): eye and target.
     demo_sky_view: Option<(Vec3, Vec3)>,
+    /// `AURORA_DEMO_CONTROL` (`demo_control`).
+    demo_control: Option<crate::demo_control::Control>,
 }
 
 /// The bandwidth setting, or AURORA_BANDWIDTH_KBPS for this launch: a value
@@ -2365,6 +2367,12 @@ impl App {
         // the grid's clock, refined from the event queues' replies (#4233)
         aurora_net::caps::on_grid_date(ui::bars::clock::grid_reply_date);
         let mut settings = Settings::load();
+        // a test changes settings while it runs: none of it is written
+        let demo_control = std::env::var("AURORA_DEMO")
+            .is_ok_and(|v| v == "1")
+            .then(crate::demo_control::Control::from_env)
+            .flatten();
+        settings.save_blocked |= demo_control.is_some();
         crate::language_file::select(&settings.language, settings.custom_language);
         // Preferences' link table, read by their first opening
         crate::ui::options::prepare_setting_links();
@@ -3096,15 +3104,133 @@ impl App {
             settings_backup: Default::default(),
             safe_graphics: Default::default(),
             stream_list: Default::default(),
-            capture: std::env::var_os("AURORA_CAPTURE").map(|p| {
-                let frames = std::env::var("AURORA_CAPTURE_FRAMES").unwrap_or_default();
-                (
-                    capture_files(std::path::Path::new(&p), &frames),
-                    std::env::var_os("AURORA_CAPTURE_EXIT").is_some(),
-                )
-            }),
+            capture: std::env::var_os("AURORA_CAPTURE")
+                .map(|p| {
+                    let frames = std::env::var("AURORA_CAPTURE_FRAMES").unwrap_or_default();
+                    (
+                        capture_files(std::path::Path::new(&p), &frames),
+                        std::env::var_os("AURORA_CAPTURE_EXIT").is_some(),
+                    )
+                })
+                .or_else(|| demo_control.is_some().then(|| (Vec::new(), false))),
             demo_sky_view: None,
+            demo_control,
         }))
+    }
+
+    /// The commands of `AURORA_DEMO_CONTROL`, if on.
+    fn run_demo_control(&mut self) {
+        use crate::demo_control::{Command, POLL_FRAMES, SETTLE_FRAMES};
+        if !self.demo || !self.frame_count.is_multiple_of(POLL_FRAMES) {
+            return;
+        }
+        let Some(mut control) = self.demo_control.take() else {
+            return;
+        };
+        for command in control.poll() {
+            let time_of_day = self.settings.time_of_day;
+            match command {
+                Command::Set(path, value) => match crate::demo_control::set(&self.settings, &path, value) {
+                    Ok(new) => {
+                        self.settings = new;
+                        self.snapshots.settings_changed = true;
+                        control.answer(&format!("ok set {path}"));
+                    }
+                    Err(e) => control.answer(&format!("error set {path}: {e}")),
+                },
+                Command::Sky(field, value) => {
+                    // Personal Lighting's own steps: the shown sky becomes a
+                    // fixed local one, then one control changes it
+                    if self.world.eep.personal_sky().is_none() {
+                        self.world.eep.capture_personal();
+                    }
+                    let mut refused = None;
+                    let changed = self.world.eep.edit_personal(|sky| {
+                        refused = crate::demo_control::set_sky(sky, &field, &value).err();
+                        refused.is_none()
+                    });
+                    match (changed, refused) {
+                        (true, _) => control.answer(&format!("ok sky {field}")),
+                        (false, Some(e)) => control.answer(&format!("error sky {field}: {e}")),
+                        (false, None) => control.answer(&format!("error sky {field}: no sky to edit")),
+                    }
+                }
+                Command::Water(field, value) => {
+                    // the shown water becomes a fixed local one, then one
+                    // value changes it
+                    let kind = crate::world::env_select::SettingsKind::Water;
+                    let rights = self.world.eep.current_rights(kind);
+                    let (_, mut water) = self.world.eep.current();
+                    match crate::demo_control::set_water(&mut water, &field, &value) {
+                        Ok(()) => {
+                            self.world.eep.apply_local_water(water, rights);
+                            control.answer(&format!("ok water {field}"));
+                        }
+                        Err(e) => control.answer(&format!("error water {field}: {e}")),
+                    }
+                }
+                Command::Camera(verb) => {
+                    // a scenario that holds the view (a fixed view, the sky view
+                    // of a capture, the projector) is not moved from here
+                    let held = self.camera.fixed_view.is_some()
+                        || self.demo_sky_view.is_some()
+                        || crate::demo::projector_camera(self.frame_count).is_some();
+                    let (sun, moon) = self.world.sky_directions;
+                    let view = crate::demo_control::camera_view(&verb, self.camera.position, self.camera.forward(), sun, moon);
+                    match view {
+                        _ if held => control.answer("error camera: camera is held"),
+                        Ok((eye, forward, answer)) => {
+                            // the focus stays as far from the eye as it was
+                            // (the depth of field follows it)
+                            let distance = (self.camera.target - self.camera.position).length().max(1.0);
+                            self.camera
+                                .set_view(eye, eye + forward * distance, &mut self.world.agent, &self.settings.camera);
+                            self.camera.snap();
+                            control.answer(&format!("ok {answer}"));
+                        }
+                        Err(e) => control.answer(&format!("error camera: {e}")),
+                    }
+                }
+                Command::Get(query) => {
+                    use crate::demo_control::Query;
+                    let (sky, water) = self.world.eep.current();
+                    let (key, found) = match &query {
+                        Query::Setting(path) => (path.clone(), crate::demo_control::get_setting(&self.settings, path)),
+                        Query::Sky(field) => (format!("sky {field}"), crate::demo_control::get_sky(&sky, field)),
+                        Query::Water(field) => (format!("water {field}"), crate::demo_control::get_water(&water, field)),
+                        Query::CameraPosition => (
+                            "camera.position".to_owned(),
+                            Ok((crate::demo_control::camera_position(self.camera.position), "m")),
+                        ),
+                        Query::CameraOrientation => (
+                            "camera.orientation".to_owned(),
+                            Ok((crate::demo_control::camera_orientation(self.camera.forward()), "deg")),
+                        ),
+                    };
+                    match found {
+                        Ok((value, unit)) => control.answer(&format!("ok {key} {value} {unit}")),
+                        Err(e) => control.answer(&format!("error get {key}: {e}")),
+                    }
+                }
+                Command::Boards(boards) => {
+                    self.world.apply(crate::demo::see_through::scene(boards));
+                    control.answer(&format!("ok boards {boards:?}"));
+                }
+                Command::Capture(file) => {
+                    if let Some((files, _)) = &mut self.capture {
+                        control.answer(&format!("ok capture {}", file.display()));
+                        files.push((self.frame_count + SETTLE_FRAMES, file));
+                    }
+                }
+                Command::Quit => self.quit_at = Some(Instant::now()),
+            }
+            // a `set` time of day goes to the panels, which are written back
+            // to the settings later in the frame (as #742)
+            if self.settings.time_of_day != time_of_day {
+                self.panels.time_of_day = self.settings.time_of_day;
+            }
+        }
+        self.demo_control = Some(control);
     }
 
     /// What the experience demo's simulator answers or does on its own.
@@ -13535,6 +13661,7 @@ impl App {
         self.update_move_input(typing, dt);
         self.game_control_cursor_visibility();
         self.hold_demo_sky_view();
+        self.run_demo_control();
         if self.vr_camera.is_some() {
             self.vr_locomotion(vr_body_yaw, dt);
         }

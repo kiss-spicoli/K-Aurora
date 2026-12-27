@@ -4972,6 +4972,25 @@ impl Settings {
         });
     }
 
+    /// The fields `old` holds that are never saved, onto a copy read back
+    /// from a document (`demo_control`).
+    pub(crate) fn keep_unsaved(&mut self, old: &Settings) {
+        self.debug = old.debug;
+        self.hover_height_account = old.hover_height_account;
+        self.draw_stepping = old.draw_stepping;
+        self.autotune_hold = old.autotune_hold;
+        self.autoresponse_account = old.autoresponse_account.clone();
+        self.interface_account = old.interface_account.clone();
+        self.photo_held = old.photo_held.clone();
+        self.photo_fov_before = old.photo_fov_before;
+        self.test_hold = old.test_hold.clone();
+        self.chat_log_account = old.chat_log_account.clone();
+        self.newer_file = old.newer_file.clone();
+        self.new_profile = old.new_profile;
+        self.save_blocked = old.save_blocked;
+        self.camera_limits_restored = old.camera_limits_restored;
+    }
+
     /// What is written to the file: the user's own graphics values while
     /// the photo quality raises them, their own settings where a test
     /// variable of this launch holds others, no user name unless remembered.
