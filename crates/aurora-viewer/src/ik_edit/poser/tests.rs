@@ -4864,7 +4864,12 @@ fn a_saved_standin_pose_applies_its_changes_on_another_pose() {
 
 /// Where the joints of `session` are drawn on a stand-in standing at `model`.
 fn drawn_at(rig: &Rig, session: &data::Session, model: Mat4) -> Vec<Vec3> {
-    session.pose.matrices(rig, model).iter().map(|m| (model * *m).w_axis.truncate()).collect()
+    session
+        .pose
+        .matrices(rig, model)
+        .iter()
+        .map(|m| (model * *m).w_axis.truncate())
+        .collect()
 }
 
 #[test]
@@ -5283,6 +5288,36 @@ fn an_animation_we_hold_no_item_of_is_not_written() {
         assert!(!written);
         assert!(said.is_some());
     }
+}
+
+#[test]
+fn a_standin_is_warned_of_only_what_would_stop_its_saves() {
+    use crate::world::inventory::actions::{COPY, FULL};
+    let asset = Uuid::from_u128(70);
+    let warning = |mask| {
+        let (world, ..) = playing_standin(mask);
+        held::play_warning(&world, asset)
+    };
+    let refused = warning(Some(COPY)).expect("warned");
+    assert!(refused.contains("Lean") && refused.contains("Reset pose"), "{refused}");
+    assert!(warning(None).expect("warned").contains("Reset pose"));
+    assert_eq!(warning(Some(FULL)), None);
+    let (world, ..) = playing_standin(None);
+    assert_eq!(held::play_warning(&world, crate::own_motion::ANIM_STAND), None);
+}
+
+#[test]
+fn reset_pose_leaves_nothing_of_a_bound_animation_to_save() {
+    let (mut world, id, base) = playing_standin(Some(crate::world::inventory::actions::COPY));
+    assert_eq!(hold(&mut world, id, &base), Rights::Refused("Lean".into()));
+    // reset while it still plays
+    assert!(world.reset_standin_pose(&id));
+    assert!(world.standin_acting(&id).is_none() && world.standin_held(&id).is_none());
+    assert!(world.standin_sources(&id).is_empty());
+    assert!(
+        StandInPoses::hold(&world, id, base.clone()).is_none(),
+        "the old picture is not taken"
+    );
 }
 
 #[test]

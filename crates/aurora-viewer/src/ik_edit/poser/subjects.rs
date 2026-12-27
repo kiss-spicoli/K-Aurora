@@ -219,9 +219,7 @@ impl Editor {
                 // a lock is a place: with no place for the stand-in, wait
                 let placed = model.is_some() || !held.as_ref().is_some_and(|h| h.joints.iter().any(|j| j.locked));
                 let at = model.unwrap_or(Mat4::IDENTITY);
-                if placed
-                    && let Some(session) = held::session(&world.avatar_lib.rig, base, held.as_deref(), shown, rights, at)
-                {
+                if placed && let Some(session) = held::session(&world.avatar_lib.rig, base, held.as_deref(), shown, rights, at) {
                     // selecting alone gives it nothing to hold
                     self.poser.holding.insert(subject, Some(session.pose.clone()));
                     self.poser.sessions.insert(subject, session);
@@ -378,6 +376,7 @@ impl Editor {
     /// A stand-in's pose was set from outside the window: its session starts
     /// again from that.
     pub(crate) fn forget_pose_session(&mut self, id: Uuid) {
+        self.poser.anchored.remove(&id);
         self.poser.sessions.remove(&id);
         self.poser.cleared.remove(&id);
         self.poser.holding.remove(&id);

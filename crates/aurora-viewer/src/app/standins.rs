@@ -1143,7 +1143,11 @@ impl App {
     /// Once a frame, after the movement.
     /// Scripted runs keep nothing, but for those that test keeping.
     fn standin_persists(&self) -> bool {
-        !self.demo || matches!(Self::demo_mode().as_deref(), None | Some("save" | "restore" | "locks" | "locks-restore"))
+        !self.demo
+            || matches!(
+                Self::demo_mode().as_deref(),
+                None | Some("save" | "restore" | "locks" | "locks-restore")
+            )
     }
 
     /// Once in the world, bring in what was kept for this account and grid.
@@ -1359,9 +1363,36 @@ impl App {
         log::info!("demo standins: {verdict} ({} failures)", self.standins.demo.failures);
     }
 
+    /// A looping motion that bends a finger, drops the jaw and moves a wrist
+    /// out of its place: what Reset pose has to clear.
+    fn standin_demo_grimace(&mut self) -> Uuid {
+        use aurora_assets::anim::{JointMotion, PosKey, RotKey};
+        let id = Uuid::from_u128(0x57a9d1);
+        let joint = |name: &str, turn: f32, place: Option<Vec3>| JointMotion {
+            joint_name: name.into(),
+            priority: -1,
+            rot_keys: vec![RotKey {
+                time: 0.0,
+                rotation: glam::Quat::from_rotation_y(turn),
+            }],
+            pos_keys: place.into_iter().map(|position| PosKey { time: 0.0, position }).collect(),
+        };
+        let Some((_, mut clip)) = crate::demo::link::animations().into_iter().next() else {
+            return id;
+        };
+        clip.joints = vec![
+            joint("mHandIndex1Left", 1.2, None),
+            joint("mFaceJaw", 0.6, None),
+            joint("mWristRight", 0.8, Some(Vec3::new(0.0, -0.4, 0.0))),
+        ];
+        let bound = crate::scene::anim::BoundAnim::bind(clip, &self.scene.avatar_lib.rig);
+        self.scene.anims.insert(id, std::sync::Arc::new(bound));
+        id
+    }
+
     /// `AURORA_DEMO_STANDINS=locks`: on stand-in 1 a hand and a foot are
     /// locked, the other hand and foot and the hips dragged, and the locks
-    /// kept on disk; stand-in 2 is posed, reset and compared with one made
+    /// kept on disk; stand-in 2 plays, is posed, reset and compared with one made
     /// as it is reset. `=locks-restore` in a second run drags the hips of what
     /// was kept.
     fn standin_demo_locks(&mut self, first: bool) {
@@ -1406,7 +1437,9 @@ impl App {
                     &[("mWristRight", Vec3::new(0.05, 0.0, 0.1)), ("mAnkleRight", Vec3::Z * 0.08)],
                     &WATCH,
                 );
-                let locked = self.ik_editor.demo_standin_pose(&self.world, ids[0], &LOCKED[2..], &[(HIPS, hips)], &WATCH);
+                let locked = self
+                    .ik_editor
+                    .demo_standin_pose(&self.world, ids[0], &LOCKED[2..], &[(HIPS, hips)], &WATCH);
                 let ok = before.zip(after).zip(locked).is_some_and(|((before, after), locked)| {
                     let stayed = (0..2).all(|i| before[i].distance(locked[i]) < 0.02);
                     let foot = after[2].distance(before[2]) > 0.02 && after[2].distance(locked[2]) < 0.02;
@@ -1421,6 +1454,13 @@ impl App {
                 self.standin_save();
                 self.standin_open_poser(numbers[1]);
             }
+            (true, 260) => {
+                // stand-in 2 plays something over fingers, face and a place
+                let adopted = self.adopt_standin(numbers[1]).is_ok();
+                let clip = self.standin_demo_grimace();
+                let plays = adopted && self.standin_play(clip).is_some();
+                self.demo_check(plays, "stand-in 2 plays");
+            }
             (true, 330) => {
                 let posed = self.ik_editor.demo_standin_pose(
                     &self.world,
@@ -1434,6 +1474,9 @@ impl App {
             (true, 390) => {
                 // made in the same frame, so both ease into the stand together
                 self.standin_menu_do(numbers[1], MenuAction::ResetPose);
+                let idle = self.world.standin_acting(&ids[1]).is_none();
+                self.demo_check(idle, "nothing plays after the reset");
+                self.world.release_standin();
                 let made = self.world.new_standin(false).is_ok();
                 self.demo_check(made, "a fresh stand-in beside the reset");
             }
@@ -1461,7 +1504,9 @@ impl App {
             (false, 90) => self.standin_open_poser(numbers[0]),
             (false, 180) => {
                 let before = self.ik_editor.demo_standin_pose(&self.world, ids[0], &[], &[], &WATCH);
-                let after = self.ik_editor.demo_standin_pose(&self.world, ids[0], &[], &[(HIPS, -Vec3::Z * 0.05)], &WATCH);
+                let after = self
+                    .ik_editor
+                    .demo_standin_pose(&self.world, ids[0], &[], &[(HIPS, -Vec3::Z * 0.05)], &WATCH);
                 let ok = before.zip(after).is_some_and(|(before, after)| {
                     (0..3).all(|i| before[i].distance(after[i]) < 0.02) && after[3].distance(before[3]) > 0.02
                 });
