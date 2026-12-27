@@ -92,27 +92,42 @@ pub struct Control {
     file: PathBuf,
     /// Bytes of the file already taken: whole lines only.
     taken: usize,
+    /// Polls left to let pass (`wait <n>`), for a file written beforehand.
+    waits: u32,
 }
 
 impl Control {
     pub fn from_env() -> Option<Self> {
-        std::env::var_os("AURORA_DEMO_CONTROL").map(|f| Self { file: f.into(), taken: 0 })
+        std::env::var_os("AURORA_DEMO_CONTROL").map(|f| Self {
+            file: f.into(),
+            taken: 0,
+            waits: 0,
+        })
     }
 
     /// The commands of the lines completed since the last call; a line that
     /// is none is answered with its error.
     pub fn poll(&mut self) -> Vec<Command> {
+        if self.waits > 0 {
+            self.waits -= 1;
+            return Vec::new();
+        }
         let Ok(bytes) = std::fs::read(&self.file) else {
             return Vec::new();
         };
         let new = bytes.get(self.taken..).unwrap_or_default();
-        let Some(end) = new.iter().rposition(|b| *b == b'\n') else {
-            return Vec::new();
-        };
-        let lines = String::from_utf8_lossy(&new[..end]).into_owned();
-        self.taken += end + 1;
         let mut commands = Vec::new();
-        for line in lines.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        for whole in new.split_inclusive(|b| *b == b'\n').filter(|l| l.ends_with(b"\n")) {
+            self.taken += whole.len();
+            let text = String::from_utf8_lossy(whole);
+            let line = text.trim();
+            if line.is_empty() {
+                continue;
+            }
+            if let Some(n) = line.strip_prefix("wait ").and_then(|n| n.trim().parse().ok()) {
+                self.waits = n;
+                break;
+            }
             match parse(line) {
                 Ok(c) => commands.push(c),
                 Err(e) => self.answer(&format!("error {line}: {e}")),
