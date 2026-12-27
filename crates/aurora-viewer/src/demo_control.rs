@@ -6,6 +6,8 @@
 //! One command per line, answered in `<file>.out`:
 //! `set <dotted.path> <json>`, `sky <field> <json>`, `water <field> <json>`,
 //! `look ...` (where the looks are built), `camera aim ...`, `camera move ...`,
+//! `bands show on|off`, `bands get` (Distance Bands' edges and the scene's
+//! readings),
 //! `get <key>`, `capture <file.png>`, `quit`. `sky` sets one control of the
 //! Personal Lighting window. `camera` and `get` name the unit of every number
 //! (`yaw_deg=`, `x_m=`); see docs/TESTING.md, AURORA_DEMO_CONTROL.
@@ -33,6 +35,9 @@ pub enum Command {
     Sky(String, serde_json::Value),
     Water(String, serde_json::Value),
     Camera(CameraVerb),
+    /// Colour the distance bands, or not (never saved, so `set` cannot).
+    BandsShow(bool),
+    BandsGet,
     Get(Query),
     Capture(PathBuf),
     Quit,
@@ -175,6 +180,12 @@ fn parse(line: &str) -> Result<Command, String> {
             Ok(Command::Water(field.to_owned(), value))
         }
         "camera" => parse_camera(rest).map(Command::Camera),
+        "bands" => match rest {
+            "show on" => Ok(Command::BandsShow(true)),
+            "show off" => Ok(Command::BandsShow(false)),
+            "get" => Ok(Command::BandsGet),
+            _ => Err("bands show on|off, bands get".to_owned()),
+        },
         "get" => parse_get(rest).map(Command::Get),
         "capture" if !rest.is_empty() => Ok(Command::Capture(rest.into())),
         "quit" => Ok(Command::Quit),

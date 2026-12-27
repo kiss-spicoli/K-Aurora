@@ -5031,6 +5031,7 @@ impl Settings {
     /// from a document (`demo_control`).
     pub(crate) fn keep_unsaved(&mut self, old: &Settings) {
         self.debug = old.debug;
+        self.distance_bands.show = old.distance_bands.show;
         self.hover_height_account = old.hover_height_account;
         self.draw_stepping = old.draw_stepping;
         self.autotune_hold = old.autotune_hold;
