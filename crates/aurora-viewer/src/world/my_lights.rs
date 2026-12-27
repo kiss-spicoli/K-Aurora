@@ -613,7 +613,8 @@ impl Drop for Store {
 const SAVE_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 
 /// The lights of the file at `path`, none without one; an error is a file
-/// that is there and cannot be read now.
+/// that is there and cannot be read now, or not wholly understood while no
+/// copy of it can be made: nothing is saved over it before one stands.
 fn read(path: &std::path::Path) -> std::io::Result<MyLights> {
     use crate::atomic_file::Published;
     let bytes = match crate::atomic_file::read_published(path) {
@@ -624,7 +625,7 @@ fn read(path: &std::path::Path) -> std::io::Result<MyLights> {
     let value = serde_json::from_slice(&bytes).inspect_err(|error| log::warn!("My Lights are not readable JSON: {error}"));
     let stored = value.ok().and_then(from_stored);
     if stored.as_ref().is_none_or(crate::tolerant::Read::repaired) {
-        crate::tolerant::backup(path);
+        crate::atomic_file::write(&crate::tolerant::backup_path(path), &bytes)?;
     }
     Ok(stored.map(|stored| stored.value).unwrap_or_default())
 }
@@ -660,7 +661,7 @@ fn write(path: &std::path::Path, lights: &MyLights) -> std::io::Result<()> {
 
 impl Store {
     /// Read the account's lights (a small file); one that is not JSON is
-    /// kept aside (`tolerant::backup`) and the lights start empty, and so is
+    /// kept aside (`tolerant::backup_path`) and the lights start empty, and so is
     /// one with a value this build does not know, which alone is left out.
     /// A file that is refused is read again, by the writer's thread.
     pub fn load(path: &std::path::Path) -> Self {
@@ -1345,6 +1346,26 @@ pub(crate) mod tests {
         let aside = std::fs::read_to_string(crate::tolerant::backup_path(&path)).expect("kept aside");
         assert_eq!(aside, text);
         drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// While no copy of such a file can be made, nothing is saved over it.
+    #[test]
+    fn a_file_not_understood_stays_until_its_copy_stands() {
+        let (dir, path) = stored();
+        let text = r#"{"lights": [{"name": "Key", "radius": "far"}]}"#;
+        std::fs::write(&path, text).expect("written");
+        let aside = crate::tolerant::backup_path(&path);
+        std::fs::create_dir(&aside).expect("a folder in the copy's place");
+        let mut store = Store::load(&path);
+        store.lights.lights.extend(set_of(&["Rim"]).lights);
+        store.save_changes();
+        std::thread::sleep(SAVE_SETTLE * 3);
+        assert_eq!(std::fs::read_to_string(&path).expect("there"), text);
+        std::fs::remove_dir(&aside).expect("removed");
+        drop(store);
+        assert_eq!(std::fs::read_to_string(&aside).expect("kept aside"), text);
+        assert_eq!(names(&path), ["Key", "Rim"]);
         let _ = std::fs::remove_dir_all(dir);
     }
 
