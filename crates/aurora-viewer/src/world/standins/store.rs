@@ -159,6 +159,23 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_the_version_before_locks_loads_with_its_poses() {
+        let folder = crate::settings::account_dir(&uuid::Uuid::new_v4());
+        let file = path(&folder, "agni");
+        let older = r#"{"version":3,"last_number":1,"standins":[{"number":1,"name":null,"hidden":false,
+            "follows":false,"region":0,"position":[1,2,3],"yaw":0,"flying":false,"view":null,
+            "held":{"rights":"Free","joints":[{"name":"mPelvis","rotation":[0,0,0,1],
+            "offset":[0,0,0],"scale":[1,1,1]}]}}]}"#;
+        save(&file, older).expect("written");
+        let Loaded::Ok(saved) = load(&file) else { panic!("loads") };
+        let held = saved.standins[0].held.as_ref().expect("its pose");
+        assert_eq!(held.rights, super::super::held::Rights::Free);
+        assert!(held.joints.len() == 1 && !held.joints[0].locked);
+        assert!(file.with_extension("v3").exists());
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
     fn a_bad_file_is_set_aside_and_a_newer_one_left() {
         let folder = crate::settings::account_dir(&uuid::Uuid::new_v4());
         let file = path(&folder, "agni");

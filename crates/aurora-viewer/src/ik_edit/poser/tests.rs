@@ -5386,11 +5386,72 @@ fn a_standin_is_warned_of_only_what_would_stop_its_saves() {
         held::play_warning(&world, asset)
     };
     let refused = warning(Some(COPY)).expect("warned");
-    assert!(refused.contains("Lean") && refused.contains("Reset pose"), "{refused}");
-    assert!(warning(None).expect("warned").contains("Reset pose"));
+    assert!(refused.contains("Lean") && refused.contains("Start clean"), "{refused}");
+    assert!(warning(None).expect("warned").contains("Start clean"));
     assert_eq!(warning(Some(FULL)), None);
     let (world, ..) = playing_standin(None);
     assert_eq!(held::play_warning(&world, crate::own_motion::ANIM_STAND), None);
+}
+
+#[test]
+fn a_play_that_would_end_the_saves_is_warned_of_once_before_it_plays() {
+    use crate::world::inventory::actions::{COPY, FULL};
+    let (mut world, ..) = playing_standin(Some(FULL));
+    let (bound, unknown) = (Uuid::from_u128(80), Uuid::from_u128(81));
+    let item = Uuid::from_u128(79);
+    world.inventory.items.insert(
+        item,
+        aurora_net::inventory::InvItem {
+            id: item,
+            asset_type: 20,
+            asset_id: bound,
+            name: "Bow".into(),
+            owner: world.agent_id,
+            owner_mask: COPY,
+            ..Default::default()
+        },
+    );
+    assert_eq!(held::play_held_back(&mut world, Uuid::from_u128(70)), None, "free");
+    let said = held::play_held_back(&mut world, bound).expect("only warned");
+    assert!(said.contains("Bow") && said.contains("Play locally again"), "{said}");
+    assert_eq!(held::play_held_back(&mut world, bound), None, "the second plays");
+    // another animation in between: asked again
+    assert!(held::play_held_back(&mut world, bound).is_some());
+    assert!(held::play_held_back(&mut world, unknown).is_some());
+    assert!(held::play_held_back(&mut world, bound).is_some());
+    // another stand-in in between: asked again
+    let adopted = world.adopted_standin().expect("adopted");
+    world.release_standin();
+    world.adopt_standin(adopted).expect("adopted again");
+    assert!(held::play_held_back(&mut world, bound).is_some());
+    // one that has shown such a thing is not asked
+    assert!(world.standin_act(bound, true));
+    assert_eq!(held::play_held_back(&mut world, unknown), None);
+}
+
+#[test]
+fn a_pose_saves_again_after_the_start_clean() {
+    let (mut world, id, base) = playing_standin(Some(crate::world::inventory::actions::COPY));
+    assert_eq!(hold(&mut world, id, &base), Rights::Refused("Lean".into()));
+    assert!(world.reset_standin_pose(&id));
+    give_frame(&mut world, id);
+    let mut editor = Editor::default();
+    editor.open_poser();
+    editor.poser.subject = id;
+    editor.pose_layers_with_base(&world, |_| Some(base.clone()));
+    editor
+        .demo_standin_pose(&world, id, &[], &[("mPelvis", -Vec3::Z * 0.05)], &[])
+        .expect("open");
+    editor.pose_layers_with_base(&world, |_| Some(base.clone()));
+    editor.poser.name = "Clean".into();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::subject(&world, id).expect("drawn");
+    editor.save_pose(&rig, &frame, false);
+    assert!(
+        matches!(editor.poser.storage.job, Some(storage::Job::Save(_))),
+        "{:?}",
+        editor.poser.storage.message
+    );
 }
 
 #[test]

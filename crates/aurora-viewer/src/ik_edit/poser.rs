@@ -47,7 +47,7 @@ mod world_hints;
 pub use compact::COMPACT_SIZE;
 pub(crate) use data::Pose as SubjectPose;
 pub(crate) use held::StandInPoses;
-pub(crate) use held::play_warning as held_play_warning;
+pub(crate) use held::play_held_back as held_play_held_back;
 pub(crate) use held::refusal as held_refusal;
 #[cfg(test)]
 mod tests;

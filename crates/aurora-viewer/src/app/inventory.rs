@@ -564,6 +564,9 @@ impl App {
     /// play. An object's contents use it without opening the inventory's own
     /// animation window.
     pub(super) fn play_preview_animation(&mut self, asset: Uuid, local: bool, start: bool) {
+        if start && self.standin_play_held_back(asset, local) {
+            return;
+        }
         // (one that plays already starts over)
         if let Some(play) = plays::take(&mut self.inventory_ui.plays, asset).filter(|play| !start || !play.over) {
             self.stop_preview_play(play);

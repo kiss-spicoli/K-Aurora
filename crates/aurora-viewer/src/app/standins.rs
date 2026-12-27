@@ -113,6 +113,7 @@ struct Demo {
     eye: Vec3,
     objects: usize,
     failures: u32,
+    places: Vec<[f32; 3]>,
 }
 
 fn refusal(r: Refusal) -> &'static str {
@@ -736,13 +737,24 @@ impl App {
         }
     }
 
+    /// Before a play: true when it is only warned of this time, so that
+    /// nothing shows before the warning was read. Another play forgets it.
+    pub(super) fn standin_play_held_back(&mut self, asset: Uuid, local: bool) -> bool {
+        if !local {
+            self.world.standin_take_asked();
+            return false;
+        }
+        let warning = crate::ik_edit::poser::held_play_held_back(&mut self.world, asset);
+        let held_back = warning.is_some();
+        if let Some(warning) = warning {
+            self.standin_say(warning);
+        }
+        held_back
+    }
+
     /// A local play of an animation preview: the adopted stand-in plays it.
     pub(super) fn standin_play(&mut self, asset: Uuid) -> Option<Uuid> {
         let id = self.world.standin_id(self.world.adopted_standin()?)?;
-        // said before it shows: once shown, only Reset pose undoes it
-        if let Some(warning) = crate::ik_edit::poser::held_play_warning(&self.world, asset) {
-            self.standin_say(warning);
-        }
         if !self.world.standin_act(asset, true) {
             return None;
         }
@@ -1390,11 +1402,41 @@ impl App {
         id
     }
 
+    /// Where the drawn left hand and both feet are, seen from the stand-in's
+    /// floor.
+    fn standin_demo_places(&self, id: Uuid) -> Option<Vec<[f32; 3]>> {
+        let from_floor = self.world.avatar_floors.get(&id)?.inverse() * *self.world.avatar_models.get(&id)?;
+        let pose = self.world.avatar_poses.get(&id)?;
+        ["mWristLeft", "mAnkleLeft", "mAnkleRight"]
+            .into_iter()
+            .map(|name| {
+                let joint = pose.get(*self.world.avatar_lib.rig.names.get(name)?)?;
+                Some(from_floor.transform_point3(joint.w_axis.truncate()).to_array())
+            })
+            .collect()
+    }
+
+    fn standin_demo_in_place(&mut self, id: Uuid, when: &str) {
+        let now = self.standin_demo_places(id).unwrap_or_default();
+        let noted = &self.standins.demo.places;
+        let off = (now.len() == noted.len() && !noted.is_empty()).then(|| {
+            noted
+                .iter()
+                .zip(&now)
+                .fold(0.0f32, |worst, (a, b)| worst.max(Vec3::from(*a).distance(Vec3::from(*b))))
+        });
+        self.demo_check(
+            off.is_some_and(|d| d < 0.03),
+            &format!("the locked joints are in place {when} (off {off:?} m)"),
+        );
+    }
+
     /// `AURORA_DEMO_STANDINS=locks`: on stand-in 1 a hand and a foot are
     /// locked, the other hand and foot and the hips dragged, and the locks
-    /// kept on disk; stand-in 2 plays, is posed, reset and compared with one made
-    /// as it is reset. `=locks-restore` in a second run drags the hips of what
-    /// was kept.
+    /// kept on disk, and stay in place as it walks, flies and is dressed.
+    /// Stand-in 2 plays, is posed, reset and compared with one made as it is
+    /// reset. `=locks-restore` in a second run compares the locked places with
+    /// the first run's and drags the hips of what was kept.
     fn standin_demo_locks(&mut self, first: bool) {
         const HIPS: &str = "mPelvis";
         const LOCKED: [&str; 3] = ["mWristLeft", "mAnkleLeft", "mAnkleRight"];
@@ -1451,17 +1493,70 @@ impl App {
                 let held = self.world.standin_held(&ids[0]);
                 let locked = held.map_or(0, |h| h.joints.iter().filter(|j| j.locked).count());
                 self.demo_check(locked == 3, &format!("kept with {locked} locked joints"));
+                self.standins.demo.places = self.standin_demo_places(ids[0]).unwrap_or_default();
+            }
+            (true, 250) => {
+                let adopted = self.adopt_standin(numbers[0]).is_ok();
+                self.demo_check(adopted, "the locked one adopted");
+                self.standins.demo.from = self.standin_position(numbers[0]).unwrap_or_default();
+                let ahead = self.world.agent.position + self.world.agent.forward() * 3.0;
+                self.standins.goto = Some((ahead, false));
+            }
+            (true, 400) => {
+                let walked = self
+                    .standin_position(numbers[0])
+                    .map_or(0.0, |p| p.distance(self.standins.demo.from));
+                self.demo_check(walked > 1.5, &format!("walked {walked:.1} m with its locks"));
+                self.standin_demo_in_place(ids[0], "after the walk");
+                self.world.agent.flying = true;
+                self.world.agent.shift(Vec3::Z * 3.0);
+                self.standins.demo.from = self.standin_position(numbers[0]).unwrap_or_default();
+                let ahead = self.world.agent.position + self.world.agent.forward() * 3.0;
+                self.standins.goto = Some((ahead, false));
+            }
+            (true, 480) => self.standins.goto = None,
+            // stopped: a held pose waits while it is on the move
+            (true, 600) => {
+                let flown = self
+                    .standin_position(numbers[0])
+                    .map_or(0.0, |p| p.distance(self.standins.demo.from));
+                let up = self.world.agent.flying;
+                self.demo_check(up && flown > 1.5, &format!("flew {flown:.1} m with its locks"));
+                self.standin_demo_in_place(ids[0], "in flight");
+                self.world.agent.flying = false;
+            }
+            (true, 700) => {
+                self.standin_demo_in_place(ids[0], "after landing");
+                self.standin_menu_do(numbers[0], MenuAction::Dress);
+            }
+            (true, 750) => {
+                self.standin_demo_in_place(ids[0], "dressed again");
+                self.release_standin();
                 self.standin_save();
+                // where they are, for the second run
+                let places = self.standin_demo_places(ids[0]).unwrap_or_default();
+                let text = serde_json::to_string(&places).unwrap_or_default();
+                let written = self
+                    .standins
+                    .store
+                    .as_ref()
+                    .is_some_and(|p| std::fs::write(p.with_extension("places"), text).is_ok());
+                self.demo_check(written && places.len() == 3, "the places of the locks noted");
                 self.standin_open_poser(numbers[1]);
             }
-            (true, 260) => {
+            (true, 760) => {
                 // stand-in 2 plays something over fingers, face and a place
                 let adopted = self.adopt_standin(numbers[1]).is_ok();
                 let clip = self.standin_demo_grimace();
-                let plays = adopted && self.standin_play(clip).is_some();
-                self.demo_check(plays, "stand-in 2 plays");
+                // its rights are not known: warned first, played on the second
+                self.play_preview_animation(clip, true, true);
+                let held_back = self.world.standin_acting(&ids[1]).is_none();
+                self.demo_check(adopted && held_back, "stand-in 2 is warned before it plays");
+                self.play_preview_animation(clip, true, true);
+                let plays = self.world.standin_acting(&ids[1]).is_some();
+                self.demo_check(plays, "stand-in 2 plays on the second press");
             }
-            (true, 330) => {
+            (true, 830) => {
                 let posed = self.ik_editor.demo_standin_pose(
                     &self.world,
                     ids[1],
@@ -1471,7 +1566,7 @@ impl App {
                 );
                 self.demo_check(posed.is_some(), "stand-in 2 posed");
             }
-            (true, 390) => {
+            (true, 890) => {
                 // made in the same frame, so both ease into the stand together
                 self.standin_menu_do(numbers[1], MenuAction::ResetPose);
                 let idle = self.world.standin_acting(&ids[1]).is_none();
@@ -1480,7 +1575,7 @@ impl App {
                 let made = self.world.new_standin(false).is_ok();
                 self.demo_check(made, "a fresh stand-in beside the reset");
             }
-            (true, 520) => {
+            (true, 1020) => {
                 // the head and eyes turn by where each one stands: the eyes are
                 // left out, and the rest stays within hundredths, where a pose
                 // left on is off by tenths
@@ -1501,7 +1596,16 @@ impl App {
                 );
                 done = true;
             }
-            (false, 90) => self.standin_open_poser(numbers[0]),
+            (false, 90) => {
+                let noted = self
+                    .standins
+                    .store
+                    .as_ref()
+                    .and_then(|p| std::fs::read_to_string(p.with_extension("places")).ok());
+                self.standins.demo.places = noted.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+                self.standin_demo_in_place(ids[0], "after a restart");
+                self.standin_open_poser(numbers[0]);
+            }
             (false, 180) => {
                 let before = self.ik_editor.demo_standin_pose(&self.world, ids[0], &[], &[], &WATCH);
                 let after = self

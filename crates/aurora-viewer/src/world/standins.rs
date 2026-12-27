@@ -145,6 +145,8 @@ pub struct StandIn {
 pub struct StandIns {
     list: Vec<StandIn>,
     adopted: Option<u32>,
+    /// The animation whose play was last only warned of.
+    asked: Option<Uuid>,
     /// The logged-in avatar's movement state, while one is adopted.
     real: Option<AgentState>,
     /// Adopted when we left on a teleport: adopted again on arrival.
@@ -857,6 +859,7 @@ impl World {
     /// Back to the logged-in avatar; the stand-in stays as it was left.
     pub fn release_standin(&mut self) -> Option<u32> {
         let number = self.standins.adopted.take()?;
+        self.standins.asked = None;
         if let Some(real) = self.standins.real.take() {
             let mut driven = std::mem::replace(&mut self.agent, real);
             if let Some(index) = self.standins.position_of(number) {
@@ -942,6 +945,7 @@ impl World {
     /// stand to ease in. False, with nothing changed, when it is not here or
     /// is on the move.
     pub fn reset_standin_pose(&mut self, id: &Uuid) -> bool {
+        self.standins.asked = None;
         if self.standin_moving(id) {
             return false;
         }
@@ -1007,6 +1011,16 @@ impl World {
             self.set_standin_animation(index, ANIM_STAND);
         }
         true
+    }
+
+    /// What was warned of and not played, forgotten with the asking.
+    pub fn standin_take_asked(&mut self) -> Option<Uuid> {
+        self.standins.asked.take()
+    }
+
+    /// Warned of `animation`: the next play of it goes through.
+    pub fn standin_set_asked(&mut self, animation: Uuid) {
+        self.standins.asked = Some(animation);
     }
 
     /// The animation a stand-in was asked to play over its stand.

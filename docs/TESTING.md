@@ -5048,9 +5048,11 @@ That ignored test creates and removes its own isolated profile.
   `stress` keep nothing.
 - **`AURORA_DEMO_STANDINS=locks`, then `=locks-restore`**: a hand and a foot of
   a stand-in are locked and the other hand, foot and the hips dragged; the
-  locks are kept on disk. A second stand-in plays a motion, is posed, put back with Reset pose
-  and compared with one made as it is reset (the eyes aside). The second run drags the
-  hips of what was kept. Each log ends with `demo standins: PASS` or `FAIL`. A screenshot run of
+  locks are kept on disk. The locked one then walks, flies, lands and is dressed again,
+  and its locked joints must stay where they were. A second stand-in is warned, plays a motion
+  on the second press, is posed, put back with Start clean and compared with one made as it
+  is reset (the eyes aside). The second run compares the locked places with the first run's
+  and drags the hips of what was kept. Each log ends with `demo standins: PASS` or `FAIL`. A screenshot run of
   `locks` needs `AURORA_CAPTURE_FRAMES=2400`: at 1300 it can quit before the verdict.
 - **`AURORA_DEMO_STANDINS=walk|stress`**: from frame 600, stand-ins are
   made through the same calls as `/standin`. `walk` makes five, adopts the
