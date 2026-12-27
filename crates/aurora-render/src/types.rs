@@ -2982,6 +2982,9 @@ pub struct FrameParams {
     pub exposure_lock: bool,
     /// Distance bands, None when off: the main view's light by distance.
     pub bands: Option<DistanceBands>,
+    /// Read the depth at a grid of this many points a side back (depth_grid.rs),
+    /// 0 for no reading; answered a few frames later.
+    pub depth_grid: u32,
     /// Share of the tone mapped color over the exposed linear one on skies
     /// that are not classic (RenderTonemapMix, 0.7 in the Legacy Viewer).
     pub tonemap_mix: f32,

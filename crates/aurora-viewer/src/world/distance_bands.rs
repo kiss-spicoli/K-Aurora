@@ -16,6 +16,8 @@
 //! as KStorm's KSBands* are, with a window of its own (`ui::distance_bands`).
 //! The renderer does the shading (`aurora_render::DistanceBands`).
 
+pub mod auto;
+
 use aurora_render::DistanceBands as FrameBands;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -45,6 +47,11 @@ pub struct DistanceBands {
     pub show: bool,
     /// Use `inner` and `outer` instead of the draw distance's.
     pub manual_edges: bool,
+    /// Without `manual_edges`: take the edges from what the camera sees
+    /// (`auto`), not from the draw distance (Aurora's own).
+    pub from_scene: bool,
+    /// Points of the grid the scene is read at (`auto::POINTS`).
+    pub points: u32,
     pub inner: f32,
     pub outer: f32,
     /// Stops: -1 is half as bright. Near is Aurora's own: KStorm leaves it
@@ -73,6 +80,8 @@ impl Default for DistanceBands {
             enabled: false,
             show: false,
             manual_edges: false,
+            from_scene: false,
+            points: 25,
             inner: 2.5,
             outer: 12.5,
             near_exposure: 0.0,
@@ -108,13 +117,27 @@ fn gain(exposure: f32, tint: [f32; 3]) -> Vec3 {
 }
 
 impl DistanceBands {
-    /// Where Mid and Far start, metres from the camera.
-    pub fn edges(&self, draw_distance: f32) -> (f32, f32) {
+    /// The scene is to be read for the edges.
+    pub fn reads_scene(&self) -> bool {
+        self.enabled && self.from_scene && !self.manual_edges
+    }
+
+    /// Where Mid and Far start, metres from the camera. `found` is what the
+    /// scene gave (`auto::Finder::edges`).
+    pub fn edges(&self, draw_distance: f32, found: Option<(f32, f32)>) -> (f32, f32) {
         if self.manual_edges {
             let inner = within(self.inner, INNER_RANGE);
             let outer = within(self.outer, OUTER_RANGE).max(inner * MIN_EDGE_SPACING);
             return (inner, outer);
         }
+        match found {
+            Some(found) if self.from_scene => found,
+            _ => Self::rule_edges(draw_distance),
+        }
+    }
+
+    /// The edges by the draw distance.
+    pub fn rule_edges(draw_distance: f32) -> (f32, f32) {
         let distance = draw_distance.max(1.0);
         let root = distance.sqrt();
         (
@@ -137,11 +160,11 @@ impl DistanceBands {
     }
 
     /// What the frame draws: None while off.
-    pub fn frame(&self, draw_distance: f32) -> Option<FrameBands> {
+    pub fn frame(&self, draw_distance: f32, found: Option<(f32, f32)>) -> Option<FrameBands> {
         if !self.enabled {
             return None;
         }
-        let (inner, outer) = self.edges(draw_distance);
+        let (inner, outer) = self.edges(draw_distance, found);
         Some(FrameBands {
             inner,
             outer,
@@ -239,12 +262,12 @@ mod tests {
     fn automatic_edges_follow_the_draw_distance() {
         let bands = DistanceBands::default();
         for (distance, inner, outer) in [(128.0, 3.62, 18.10), (256.0, 5.12, 25.60), (1024.0, 10.24, 102.40)] {
-            let (i, o) = bands.edges(distance);
+            let (i, o) = bands.edges(distance, None);
             assert!(close(i, inner) && close(o, outer), "{distance}: {i} {o}");
         }
         // the two blends never overlap
         for distance in [8.0, 64.0, 512.0, 4096.0] {
-            let (i, o) = bands.edges(distance);
+            let (i, o) = bands.edges(distance, None);
             assert!(o / i >= FrameBands::EDGE_BLEND_RATIO.powi(2), "{distance}: {i} {o}");
         }
     }
@@ -257,15 +280,15 @@ mod tests {
             outer: 11.0,
             ..DistanceBands::default()
         };
-        assert_eq!(bands.edges(256.0), (10.0, 16.0));
+        assert_eq!(bands.edges(256.0, None), (10.0, 16.0));
     }
 
     #[test]
     fn off_draws_nothing_and_neutral_bands_leave_the_light() {
         let mut bands = DistanceBands::default();
-        assert!(bands.frame(256.0).is_none());
+        assert!(bands.frame(256.0, None).is_none());
         bands.enabled = true;
-        let frame = bands.frame(256.0).expect("on");
+        let frame = bands.frame(256.0, None).expect("on");
         assert_eq!(
             (frame.near_gain, frame.mid_gain, frame.far_gain, frame.water_gain),
             (Vec3::ONE, Vec3::ONE, Vec3::ONE, Vec3::ONE)
@@ -280,7 +303,7 @@ mod tests {
             near_tint: [1.0, 0.5, 1.0],
             ..DistanceBands::default()
         };
-        let near = bands.frame(256.0).expect("on").near_gain;
+        let near = bands.frame(256.0, None).expect("on").near_gain;
         assert!(close(near.x, 0.5) && close(near.y, 0.107) && close(near.z, 0.5), "{near}");
     }
 
@@ -293,7 +316,7 @@ mod tests {
             water_far_exposure: 1.0,
             ..DistanceBands::default()
         };
-        let water = bands.frame(256.0).expect("on").water_gain;
+        let water = bands.frame(256.0, None).expect("on").water_gain;
         assert!(close(water.x, 0.25) && close(water.y, 0.5) && close(water.z, 2.0), "{water}");
     }
 
@@ -315,7 +338,7 @@ mod tests {
             far_tint: [f32::NAN; 3],
             ..DistanceBands::default()
         };
-        let frame = bands.frame(256.0).expect("on");
+        let frame = bands.frame(256.0, None).expect("on");
         assert!(frame.inner > 0.0 && frame.outer.is_finite());
         assert!(frame.near_gain.is_finite() && frame.mid_gain.is_finite() && frame.far_gain.is_finite());
     }
@@ -337,7 +360,7 @@ mod tests {
                 rays_exposure: stops,
                 ..DistanceBands::default()
             }
-            .frame(256.0)
+            .frame(256.0, None)
             .expect("on")
             .rays_gain
         };
@@ -353,10 +376,25 @@ mod tests {
 
     #[test]
     fn the_half_demo_halves_mid_and_far_untinted() {
-        let frame = DistanceBands::demo("half").expect("demo").frame(256.0).expect("on");
+        let frame = DistanceBands::demo("half").expect("demo").frame(256.0, None).expect("on");
         for g in [frame.mid_gain, frame.far_gain] {
             assert!((g - glam::Vec3::splat(0.5)).abs().max_element() < 1e-4, "{g}");
         }
         assert!((frame.near_gain - glam::Vec3::ONE).abs().max_element() < 1e-4);
+    }
+
+    #[test]
+    fn the_scene_counts_only_in_its_own_way() {
+        let mut bands = DistanceBands::default();
+        let found = Some((4.0, 30.0));
+        assert_eq!(bands.edges(256.0, found), DistanceBands::rule_edges(256.0));
+        bands.from_scene = true;
+        assert_eq!(bands.edges(256.0, found), (4.0, 30.0));
+        assert_eq!(bands.edges(256.0, None), DistanceBands::rule_edges(256.0));
+        bands.manual_edges = true;
+        assert_eq!(bands.edges(256.0, found), (2.5, 12.5));
+        // an older file reads the way it had
+        let read: DistanceBands = serde_json::from_str(r#"{"enabled":true}"#).expect("read");
+        assert!(!read.from_scene && read.points == 25);
     }
 }

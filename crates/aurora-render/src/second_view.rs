@@ -270,6 +270,8 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
     params.film_job = None;
     params.film_dt = None;
     params.part_pick = None;
+    // the bands' distances are found from the window's own picture
+    params.depth_grid = 0;
     // focused for the window's camera
     params.dof = None;
     // (the window's alone: another copy of its pictures is not worth it)

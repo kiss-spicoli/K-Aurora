@@ -19,7 +19,7 @@ use egui::{RichText, Vec2};
 
 use super::widgets::{self, Floater};
 use crate::theme::Palette;
-use crate::world::distance_bands::{DistanceBands, EXPOSURE_RANGE, INNER_RANGE, OUTER_RANGE, RAYS_RANGE};
+use crate::world::distance_bands::{DistanceBands, EXPOSURE_RANGE, INNER_RANGE, OUTER_RANGE, RAYS_RANGE, auto};
 
 pub const WINDOW: &str = "distance_bands";
 
@@ -34,7 +34,14 @@ fn floats(c: [u8; 4]) -> [f32; 3] {
 }
 
 /// Draws the window; true when a setting changed.
-pub fn show(ctx: &egui::Context, p: &Palette, bands: &mut DistanceBands, open: &mut bool, draw_distance: f32) -> bool {
+pub fn show(
+    ctx: &egui::Context,
+    p: &Palette,
+    bands: &mut DistanceBands,
+    open: &mut bool,
+    draw_distance: f32,
+    found: Option<(f32, f32)>,
+) -> bool {
     if !*open {
         return false;
     }
@@ -46,12 +53,12 @@ pub fn show(ctx: &egui::Context, p: &Palette, bands: &mut DistanceBands, open: &
     floater.show(ctx, p, open, |ui| {
         crate::ui::scroll_area::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .show(ui, |ui| body(ui, p, bands, draw_distance));
+            .show(ui, |ui| body(ui, p, bands, draw_distance, found));
     });
     *bands != before
 }
 
-fn body(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance: f32) {
+fn body(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance: f32, found: Option<(f32, f32)>) {
     let slider = super::environment::slider;
     ui.label(RichText::new(aurora_i18n::tr!("distance-bands-about")).color(p.muted));
     ui.columns(2, |cols| {
@@ -64,12 +71,11 @@ fn body(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance
     });
     widgets::divider(ui, p);
     ui.add_enabled_ui(bands.enabled, |ui| {
-        let (inner, outer) = bands.edges(draw_distance);
+        let (inner, outer) = bands.edges(draw_distance, found);
         let text = aurora_i18n::tr!("distance-bands-edges", inner = format!("{inner:.1}"), outer = format!("{outer:.1}"));
         ui.label(RichText::new(text).color(p.muted));
         let was_manual = bands.manual_edges;
-        widgets::checkbox(ui, p, &mut bands.manual_edges, aurora_i18n::tr!("distance-bands-manual"))
-            .on_hover_text(aurora_i18n::tr!("distance-bands-manual-help"));
+        edges_way(ui, p, bands);
         if bands.manual_edges {
             // taken by hand from where the edges are now
             if !was_manual {
@@ -137,6 +143,40 @@ fn body(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance
     });
 }
 
+/// Where the edges come from: the draw distance, the scene or the two sliders.
+fn edges_way(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands) {
+    let names = [
+        aurora_i18n::tr!("distance-bands-from-draw"),
+        aurora_i18n::tr!("distance-bands-from-scene"),
+        aurora_i18n::tr!("distance-bands-from-hand"),
+    ];
+    let mut way = match (bands.manual_edges, bands.from_scene) {
+        (true, _) => 2,
+        (false, true) => 1,
+        (false, false) => 0,
+    };
+    ui.label(aurora_i18n::tr!("distance-bands-from"))
+        .on_hover_text(aurora_i18n::tr!("distance-bands-from-help"));
+    let options: Vec<(&str, bool)> = names.iter().map(|n| (&**n, false)).collect();
+    if widgets::segmented(ui, p, &mut way, &options) {
+        bands.manual_edges = way == 2;
+        if way != 2 {
+            bands.from_scene = way == 1;
+        }
+    }
+    if way != 1 {
+        return;
+    }
+    let labels: Vec<String> = auto::POINTS.iter().map(u32::to_string).collect();
+    let mut chosen = auto::POINTS.iter().position(|n| *n == auto::snap_points(bands.points)).unwrap_or(2);
+    ui.label(aurora_i18n::tr!("distance-bands-points"))
+        .on_hover_text(aurora_i18n::tr!("distance-bands-points-help"));
+    let options: Vec<(&str, bool)> = labels.iter().map(|n| (n.as_str(), false)).collect();
+    if widgets::segmented(ui, p, &mut chosen, &options) {
+        bands.points = auto::POINTS[chosen];
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,7 +195,15 @@ mod tests {
         let mut open = true;
         for _ in 0..3 {
             crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
-                assert!(!show(ui.ctx(), &p, &mut bands, &mut open, 256.0));
+                assert!(!show(ui.ctx(), &p, &mut bands, &mut open, 256.0, None));
+            }));
+        }
+        assert_eq!(bands, before);
+        (bands.manual_edges, bands.from_scene) = (false, true);
+        let before = bands;
+        for _ in 0..3 {
+            crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+                assert!(!show(ui.ctx(), &p, &mut bands, &mut open, 256.0, Some((4.0, 30.0))));
             }));
         }
         assert_eq!(bands, before);

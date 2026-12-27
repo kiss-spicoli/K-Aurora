@@ -3867,6 +3867,8 @@ pub(crate) struct Backend {
     gpu_cull: bool,
     /// Depth under the cursor (hover without waiting, clicks).
     depth_pick: crate::pick::DepthPick,
+    /// The depth at Distance Bands' grid of points (depth_grid.rs).
+    depth_grid: crate::depth_grid::GridReader,
     /// Faces drawn under a clicked pixel (drawn_pick.rs).
     drawn_pick: crate::drawn_pick::DrawnPick,
     pick_bounds: Option<pick_bounds::Cache>,
@@ -8738,6 +8740,7 @@ impl Backend {
             cull,
             gpu_cull,
             depth_pick,
+            depth_grid: Default::default(),
             drawn_pick,
             pick_bounds,
             part_pick,
@@ -15432,6 +15435,7 @@ impl Backend {
             stats,
             hover: self.depth_pick.latest(),
             picks: self.depth_pick.take_click_answers(),
+            depth_grid: self.depth_grid.take().map(Box::new),
             drawn: self.drawn_pick.take_answers(),
             part_pick: self.part_pick.take_answer(),
             cull: self.cull.last,
@@ -16677,6 +16681,7 @@ impl Backend {
         self.occlusion.harvest();
         self.cull.harvest();
         self.depth_pick.harvest();
+        self.depth_grid.harvest();
         self.depth_pick.harvest_clicks();
         self.drawn_pick.harvest();
         self.part_pick.harvest();
@@ -20886,6 +20891,26 @@ impl Backend {
                 bind_mesh(&mut pass, &self.groups.blend);
                 draw_receivers(&mut pass, &self.pipelines.pre_contact);
             }
+        }
+        // ---- Distance Bands' grid of depths: the prepass's, or the
+        // occlusion's where it holds the blended faces opaque to the eye too.
+        // Here, before the water and the see-through passes write any depth.
+        if f.depth_grid > 0 && f.photo_job.is_none() {
+            let depth = match &self.targets.ao_depth {
+                Some((_, view)) if blend_in_ao_depth => view,
+                _ => &self.targets.depth_ss,
+            };
+            self.depth_grid.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                depth,
+                f.depth_grid,
+                world_size,
+                unjittered_vp.inverse(),
+                Curvature::new(f.camera_pos, f.curvature),
+                f.camera_pos,
+            );
         }
         // ---- SSAO
         if let (true, Some(t)) = (self.targets.gtao_shown, &self.targets.gtao) {
@@ -25383,6 +25408,7 @@ impl Backend {
         self.occlusion.after_submit();
         self.cull.after_submit();
         self.depth_pick.after_submit();
+        self.depth_grid.after_submit();
         if let Some(st) = &self.st {
             st.after_submit();
         }

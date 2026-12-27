@@ -1351,6 +1351,8 @@ pub struct App {
     /// `AURORA_DEMO_BANDS`: used and edited in place of the saved distance
     /// bands, so nothing of the demo reaches the settings.
     demo_bands: Option<crate::world::distance_bands::DistanceBands>,
+    /// Distance bands' edges found from the scene, while that way is chosen.
+    band_finder: crate::world::distance_bands::auto::Finder,
     map_tiles: ui::map_tiles::MapTiles,
     /// Far terrain while it is on (app/far_terrain.rs).
     far_terrain: Option<Box<crate::far_terrain::FarTerrain>>,
@@ -3000,6 +3002,7 @@ impl App {
             worldmap_ui: Default::default(),
             region_tracker_ui: Default::default(),
             demo_bands: crate::world::distance_bands::demo_bands(),
+            band_finder: Default::default(),
             map_tiles: ui::map_tiles::MapTiles::new(),
             far_terrain: None,
             far_limits: None,
@@ -15865,6 +15868,29 @@ impl App {
             .zip(self.world.main_origin())
             .map(|(frame, main)| crate::scene::land_map::FarDrawn::new(frame, main, self.camera.position));
         let (sun_shadows, shadows_to_come) = sun_shadows(self.photo_shadow_quality(), &self.screen);
+        // Distance bands "from the scene": take the grid read back, and ask
+        // for the next one. Held over a photo, a film and a loading screen
+        let bands = self.demo_bands.unwrap_or(self.settings.distance_bands);
+        let read_back = gfx.renderer.take_depth_grid();
+        let depth_grid = if bands.reads_scene() {
+            let held = hold.is_some()
+                || photo_job.is_some()
+                || self.director_film_job().is_some()
+                || self.director.recording.is_some()
+                || self.tp_overlay.is_some()
+                || studio_view.is_some()
+                || gfx.renderer.vr_engaged();
+            if let Some(grid) = read_back.filter(|_| !held) {
+                let draw_distance = self.settings.own_draw_distance();
+                let readings = crate::world::distance_bands::auto::readings(&grid, Some(self.world.main_water_height()));
+                let rule = crate::world::distance_bands::DistanceBands::rule_edges(draw_distance);
+                self.band_finder.take(readings, grid.camera, draw_distance, rule);
+            }
+            self.band_finder.step(render_eye, dt, bands.points, held)
+        } else {
+            self.band_finder = Default::default();
+            0
+        };
         let mut fp = FrameParams {
             // (a window behind past the driver's budget, or on a card another
             // program keeps busy, pauses its 3D drawing: its 3D targets
@@ -16013,15 +16039,14 @@ impl App {
             fog_density: env.fog_density,
             exposure: self.photo_exposure(),
             exposure_lock: self.viewfinder_on() && self.snapshots.vf.ae_lock,
-            bands: self
-                .demo_bands
-                .unwrap_or(self.settings.distance_bands)
-                .frame(self.settings.own_draw_distance())
+            bands: bands
+                .frame(self.settings.own_draw_distance(), self.band_finder.edges())
                 // Show bands colours the window, never a film
                 .map(|mut bands| {
                     bands.show &= self.director.recording.is_none();
                     bands
                 }),
+            depth_grid,
             tonemap_mix: self.settings.tonemap_mix,
             sharpen: self.settings.sharpen,
             glow: self.settings.glow,
@@ -25942,8 +25967,9 @@ impl App {
                 }
                 let draw_distance = self.settings.own_draw_distance();
                 let demo = self.demo_bands.is_some();
+                let found = self.band_finder.edges();
                 let bands = self.demo_bands.as_mut().unwrap_or(&mut self.settings.distance_bands);
-                if ui::distance_bands::show(&ctx, &p, bands, &mut self.panels.distance_bands, draw_distance) && !demo {
+                if ui::distance_bands::show(&ctx, &p, bands, &mut self.panels.distance_bands, draw_distance, found) && !demo {
                     self.settings.save();
                 }
                 for wa in wm {
