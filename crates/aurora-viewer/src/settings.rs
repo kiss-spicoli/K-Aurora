@@ -2146,6 +2146,13 @@ pub struct Settings {
     pub projector_shadows: bool,
     /// Include lights worn by other residents (Preferences › Graphics).
     pub others_attached_lights: bool,
+    /// Keep first the local lights that light the camera's focus point most
+    /// (`Camera::focus_point`, else its look-at point: the avatar by default),
+    /// not those nearest the camera, when more are near than
+    /// `local_light_count` allows (Preferences › Graphics, "Put lights
+    /// on the camera focus first"). Off: the Legacy Viewer's order
+    /// (`scene::lights::select`).
+    pub light_priority_by_aim: bool,
     /// Local lights drawn at most, the nearest in view first (Preferences ›
     /// Graphics, "Maximum nearby lights"; the Legacy Viewer's
     /// RenderLocalLightCount). 0 to the 64 the renderer holds, where the
@@ -3529,6 +3536,7 @@ impl Default for Settings {
             shadow_quality: 3,
             projector_shadows: true,
             others_attached_lights: true,
+            light_priority_by_aim: false,
             local_light_count: crate::scene::lights::MAX_LIGHTS as u32,
             projector_shadow_limit: 2,
             contact_shadows: false,

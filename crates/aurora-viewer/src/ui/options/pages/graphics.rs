@@ -1224,6 +1224,11 @@ fn light(cx: &mut Cx) {
             tr!("ui-options-others-attached-lights-help"),
             &field!(others_attached_lights),
         );
+        cx.toggle(
+            tr!("ui-options-light-priority-by-aim"),
+            tr!("ui-options-light-priority-by-aim-help"),
+            &field!(light_priority_by_aim),
+        );
     });
     cx.group(tr!("ui-options-shadows"), |cx| {
         let p = cx.p;
