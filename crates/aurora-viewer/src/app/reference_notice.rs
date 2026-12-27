@@ -216,7 +216,8 @@ impl App {
             .zip(holding)
             .filter_map(|(h, is)| is.then_some(h.name()))
             .collect();
-        // at the top's middle: windows open at the sides. The full-frame
+        // over the windows, so that none hides it, and at the top's middle,
+        // where no window's title or buttons are when it opens. The full-frame
         // photo view has no bars, and the sign takes no press there
         let room = if opens {
             crate::ui::layout::work_area(ctx)
@@ -227,7 +228,7 @@ impl App {
         egui::Area::new(egui::Id::unique("reference_sign"))
             .pivot(egui::Align2::CENTER_TOP)
             .fixed_pos(room.center_top() + egui::vec2(0.0, 8.0))
-            .order(egui::Order::Middle)
+            .order(egui::Order::Foreground)
             .interactable(opens)
             .show(ctx, |ui| {
                 let shown = widgets::overlay(ui, p, egui::Margin::symmetric(10, 6), |ui| {
