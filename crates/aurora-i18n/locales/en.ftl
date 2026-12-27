@@ -18839,6 +18839,7 @@ standin-pose-export-hint = On a stand-in, Save writes the whole pose it shows.
 standin-pose-failed = This pose could not be applied to the stand-in.
 standin-play-warn-no-rights = You may not copy, change and pass on the animation { $name }. Once this stand-in has shown it, its poses cannot be saved until you right-click it, then Start clean. Press Play locally again to play it.
 standin-play-warn-unknown-rights = The rights of this animation are not known. Once this stand-in has shown it, its poses cannot be saved until you right-click it, then Start clean. Press Play locally again to play it.
+standin-one-at-a-time = A stand-in plays one animation at a time: only one of those chosen is played.
 standin-pose-reset = Every joint is back to the start, and nothing shown before counts any longer.
 standin-pose-not-reset = This stand-in cannot be put back now: it must be here and standing still. Nothing was changed.
 poser-standins-section = Stand-ins

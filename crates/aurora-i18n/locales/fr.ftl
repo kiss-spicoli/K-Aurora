@@ -18854,6 +18854,7 @@ standin-pose-export-hint = Sur une doublure, Enregistrer écrit toute la pose af
 standin-pose-failed = Cette pose n’a pas pu être appliquée à la doublure.
 standin-play-warn-no-rights = Vous ne pouvez pas à la fois copier, modifier et transmettre l’animation { $name }. Une fois que cette doublure l’aura montrée, ses poses ne pourront plus être enregistrées tant que vous n’aurez pas fait un clic droit dessus, puis « Repartir de zéro ». Appuyez de nouveau sur « Jouer localement » pour la jouer.
 standin-play-warn-unknown-rights = Les droits de cette animation ne sont pas connus. Une fois que cette doublure l’aura montrée, ses poses ne pourront plus être enregistrées tant que vous n’aurez pas fait un clic droit dessus, puis « Repartir de zéro ». Appuyez de nouveau sur « Jouer localement » pour la jouer.
+standin-one-at-a-time = Une doublure ne joue qu’une animation à la fois : une seule de celles choisies est jouée.
 standin-pose-reset = Toutes les articulations sont revenues au départ, et rien de ce qui a été montré avant ne compte plus.
 standin-pose-not-reset = Cette doublure ne peut pas repartir de zéro maintenant : elle doit être ici et immobile. Rien n’a été changé.
 poser-standins-section = Doublures

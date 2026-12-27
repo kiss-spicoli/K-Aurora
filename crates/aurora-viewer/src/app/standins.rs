@@ -759,9 +759,14 @@ impl App {
 
     /// A stand-in plays one animation at a time: of several chosen at once
     /// only the last is asked of it, so that none counts as shown unseen.
-    pub(super) fn standin_one_play(&self, actions: &mut Vec<InvAction>) {
-        if self.world.adopted_standin().is_some() {
-            keep_last_local_play(actions);
+    pub(super) fn standin_one_play(&mut self, actions: &mut Vec<InvAction>) {
+        if self.world.adopted_standin().is_none() {
+            return;
+        }
+        let chosen = actions.len();
+        keep_last_local_play(actions);
+        if actions.len() < chosen {
+            self.standin_say(aurora_i18n::tr!("standin-one-at-a-time"));
         }
     }
 
