@@ -559,7 +559,11 @@ impl App {
         let before = self.snapshots.reel.held.replace(id);
         match destination {
             Destination::Disk => self.photo_save_pixels((w, h), rgba, cutout),
-            Destination::Email => self.photo_postcard((w, h), rgba, cutout),
+            Destination::Email => {
+                if !self.photo_held_refusal(aurora_net::hold::WebUse::Postcard) {
+                    self.photo_postcard((w, h), rgba, cutout);
+                }
+            }
             // (the inventory: above; the profile takes the uploaded item)
             Destination::Inventory | Destination::Profile => {}
         }

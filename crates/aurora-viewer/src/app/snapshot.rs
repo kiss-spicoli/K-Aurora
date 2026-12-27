@@ -1550,7 +1550,7 @@ impl App {
     /// "Post" (LLPanelSnapshotProfile::onSend): the held photo or a new one.
     fn photo_to_profile(&mut self, renderer: &Renderer) {
         // (one already under way when a stand-in is adopted goes on)
-        if self.photo_busy() || !self.net.pass_web(aurora_net::hold::WebUse::ProfileUpload) {
+        if self.photo_busy() || self.photo_held_refusal(aurora_net::hold::WebUse::ProfileUpload) {
             return;
         }
         if let Some(held) = &self.snapshots.held {
@@ -1623,7 +1623,7 @@ impl App {
     /// "Send" (LLPanelSnapshotPostcard::onSend): the recipients checked
     /// first (PromptRecipientEmail), then the held photo or a new one.
     fn photo_to_postcard(&mut self, renderer: &Renderer) {
-        if self.photo_busy() {
+        if self.photo_busy() || self.photo_held_refusal(aurora_net::hold::WebUse::Postcard) {
             return;
         }
         if !aurora_net::postcard::valid_recipients(&self.snapshots.ui.postcard.to) {
@@ -1638,6 +1638,18 @@ impl App {
             return;
         }
         self.photo_job(Purpose::Postcard, renderer);
+    }
+
+    /// While a stand-in is adopted a photo is not sent in the avatar's name.
+    /// Said at every try, where the photo tools show their errors.
+    pub(super) fn photo_held_refusal(&mut self, what: aurora_net::hold::WebUse) -> bool {
+        if !self.net.held() {
+            return false;
+        }
+        let text = aurora_i18n::tr!("standin-not-sent", action = format!("{what:?}"));
+        self.snapshots.say(text.clone(), true);
+        self.photo_vf_error(&text);
+        true
     }
 
     /// Our full name, the sender's while "From" is empty

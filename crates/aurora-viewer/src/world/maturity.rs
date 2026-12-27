@@ -221,6 +221,17 @@ mod tests {
     }
 
     #[test]
+    fn a_request_never_asked_lets_the_waiting_teleport_go() {
+        let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.maturity.request(SIM_ACCESS_MATURE, SIM_ACCESS_PG);
+        world.maturity.hold(teleport(), Uuid::nil());
+        world.teleporting = true;
+        world.maturity_not_asked();
+        assert!(world.maturity.synced() && !world.maturity.holds_teleport());
+        assert!(!world.teleporting);
+    }
+
+    #[test]
     fn a_failed_request_reports_at_once_unless_already_in_sync() {
         let mut m = MaturityPreference::default();
         m.request(SIM_ACCESS_MATURE, SIM_ACCESS_PG);

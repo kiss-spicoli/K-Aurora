@@ -130,7 +130,7 @@ fn shipped(text: &str) -> String {
         if !["mod ", "pub mod ", "pub(crate) mod "].iter().any(|head| item.starts_with(head)) {
             kept.push_str(item);
             kept.push('\n');
-        } else if !item.ends_with(';') {
+        } else if item.ends_with('{') {
             lines.by_ref().take_while(|l| *l != "}").for_each(drop);
         }
     }
@@ -156,6 +156,16 @@ fn scan(folder: &Path, crates: &Path, found: &mut Vec<(String, usize)>) {
             }
         }
     }
+}
+
+#[test]
+fn only_a_test_block_is_left_out() {
+    for declared in ["mod x;", "mod x; // see the file", "mod x {}"] {
+        let text = format!("#[cfg(test)]\n{declared}\nfn post() {{}}\n}}\n");
+        assert!(shipped(&text).contains("fn post()"), "{declared}");
+    }
+    let text = "#[cfg(test)]\nmod x {\n    fn inside() {}\n}\nfn post() {}\n";
+    assert_eq!(shipped(text), "fn post() {}\n");
 }
 
 #[test]

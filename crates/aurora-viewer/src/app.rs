@@ -3542,11 +3542,11 @@ impl App {
             crate::demo::sim_extras::moderate(target, mute, &peers);
             return;
         }
-        // a stand-in's hold drops the request, and teleports wait for its
-        // answer: answer it as failed
+        // a stand-in's hold drops the request (and says so), and teleports
+        // wait for its answer: let them go
         if self.net.held() && matches!(cmd, NetCommand::SetMaturityPreference(_)) {
             self.net.send(cmd);
-            self.world.apply(NetEvent::MaturityPreference(None));
+            self.world.maturity_not_asked();
             return;
         }
         // AURORA_DEMO_MATURITY: the server agrees, keeps its value or fails
@@ -22575,7 +22575,7 @@ impl App {
                     self.inventory_over_photo(&ctx, &p, &mut a.landmark);
                     // the Build tools, while Edit is on
                     self.build_over_photo(&ctx, &p);
-                    self.standin_notes_over_photo(&ctx);
+                    self.standin_notes_over_photo(&ctx, &p);
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are, and

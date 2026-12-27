@@ -2192,6 +2192,17 @@ impl World {
     /// The server's answer about the preference: on a failure the teleport
     /// waiting for it ends and MaturityChangeError says what the server
     /// kept (reportPreferredMaturityError).
+    /// A preference a stand-in's hold kept from the server: the teleport
+    /// waiting for it is dropped, with nothing said about the server.
+    pub(crate) fn maturity_not_asked(&mut self) {
+        let held = self.maturity.holds_teleport();
+        self.maturity.answer(None);
+        if held {
+            self.teleporting = false;
+            self.tp_show_progress = false;
+        }
+    }
+
     fn on_maturity_answer(&mut self, result: Option<u8>) {
         let held = self.maturity.holds_teleport();
         if let maturity::Outcome::Failed { preferred, actual } = self.maturity.answer(result) {

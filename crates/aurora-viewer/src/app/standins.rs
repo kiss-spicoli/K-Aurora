@@ -18,9 +18,9 @@ use crate::world::standins::{Change, Refusal, STAND};
 /// How far a stand-in steps up (m above its feet), and how far ahead it
 /// looks for the next tread.
 const STEP_UP: f32 = 0.5;
+const STRIDE: f32 = 0.3;
 /// How long a message stays over the photo mode's full frame (s).
 const NOTE_SECONDS: f64 = 12.0;
-const STRIDE: f32 = 0.3;
 /// The line a walking stand-in feels ahead of it, from its feet up and
 /// forward at this angle (degrees) for the height of its body: the front of
 /// a capsule about this radius (m) wide, which is what a real avatar is.
@@ -854,7 +854,11 @@ impl App {
     }
 
     /// What stand-ins said lately, over the photo mode's full frame.
-    pub(super) fn standin_notes_over_photo(&mut self, ctx: &egui::Context) {
+    pub(super) fn standin_notes_over_photo(&mut self, ctx: &egui::Context, p: &Palette) {
+        // a photo with the interface does not take them in
+        if self.snapshots.capturing.is_some_and(|c| c.interface) {
+            return;
+        }
         let now = ctx.input(|i| i.time);
         self.standins.over_photo.retain(|(at, _)| now - at < NOTE_SECONDS);
         if self.standins.over_photo.is_empty() {
@@ -865,7 +869,7 @@ impl App {
             .anchor(egui::Align2::CENTER_TOP, [0.0, 64.0])
             .interactable(false)
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                widgets::overlay(ui, p, egui::Margin::symmetric(16, 10), |ui| {
                     ui.set_max_width(480.0);
                     for (_, text) in &self.standins.over_photo {
                         ui.label(text);
