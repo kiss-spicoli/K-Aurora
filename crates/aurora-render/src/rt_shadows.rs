@@ -4058,6 +4058,8 @@ struct GiU {
     prev_clip_from_clip: [[f32; 4]; 4],
     jitter_back: [f32; 4],
     fibers: [[f32; 4]; FIBER_SLOTS],
+    /// `TraceLight::bands`.
+    bands: [[f32; 4]; 4],
 }
 
 /// Last frame's clip position of what this frame draws at a clip position
@@ -9227,6 +9229,7 @@ impl RtShadows {
             fibers.copy_from_slice(&self.fibers);
         }
         let u = GiU {
+            bands: light.bands,
             clip_from_world: light.clip_from_world.to_cols_array_2d(),
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
             prev_clip_from_world: g.prev_clip_from_world.to_cols_array_2d(),

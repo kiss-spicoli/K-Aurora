@@ -472,11 +472,6 @@ fn dither_step(format: wgpu::TextureFormat) -> f32 {
 /// Where `PostU::auto_exposure` sits in the post uniforms.
 const POST_AUTO_EXPOSURE_OFFSET: u64 = std::mem::offset_of!(PostU, auto_exposure) as u64;
 
-/// Frames the automatic exposure meters before the distance bands may hold
-/// it, so a session that starts with them on does not hold an exposure that
-/// was never measured (KStorm's METER_FRAMES, indra/newview/ksbands.cpp).
-const BANDS_METER_FRAMES: u32 = 120;
-
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct GlowU {
@@ -4112,8 +4107,6 @@ pub(crate) struct Backend {
     prev_view_proj: Option<Mat4>,
     /// The last frame's camera, without the jitter, for the motion vectors.
     prev_motion_view: Option<MotionCamera>,
-    /// Frames drawn, up to `BANDS_METER_FRAMES`.
-    bands_metered: u32,
     frame_index: u64,
     /// Texture animation clock (tex_anim.rs) and its value for this frame.
     anim_clock: crate::tex_anim::AnimClock,
@@ -8837,7 +8830,6 @@ impl Backend {
             taa_jitter: glam::Vec2::ZERO,
             prev_view_proj: None,
             prev_motion_view: None,
-            bands_metered: 0,
             frame_index: 0,
             anim_clock,
             anim_now: [0; 4],
@@ -17929,7 +17921,7 @@ impl Backend {
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits);
         main.cam_up[3] = camera_water_level;
         if let Some(bands) = &f.bands {
-            // the bands' colours are never part of a photo
+            // the bands' colours are never part of a photo or a rendered film
             let show = snapshot.is_none() && f.photo_job.is_none() && f.film_job.is_none();
             [main.band_edges, main.band_mid, main.band_far, main.band_water, main.band_near] = bands.uniform(show);
             main.band_origin = main.camera_pos;
@@ -18965,7 +18957,7 @@ impl Backend {
             let photo = (f.photo_tile != Mat4::IDENTITY).then(|| photo_part(f.photo_tile));
             let context = f.photo_context == crate::types::PhotoContext::Use;
             self.gtao
-                .write(&self.queue, t, f.proj, reproj, intensity, frame, normals, photo, context);
+                .write(&self.queue, t, f.proj, reproj, intensity, frame, normals, photo, context, traced_bands);
         } else if self.targets.ao.is_some() {
             let samples = if self.settings.ssao >= 2 { 16.0 } else { 8.0 };
             let u = SsaoU {
@@ -23863,11 +23855,6 @@ impl Backend {
         // ---- automatic exposure, from the resolved scene and the glow of
         // the last frame, into the post uniforms the glow, the bloom and the
         // tone mapping read
-        // Distance bands change the light it meters, and it would undo them
-        // over the whole picture, local lights included: held while they are
-        // on, once it has had some frames to measure the scene.
-        self.bands_metered = (self.bands_metered + 1).min(BANDS_METER_FRAMES);
-        let bands_hold = f.bands.is_some() && self.bands_metered >= BANDS_METER_FRAMES;
         mark(&mut encoder, MARK_EXPOSURE_BEGIN);
         let eased = self.exposure.encode(
             &self.queue,
@@ -23882,12 +23869,14 @@ impl Backend {
                 // without HDR there is none to keep)
                 // (a film's own frame measures itself; the window's frames
                 // between them would drag it along their clock)
-                hold: ((snapshot.is_some() || f.film_job.is_some()) && f.film_dt.is_none() || f.exposure_lock || f.cutout || bands_hold)
+                hold: ((snapshot.is_some() || f.film_job.is_some()) && f.film_dt.is_none() || f.exposure_lock || f.cutout)
                     && self.settings.hdr,
                 film_dt: f.film_dt,
                 steady_dark: self.settings.exposure_steady_dark,
                 glow: self.glow_drawn,
                 scale: post.exposure,
+                bands: traced_bands,
+                view_from_clip: f.proj.inverse(),
             },
             &self.post_buffer,
             POST_AUTO_EXPOSURE_OFFSET,

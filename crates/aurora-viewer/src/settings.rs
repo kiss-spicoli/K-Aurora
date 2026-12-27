@@ -5168,6 +5168,18 @@ impl Settings {
         }
     }
 
+    /// The draw distance the user chose, whatever a photo's quality, the
+    /// steps after a teleport or Autotune hold the live one at.
+    pub(crate) fn own_draw_distance(&self) -> f32 {
+        let mut distance = self.photo_held.as_ref().map_or(self.draw_distance, |held| held.user_values(self).0.draw_distance);
+        if let Some(steps) = self.draw_stepping
+            && distance == steps.step
+        {
+            distance = steps.user;
+        }
+        self.autotune_hold.map_or(distance, |hold| hold.own_draw_distance(distance))
+    }
+
     /// The values the viewer holds for a while (a photo's quality, the draw
     /// distance steps, Autotune) given back, and the holds let go of: for a
     /// copy.
