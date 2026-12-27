@@ -37,6 +37,11 @@ struct Params {
     band_near: vec4<f32>,
     band_mid: vec4<f32>,
     band_far: vec4<f32>,
+    // the water's own brightness in Near, Mid and Far (`band_water`)
+    band_water: vec4<f32>,
+    // xyz the world's up in view space, w the camera's height over the water
+    // (0 or less: no water seen from above)
+    water: vec4<f32>,
     // clip to view space, for a pixel's distance from the camera
     view_from_clip: mat4x4<f32>,
 };
@@ -60,19 +65,40 @@ fn lum(c: vec3<f32>) -> f32 {
 }
 
 // What the distance bands multiplied the pixel at `uv` by (common.wgsl
-// `band_gain`; no depth: the sky, in Far). The exposure meters the picture
-// without it, or it would undo the bands.
+// `band_gain` and `band_water_gain`). The exposure meters the picture without
+// it, or it would undo the bands. Water writes no depth: where the pixel's ray
+// meets the water before any surface, the water's distance counts, and where
+// it meets neither, the sky's Far.
 fn band_gain(uv: vec2<f32>) -> vec3<f32> {
     let size = textureDimensions(depth);
     let d = textureLoad(depth, min(vec2<u32>(uv * vec2<f32>(size)), size - vec2<u32>(1u)), 0);
-    if (d <= 0.0) {
+    let ndc = uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    // (any depth in front of the camera: the ray's direction)
+    let on_ray = p.view_from_clip * vec4<f32>(ndc, select(0.5, d, d > 0.0), 1.0);
+    let at = on_ray.xyz / on_ray.w;
+    var far = -1.0;
+    if (d > 0.0) {
+        far = length(at);
+    }
+    var sea = false;
+    let down = dot(p.water.xyz, normalize(at));
+    if (p.water.w > 0.0 && down < 0.0) {
+        let t = p.water.w / -down;
+        if (far < 0.0 || t < far) {
+            far = t;
+            sea = true;
+        }
+    }
+    if (far < 0.0) {
         return p.band_far.rgb;
     }
-    let v = p.view_from_clip * vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), d, 1.0);
-    let far = length(v.xyz / v.w);
     let e = p.band_edges;
     let w = vec2<f32>(smoothstep(e.x, e.y, far), smoothstep(e.z, e.w, far));
-    return mix(mix(p.band_near.rgb, p.band_mid.rgb, w.x), p.band_far.rgb, w.y);
+    var gain = mix(mix(p.band_near.rgb, p.band_mid.rgb, w.x), p.band_far.rgb, w.y);
+    if (sea) {
+        gain *= mix(mix(p.band_water.x, p.band_water.y, w.x), p.band_water.z, w.y);
+    }
+    return gain;
 }
 
 // The luminance of one cell of the grid (luminanceF.glsl).

@@ -6448,8 +6448,8 @@ both open states and the selection count. Capture at frame 620.
   their own brightness; `AURORA_DEMO_BANDS_RAYS=<-2..2>` sets it in stops
   (the window's Sun and moon rays slider, 0 by default). Nothing is saved. Local lights keep their brightness. The water
   surface follows (its own brightness by band stays at 0). Clouds,
-  particles and weather do not follow the bands yet. The exposure is held, so
-  compare with a launch without the variable.
+  particles and weather do not follow the bands yet. The exposure meters the picture
+  without the bands, so they do not move it.
 - **`AURORA_DEMO_PROJECTOR=1|point`**: four lights, three of them
   projectors: a white projector facing a wall at 4.5 m, which projects
   the demo image (four colour quarters around a white disc), with

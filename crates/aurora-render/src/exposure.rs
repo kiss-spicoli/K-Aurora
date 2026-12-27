@@ -118,6 +118,9 @@ struct ExposureU {
     c: [f32; 4],
     /// Distance bands, as `gtao.rs` `GtaoU::bands`.
     bands: [[f32; 4]; 4],
+    band_water: [f32; 4],
+    /// The world's up in view space, then the camera's height over water.
+    water: [f32; 4],
     /// Clip to view space, for a pixel's distance from the camera.
     view_from_clip: [[f32; 4]; 4],
 }
@@ -152,6 +155,9 @@ pub(crate) struct FrameExposure {
     /// projection, inverted.
     pub(crate) bands: [[f32; 4]; 4],
     pub(crate) view_from_clip: glam::Mat4,
+    /// The water's own brightness in the bands, and `ExposureU::water`.
+    pub(crate) band_water: [f32; 4],
+    pub(crate) water: [f32; 4],
 }
 
 pub(crate) struct Exposure {
@@ -377,6 +383,8 @@ impl Exposure {
             c: [f.scale, 0.0, 0.0, 0.0],
             bands: f.bands,
             view_from_clip: f.view_from_clip.to_cols_array_2d(),
+            band_water: f.band_water,
+            water: f.water,
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&u));
         {
@@ -410,7 +418,7 @@ mod tests {
     /// reads the whole exposure where the shader writes it (`state[3]`).
     #[test]
     fn dlss_reads_the_whole_exposure_where_the_shader_writes_it() {
-        assert_eq!(std::mem::size_of::<ExposureU>(), 3 * 16 + 4 * 16 + 64);
+        assert_eq!(std::mem::size_of::<ExposureU>(), 3 * 16 + 4 * 16 + 2 * 16 + 64);
         assert_eq!(STATE_WHOLE_OFFSET, 3 * 4);
         let shader = include_str!("shaders/exposure.wgsl");
         assert!(shader.contains("c: vec4<f32>,"));
