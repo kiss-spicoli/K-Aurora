@@ -1,8 +1,9 @@
 //! The Calibration Reference says that it is on: a sign over the world while it
 //! is, a notice when it goes on and off, and when the photo quality, Autotune
-//! or the draw distance stepping start to change the view under it. What this
-//! computer cannot do of it is named in the notice, the About page and the bug
-//! report.
+//! or the draw distance stepping start to change the view under it. The sign
+//! also says when a setting or the sky was changed by hand. What this computer
+//! cannot do of the Reference, at the view's present size, is named in the
+//! notice, the About page and the bug report.
 
 use super::*;
 use crate::settings::autotune::Tuned;
@@ -41,7 +42,8 @@ pub(super) struct Caps {
 impl Caps {
     fn of(renderer: &Renderer) -> Caps {
         let caps = Caps {
-            exact_order: renderer.blend_exact_supported(),
+            // (what the draw path decides, at the view's present size)
+            exact_order: renderer.blend_exact_here(),
             probe_slots: renderer.fitted_probe_slots(ASKS.probes),
             anisotropy: renderer.anisotropy_supported(),
         };
@@ -109,36 +111,96 @@ impl Holder {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Event {
-    On,
+    /// Switched on, with what this computer cannot do of it.
+    On(Vec<&'static str>),
     Off,
     Started(Holder),
+    /// More that it cannot do, found later (the view grew).
+    Lacking(Vec<&'static str>),
 }
 
-/// What was so the frame before. The first frame says nothing: a viewer that
-/// starts with the Reference on has not switched it.
+/// Frames after switching on before anything is judged: the Reference's
+/// settings reach the renderer's targets and the sky first.
+const SETTLE: u32 = 5;
+
+/// What was so before, and what has been said since the Reference went on. The
+/// first frame says nothing: a viewer that starts with the Reference on has not
+/// switched it.
 #[derive(Default)]
-pub(super) struct Tracker(Option<(bool, [bool; 3])>);
+pub(super) struct Tracker {
+    /// On or off, and which of [`HOLDERS`] were last seen changing the view.
+    last: Option<(bool, [bool; 3])>,
+    /// Frames since it went on.
+    age: u32,
+    /// The notice of switching on is still to give.
+    announce: bool,
+    /// What it cannot do that was said (each once a time it is on).
+    told: Vec<&'static str>,
+    /// Autotune climbs and lowers again and again: said once a time it is on.
+    autotune_told: bool,
+}
 
 impl Tracker {
-    /// `holding`: which of [`HOLDERS`] change the view now.
-    pub(super) fn update(&mut self, on: bool, holding: [bool; 3]) -> Vec<Event> {
-        let now = (on, if on { holding } else { [false; 3] });
-        let Some((was_on, held)) = self.0.replace(now) else {
+    /// `holding`: which of [`HOLDERS`] change the view now. `lacking`: what
+    /// this computer cannot do at the view's size now; None while that size
+    /// is not the view's (a picture being taken).
+    pub(super) fn update(&mut self, on: bool, holding: [bool; 3], lacking: Option<Vec<&'static str>>) -> Vec<Event> {
+        let Some((was_on, mut held)) = self.last else {
+            self.last = Some((on, if on { holding } else { [false; 3] }));
+            self.autotune_told = on && holding[1];
             return Vec::new();
         };
         let mut out = Vec::new();
         if on != was_on {
-            out.push(if on { Event::On } else { Event::Off });
+            self.age = 0;
+            self.announce = on;
+            self.told.clear();
+            self.autotune_told = false;
+            held = [false; 3];
+            self.last = Some((on, held));
+            if !on {
+                out.push(Event::Off);
+            }
+        }
+        if !on {
+            return out;
+        }
+        self.age = self.age.saturating_add(1);
+        if self.age < SETTLE {
+            return out;
+        }
+        if let Some(lacking) = lacking {
+            let new: Vec<_> = lacking.into_iter().filter(|k| !self.told.contains(k)).collect();
+            self.told.extend(&new);
+            if std::mem::take(&mut self.announce) {
+                out.push(Event::On(new));
+            // (started with the Reference on: what it lacked from the first
+            // is as silent as the rest of that start)
+            } else if !new.is_empty() && self.age > SETTLE {
+                out.push(Event::Lacking(new));
+            }
+        }
+        if self.announce {
+            return out;
         }
         // (switched on just now, whatever runs already is said too)
-        for ((holder, is), was) in HOLDERS.into_iter().zip(now.1).zip(held) {
+        for ((holder, is), was) in HOLDERS.into_iter().zip(holding).zip(held) {
             if is && !was {
+                if holder == Holder::Autotune && std::mem::replace(&mut self.autotune_told, true) {
+                    continue;
+                }
                 out.push(Event::Started(holder));
             }
         }
+        self.last = Some((on, holding));
         out
+    }
+
+    /// Whether the Reference has been on long enough to be judged.
+    pub(super) fn settled(&self) -> bool {
+        self.age >= SETTLE || self.last.is_none_or(|(on, _)| !on)
     }
 }
 
@@ -153,34 +215,144 @@ fn autotune_changes(s: &crate::settings::Settings) -> bool {
     s.autotune_hold.as_ref().is_some_and(|h| h.shown(s) != Tuned::read(s))
 }
 
-impl App {
-    fn reference_holding(&self) -> [bool; 3] {
-        [
-            self.settings.photo_held.is_some(),
-            autotune_changes(&self.settings),
-            self.settings.draw_stepping.is_some(),
-        ]
-    }
+/// Which of [`HOLDERS`] change the view now.
+fn holding(s: &crate::settings::Settings) -> [bool; 3] {
+    [s.photo_held.is_some(), autotune_changes(s), s.draw_stepping.is_some()]
+}
 
+/// What the sign names on its second line: the holders, then the person's own
+/// changes (a setting or a sky).
+fn changed_names(holding: [bool; 3], own: bool) -> Vec<&'static str> {
+    HOLDERS
+        .into_iter()
+        .zip(holding)
+        .filter_map(|(h, is)| is.then_some(h.name()))
+        .chain(own.then_some("reference-sign-own"))
+        .collect()
+}
+
+/// Gap between the sign and the edge of its room.
+const EDGE: f32 = 8.0;
+
+/// The sign's top left corner: the first of a few places along the room's edges
+/// where it covers no window; None where there is no such place.
+fn free_place(room: egui::Rect, size: egui::Vec2, windows: &[egui::Rect]) -> Option<egui::Pos2> {
+    let inner = room.shrink(EDGE);
+    let (left, top) = (inner.left(), inner.top());
+    let (right, bottom) = (inner.right() - size.x, inner.bottom() - size.y);
+    let (middle_x, middle_y) = (inner.center().x - size.x / 2.0, inner.center().y - size.y / 2.0);
+    [
+        egui::pos2(middle_x, top),
+        egui::pos2(left, top),
+        egui::pos2(right, top),
+        egui::pos2(middle_x, bottom),
+        egui::pos2(left, bottom),
+        egui::pos2(right, bottom),
+        egui::pos2(left, middle_y),
+        egui::pos2(right, middle_y),
+    ]
+    .into_iter()
+    .find(|at| {
+        let sign = egui::Rect::from_min_size(*at, size);
+        !windows.iter().any(|w| w.intersects(sign))
+    })
+}
+
+/// The windows on screen, as they were drawn last.
+fn window_rects(ctx: &egui::Context, sign: egui::Id) -> Vec<egui::Rect> {
+    let screen = ctx.content_rect();
+    ctx.memory(|m| {
+        m.areas()
+            .visible_layer_ids()
+            .iter()
+            .filter(|l| l.order == egui::Order::Middle && l.id != sign)
+            .filter_map(|l| m.area_rect(l.id))
+            // (a layer over the whole screen is no window)
+            .filter(|r| !r.contains_rect(screen))
+            .collect()
+    })
+}
+
+/// Draws the sign; true when it was pressed. Nothing while the interface is
+/// hidden (mouselook too). Over the windows while it covers none, under them
+/// where no place is free, so that it never keeps the user from a button.
+fn reference_sign(ctx: &egui::Context, p: &Palette, room: egui::Rect, changed: &[&'static str], opens: bool) -> bool {
+    if widgets::interface_hidden(ctx) {
+        return false;
+    }
+    let id = egui::Id::unique("reference_sign");
+    let size = ctx.memory(|m| m.area_rect(id)).map_or(egui::vec2(220.0, 30.0), |r| r.size());
+    let place = free_place(room, size, &window_rects(ctx, id));
+    let order = if place.is_some() {
+        egui::Order::Foreground
+    } else {
+        egui::Order::Background
+    };
+    let at = place.unwrap_or_else(|| egui::pos2(room.center().x - size.x / 2.0, room.top() + EDGE));
+    let mut pressed = false;
+    egui::Area::new(id).fixed_pos(at).order(order).interactable(opens).show(ctx, |ui| {
+        let shown = widgets::overlay(ui, p, egui::Margin::symmetric(10, 6), |ui| {
+            let version = crate::looks::REFERENCE_VERSION;
+            let title = aurora_i18n::tr!("reference-sign", version = version);
+            ui.add(
+                egui::Label::new(egui::RichText::new(title).size(12.0).color(p.ink))
+                    .selectable(false)
+                    .extend(),
+            );
+            if !changed.is_empty() {
+                let what = names(changed);
+                let line = aurora_i18n::tr!("reference-sign-changed", what = what);
+                ui.add(
+                    egui::Label::new(egui::RichText::new(line).size(12.0).color(p.muted))
+                        .selectable(false)
+                        .extend(),
+                );
+            }
+        });
+        if opens {
+            pressed = shown
+                .response
+                .interact(egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(aurora_i18n::tr!("reference-sign-hint"))
+                .clicked();
+        }
+    });
+    pressed
+}
+
+impl App {
     /// The settings of the Reference this computer cannot do.
     pub(super) fn reference_skipped(renderer: &Renderer) -> Vec<&'static str> {
         skipped(Caps::of(renderer))
     }
 
-    /// Each frame: the notices of what changed since the last one.
+    /// Each frame: the notices of what changed since the last one, and whether
+    /// the user has changed the Reference.
     pub(super) fn reference_notices(&mut self, renderer: &Renderer) {
         let on = crate::looks::reference_on(&self.settings);
-        let holding = self.reference_holding();
-        for event in self.reference_tracker.update(on, holding) {
+        let lacking = (on && self.snapshots.capturing.is_none()).then(|| Self::reference_skipped(renderer));
+        let events = self.reference_tracker.update(on, holding(&self.settings), lacking);
+        // (the comparison writes the settings out: a few times a second)
+        if !on || !self.reference_tracker.settled() {
+            self.reference_own = (false, None);
+        } else if self.reference_own.1.is_none_or(|at| at.elapsed() >= Duration::from_millis(250)) {
+            let own = self.reference_state() == reference_state::ReferenceState::Based;
+            self.reference_own = (own, Some(Instant::now()));
+        }
+        for event in events {
+            let changed = || aurora_i18n::tr!("reference-changed-title").to_string();
+            let skipped_line = |lacking: &[&'static str]| {
+                let settings = names(lacking);
+                aurora_i18n::tr!("reference-on-skipped", settings = settings).to_string()
+            };
             let (title, body) = match event {
-                Event::On => {
+                Event::On(lacking) => {
                     let version = crate::looks::REFERENCE_VERSION;
                     let mut body = aurora_i18n::tr!("reference-on-body").to_string();
-                    let lacking = Self::reference_skipped(renderer);
                     if !lacking.is_empty() {
-                        let settings = names(&lacking);
                         let space = aurora_i18n::text("reference-sentence-separator");
-                        body = format!("{body}{space}{}", aurora_i18n::tr!("reference-on-skipped", settings = settings));
+                        body = format!("{body}{space}{}", skipped_line(&lacking));
                     }
                     (aurora_i18n::tr!("reference-on-title", version = version).to_string(), body)
                 }
@@ -188,10 +360,8 @@ impl App {
                     aurora_i18n::tr!("reference-off-title").to_string(),
                     aurora_i18n::tr!("reference-off-body").to_string(),
                 ),
-                Event::Started(holder) => (
-                    aurora_i18n::tr!("reference-changed-title").to_string(),
-                    aurora_i18n::text(holder.started()).to_string(),
-                ),
+                Event::Started(holder) => (changed(), aurora_i18n::text(holder.started()).to_string()),
+                Event::Lacking(lacking) => (aurora_i18n::tr!("reference-lacking-title").to_string(), skipped_line(&lacking)),
             };
             self.world.notifications.push(
                 crate::world::notifications::Kind::Info,
@@ -207,50 +377,17 @@ impl App {
     /// (`opens` false), which does not draw that window.
     pub(super) fn show_reference_sign(&mut self, ctx: &egui::Context, p: &Palette, opens: bool) {
         let in_photo = self.snapshots.capturing.is_some_and(|c| c.interface);
-        if !crate::looks::reference_on(&self.settings) || in_photo || widgets::interface_hidden(ctx) {
+        if !crate::looks::reference_on(&self.settings) || in_photo {
             return;
         }
-        let holding = self.reference_holding();
-        let changed: Vec<&str> = HOLDERS
-            .into_iter()
-            .zip(holding)
-            .filter_map(|(h, is)| is.then_some(h.name()))
-            .collect();
-        // over the windows, so that none hides it, and at the top's middle,
-        // where no window's title or buttons are when it opens. The full-frame
-        // photo view has no bars, and the sign takes no press there
+        let changed = changed_names(holding(&self.settings), self.reference_own.0);
+        // the full-frame photo view has no bars
         let room = if opens {
             crate::ui::layout::work_area(ctx)
         } else {
             ctx.content_rect()
         };
-        let mut pressed = false;
-        egui::Area::new(egui::Id::unique("reference_sign"))
-            .pivot(egui::Align2::CENTER_TOP)
-            .fixed_pos(room.center_top() + egui::vec2(0.0, 8.0))
-            .order(egui::Order::Foreground)
-            .interactable(opens)
-            .show(ctx, |ui| {
-                let shown = widgets::overlay(ui, p, egui::Margin::symmetric(10, 6), |ui| {
-                    let version = crate::looks::REFERENCE_VERSION;
-                    let title = aurora_i18n::tr!("reference-sign", version = version);
-                    ui.add(egui::Label::new(egui::RichText::new(title).size(12.0).color(p.ink)).selectable(false).extend());
-                    if !changed.is_empty() {
-                        let what = names(&changed);
-                        let line = aurora_i18n::tr!("reference-sign-changed", what = what);
-                        ui.add(egui::Label::new(egui::RichText::new(line).size(12.0).color(p.muted)).selectable(false).extend());
-                    }
-                });
-                if opens {
-                    pressed = shown
-                        .response
-                        .interact(egui::Sense::click())
-                        .on_hover_cursor(egui::CursorIcon::PointingHand)
-                        .on_hover_text(aurora_i18n::tr!("reference-sign-hint"))
-                        .clicked();
-                }
-            });
-        if pressed {
+        if reference_sign(ctx, p, room, &changed, opens) {
             widgets::open_floater(&self.egui_ctx, "aurora_looks", &mut self.panels.looks);
         }
     }
@@ -297,31 +434,150 @@ mod tests {
         assert_eq!(skipped(Caps { probe_slots: 96, ..ALL }), ["ui-options-probe-count"]);
     }
 
+    /// Frames until what was switched is judged.
+    fn settle(t: &mut Tracker, on: bool, holding: [bool; 3], lacking: &[&'static str]) -> Vec<Event> {
+        (0..SETTLE).flat_map(|_| t.update(on, holding, Some(lacking.to_vec()))).collect()
+    }
+
     #[test]
     fn switching_is_said_once_and_a_start_with_it_on_is_not() {
         let none = [false; 3];
         let mut t = Tracker::default();
-        assert!(t.update(true, none).is_empty());
-        assert!(t.update(true, none).is_empty());
-        assert_eq!(t.update(false, none), [Event::Off]);
-        assert_eq!(t.update(true, none), [Event::On]);
+        assert!(settle(&mut t, true, none, &[]).is_empty());
+        assert!(settle(&mut t, true, none, &[]).is_empty());
+        assert_eq!(t.update(false, none, None), [Event::Off]);
+        assert_eq!(settle(&mut t, true, none, &[]), [Event::On(vec![])]);
+        assert!(settle(&mut t, true, none, &[]).is_empty());
     }
 
     #[test]
     fn what_starts_under_the_reference_is_said_and_not_what_runs_without_it() {
         let photo = [true, false, false];
         let mut t = Tracker::default();
-        t.update(false, [false; 3]);
-        assert!(t.update(false, photo).is_empty());
+        t.update(false, [false; 3], None);
+        assert!(t.update(false, photo, None).is_empty());
         // switched on while it already runs
-        assert_eq!(t.update(true, photo), [Event::On, Event::Started(Holder::PhotoQuality)]);
-        assert!(t.update(true, photo).is_empty());
         assert_eq!(
-            t.update(true, [true, true, true]),
+            settle(&mut t, true, photo, &[]),
+            [Event::On(vec![]), Event::Started(Holder::PhotoQuality)]
+        );
+        assert!(t.update(true, photo, Some(vec![])).is_empty());
+        assert_eq!(
+            t.update(true, [true, true, true], Some(vec![])),
             [Event::Started(Holder::Autotune), Event::Started(Holder::DrawStepping)]
         );
-        assert!(t.update(true, [false; 3]).is_empty());
-        assert_eq!(t.update(true, photo), [Event::Started(Holder::PhotoQuality)]);
+        assert!(t.update(true, [false; 3], Some(vec![])).is_empty());
+        assert_eq!(t.update(true, photo, Some(vec![])), [Event::Started(Holder::PhotoQuality)]);
+    }
+
+    #[test]
+    fn autotune_already_running_is_said_once_each_time_the_reference_is_on() {
+        let autotune = [false, true, false];
+        let mut t = Tracker::default();
+        t.update(false, autotune, None);
+        let said = [Event::On(vec![]), Event::Started(Holder::Autotune)];
+        assert_eq!(settle(&mut t, true, autotune, &[]), said);
+        // it gives back, then lowers again
+        assert!(t.update(true, [false; 3], Some(vec![])).is_empty());
+        assert!(t.update(true, autotune, Some(vec![])).is_empty());
+        t.update(false, autotune, None);
+        assert_eq!(settle(&mut t, true, autotune, &[]), said);
+    }
+
+    #[test]
+    fn what_the_view_grows_out_of_is_said_once() {
+        let order = "ui-options-blend-order";
+        let mut t = Tracker::default();
+        t.update(false, [false; 3], None);
+        assert_eq!(settle(&mut t, true, [false; 3], &[]), [Event::On(vec![])]);
+        // while a picture is taken the size is not the view's
+        assert!(t.update(true, [false; 3], None).is_empty());
+        assert_eq!(t.update(true, [false; 3], Some(vec![order])), [Event::Lacking(vec![order])]);
+        assert!(t.update(true, [false; 3], Some(vec![])).is_empty());
+        assert!(t.update(true, [false; 3], Some(vec![order])).is_empty());
+    }
+
+    #[test]
+    fn the_draw_distance_steps_change_the_view() {
+        let mut s = crate::settings::Settings::default();
+        assert_eq!(holding(&s), [false; 3]);
+        s.draw_stepping = Some(crate::settings::draw_stepping::Stepping {
+            user: 128.0,
+            step: 32.0,
+            next: Instant::now(),
+        });
+        assert_eq!(holding(&s), [false, false, true]);
+        assert_eq!(
+            changed_names(holding(&s), true),
+            ["ui-options-draw-distance-stepping", "reference-sign-own"]
+        );
+    }
+
+    #[test]
+    fn autotune_values_kept_under_the_reference_stay_a_change() {
+        let mut s = crate::settings::Settings::default();
+        crate::looks::set_reference(&mut s, true);
+        assert!(!crate::looks::changed_from_reference(&s));
+        let mut hold = crate::settings::autotune::Hold::new(&s);
+        let mut lower = Tuned::read(&s);
+        lower.draw_distance -= 32.0;
+        lower.max_avatars -= 2;
+        hold.write(&mut s, lower);
+        // "Keep these settings" lets the hold go and leaves the values
+        s.autotune_hold = None;
+        assert!(crate::looks::changed_from_reference(&s));
+    }
+
+    #[test]
+    fn the_sign_takes_a_free_place_and_none_over_a_window() {
+        let room = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0));
+        let size = egui::vec2(200.0, 30.0);
+        assert_eq!(free_place(room, size, &[]), Some(egui::pos2(400.0, 8.0)));
+        // a window's close button under the top's middle
+        let window = egui::Rect::from_min_size(egui::pos2(250.0, 0.0), egui::vec2(300.0, 300.0));
+        assert_eq!(free_place(room, size, &[window]), Some(egui::pos2(8.0, 8.0)));
+        assert_eq!(free_place(room, size, &[room]), None);
+    }
+
+    /// One frame of a 1000 by 600 screen with the sign on it.
+    fn frame(ctx: &egui::Context, events: Vec<egui::Event>) -> bool {
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 600.0));
+        let input = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let p = crate::theme::Theme::default().palette();
+        let mut pressed = false;
+        let _ = ctx.run_ui(input, |ui| pressed = reference_sign(ui.ctx(), &p, screen, &[], true));
+        pressed
+    }
+
+    fn press_at(ctx: &egui::Context, at: egui::Pos2) -> bool {
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let a = frame(ctx, vec![egui::Event::PointerMoved(at)]);
+        let b = frame(ctx, vec![button(true)]);
+        let c = frame(ctx, vec![button(false)]);
+        a || b || c
+    }
+
+    #[test]
+    fn a_press_on_the_sign_is_taken_and_none_while_the_interface_is_hidden() {
+        let ctx = egui::Context::default();
+        frame(&ctx, Vec::new());
+        frame(&ctx, Vec::new());
+        let id = egui::Id::unique("reference_sign");
+        let at = ctx.memory(|m| m.area_rect(id)).map(|r| r.center()).unwrap_or_default();
+        assert!(press_at(&ctx, at));
+        assert!(!press_at(&ctx, egui::pos2(500.0, 400.0)));
+        widgets::hide_windows(&ctx, true, widgets::HideKeep::None);
+        frame(&ctx, Vec::new());
+        assert!(!press_at(&ctx, at));
     }
 
     #[test]

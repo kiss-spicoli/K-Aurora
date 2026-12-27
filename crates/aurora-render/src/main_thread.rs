@@ -443,6 +443,8 @@ pub struct Renderer {
     msaa_supported: Vec<u32>,
     blend_exact_supported: bool,
     anisotropy_supported: bool,
+    /// Set by the backend each frame (`Renderer::note_blend_exact`).
+    blend_exact_here: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The surface can be read back (captures).
     can_capture: bool,
     output_format: wgpu::TextureFormat,
@@ -1097,6 +1099,7 @@ impl Renderer {
         let msaa_supported = backend.msaa_supported().to_vec();
         let blend_exact_supported = backend.blend_exact_supported();
         let anisotropy_supported = backend.anisotropy_supported();
+        let blend_exact_here = backend.blend_exact_here_flag();
         let can_capture = backend.can_capture();
         let output_format = backend.output_format();
         let host = Host::new(
@@ -1166,6 +1169,7 @@ impl Renderer {
             msaa_supported,
             blend_exact_supported,
             anisotropy_supported,
+            blend_exact_here,
             can_capture,
             output_format,
             anim_clock,
@@ -1556,6 +1560,12 @@ impl Renderer {
     /// their fragments (`RiggedBlendDepth::Exact`).
     pub fn blend_exact_supported(&self) -> bool {
         self.blend_exact_supported
+    }
+
+    /// Whether the view at its present size is drawn in the exact order (a
+    /// frame or two behind the settings and the window).
+    pub fn blend_exact_here(&self) -> bool {
+        self.blend_exact_here.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Whether the samplers filter anisotropically.

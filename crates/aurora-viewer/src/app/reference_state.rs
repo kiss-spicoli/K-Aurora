@@ -2,7 +2,7 @@
 //! changed Reference is left: save it as a look, or skip.
 
 use super::App;
-use crate::looks::ReferenceState;
+pub(super) use crate::looks::ReferenceState;
 use crate::theme::Palette;
 use crate::ui::{exit, widgets};
 

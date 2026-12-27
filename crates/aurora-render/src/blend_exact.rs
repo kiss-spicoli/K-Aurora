@@ -258,6 +258,13 @@ pub(crate) fn fronts_size(pixels: u64, pages: u64, max_binding: u64) -> Option<u
     (size <= max_binding && size / 4 <= u64::from(u32::MAX) && pages <= POOL_MOST).then_some(size)
 }
 
+/// Whether the fronts of a view of `size`, with their first pool, fit in one
+/// binding of `max` bytes.
+fn fronts_fit(size: (u32, u32), max: u64) -> bool {
+    let pixels = u64::from(size.0) * u64::from(size.1);
+    fronts_size(pixels, pool_start(pixels), max).is_some()
+}
+
 /// Times the cut of the pixels goes into the depth of the pass of the
 /// blended faces. Each cut is a draw over the screen: three of them, each
 /// run twice the one before, leave out most of what is hidden (2.6 ms of
@@ -400,9 +407,8 @@ impl Lists {
     /// Whether the device can make fronts of this size at all (`new` gives
     /// `None` otherwise, whatever the video memory holds).
     pub fn possible(device: &wgpu::Device, size: (u32, u32)) -> bool {
-        let pixels = u64::from(size.0) * u64::from(size.1);
         let max = device.limits().max_storage_buffer_binding_size;
-        device.features().contains(EARLY_TEST) && fronts_size(pixels, pool_start(pixels), max).is_some()
+        device.features().contains(EARLY_TEST) && fronts_fit(size, max)
     }
 
     /// The view these fronts are of.
@@ -673,6 +679,9 @@ mod tests {
         // a pixel names a page in 25 bits
         assert_eq!(pool_pages(1 << 30), POOL_MOST);
         assert_eq!(fronts_size(1, POOL_MOST + 1, u64::MAX), None);
+        // a card of 128 MiB a binding: not a full HD view, but a smaller one
+        assert!(!fronts_fit((1920, 1080), 128 << 20));
+        assert!(fronts_fit((1280, 720), 128 << 20));
         // at first 16 bytes of pool a pixel
         assert_eq!(fronts_size(qhd, pool_start(qhd), 1 << 31), Some(qhd * 80 + 64));
         assert_eq!(pool_start(0), 1);

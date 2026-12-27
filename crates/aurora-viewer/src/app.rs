@@ -1142,6 +1142,9 @@ pub struct App {
     autotune: autotune::State,
     /// What the Calibration Reference's notices last saw.
     reference_tracker: reference_notice::Tracker,
+    /// Whether the user changed the Reference (a setting or the sky), and
+    /// when that was last compared (app/reference_notice.rs).
+    reference_own: (bool, Option<Instant>),
     /// Loading / teleport screen background (last view, blurred).
     backdrop: ui::backdrop::Backdrop,
     /// Capture the 3D view on the next frame; a capture is on its way.
@@ -2787,6 +2790,7 @@ impl App {
             focused: true,
             autotune: Default::default(),
             reference_tracker: Default::default(),
+            reference_own: (false, None),
             backdrop,
             want_scene_capture: false,
             scene_capture_pending: false,

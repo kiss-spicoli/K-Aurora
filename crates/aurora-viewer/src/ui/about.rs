@@ -73,6 +73,18 @@ impl Value {
     }
 }
 
+/// The About page's and the copied text's line while the Calibration Reference
+/// is on; none when it is off.
+pub fn reference_row(on: bool, skipped: impl FnOnce() -> Vec<&'static str>) -> Option<Row> {
+    on.then(|| Row {
+        label: "looks-reference",
+        value: Value::Reference {
+            version: crate::looks::REFERENCE_VERSION,
+            skipped: skipped(),
+        },
+    })
+}
+
 /// The Calibration Reference's version, then the settings this computer cannot
 /// do, if there are any.
 fn reference_text<'a>(version: u32, skipped: &[&'a str], text: impl Fn(&'a str) -> &'a str) -> String {
@@ -520,6 +532,21 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_copied_text_has_the_reference_line_only_while_it_is_on() {
+        let copied = |on| {
+            let rows = reference_row(on, || vec!["ui-options-probe-count"]).into_iter().collect();
+            copy_text(&[Section {
+                icon: "",
+                title: "about-section-computer",
+                rows,
+            }])
+        };
+        let on = copied(true);
+        assert!(on.contains("Probe count"), "{on}");
+        assert!(!copied(false).contains("Probe count"));
+    }
 
     /// The Libraries tab's text is close to a megabyte: the window keeps
     /// its size whatever the zoom and text size, and the tab stays in it.

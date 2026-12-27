@@ -215,17 +215,9 @@ impl App {
                 },
             ],
         });
-        if crate::looks::reference_on(s) {
-            let value = crate::ui::about::Value::Reference {
-                version: crate::looks::REFERENCE_VERSION,
-                skipped: App::reference_skipped(renderer),
-            };
-            if let Some(viewer) = sections.last_mut() {
-                viewer.rows.push(Row {
-                    label: "looks-reference",
-                    value,
-                });
-            }
+        let reference = crate::ui::about::reference_row(crate::looks::reference_on(s), || App::reference_skipped(renderer));
+        if let (Some(row), Some(viewer)) = (reference, sections.last_mut()) {
+            viewer.rows.push(row);
         }
         sections.push(Section {
             icon: "device-desktop-filled",

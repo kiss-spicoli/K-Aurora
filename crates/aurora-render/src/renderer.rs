@@ -3273,6 +3273,9 @@ pub(crate) struct Backend {
     /// What a full video memory refused of the frame's targets, and when to
     /// try again (gpu_alloc.rs).
     oom: crate::gpu_alloc::Refusals,
+    /// Whether the last view could be drawn in the exact order of its
+    /// transparent faces (`note_blend_exact`); true before the first.
+    blend_exact_here: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// What the renderer was made from, kept until its start is over: made,
     /// then the user's settings applied by a frame, with nothing refused.
     seed: Option<Box<BackendInit>>,
@@ -8070,6 +8073,7 @@ impl Backend {
             ui_textures: Default::default(),
             ui_blur: None,
             oom,
+            blend_exact_here: std::sync::Arc::new(true.into()),
             seed: None,
             remake: false,
             targets_shrunk: false,
@@ -12254,6 +12258,22 @@ impl Backend {
     /// before the shader that files them.
     pub fn blend_exact_supported(&self) -> bool {
         self.device.features().contains(crate::blend_exact::EARLY_TEST)
+    }
+
+    /// Whether the view at its present size is drawn in that order, as the
+    /// last frame's draw path decided it (`note_blend_exact`), for the
+    /// window's side of the renderer.
+    pub(crate) fn blend_exact_here_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.blend_exact_here.clone()
+    }
+
+    /// The device, the size of the buffers, and a wait after the video memory
+    /// refused them.
+    fn note_blend_exact(&self) {
+        let size = self.targets.depth_ss_tex.size();
+        let here = self.targets.blend_exact.is_some()
+            || (crate::blend_exact::Lists::possible(&self.device, (size.width, size.height)) && self.oom.blend_order_ready(Instant::now()));
+        self.blend_exact_here.store(here, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Whether the samplers filter anisotropically: without it wgpu makes
@@ -20810,6 +20830,7 @@ impl Backend {
                 .flatten();
             }
         }
+        self.note_blend_exact();
         // their pool follows what the views take of it: larger where many
         // pixels have many layers, smaller again once they are gone. (The
         // views until the larger one is there mix what found no page.)

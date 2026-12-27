@@ -27,6 +27,41 @@ pub(crate) struct State {
     keep_age: u32,
     /// The rate the loop was held to last frame, for the window.
     held_to: f32,
+    /// Continuous Autotune to start again once the Reference goes off.
+    resume: Resume,
+}
+
+/// The Calibration Reference switches "Continuous" off with the rest, so a run
+/// under it ends once the target is held: a run that was continuous starts
+/// again when the Reference goes off.
+#[derive(Debug, Default)]
+struct Resume {
+    on: bool,
+    wanted: bool,
+}
+
+impl Resume {
+    /// Each frame. `kept`: the person's own "Continuous" while the Reference
+    /// is on (None: it is off); `running`: a run is under way; `continuous`:
+    /// the setting now. True: start a run.
+    fn frame(&mut self, kept: Option<bool>, running: bool, continuous: bool) -> bool {
+        let was_on = std::mem::replace(&mut self.on, kept.is_some());
+        match kept {
+            Some(kept) => {
+                self.wanted |= !was_on && kept && running;
+                false
+            }
+            None => std::mem::take(&mut self.wanted) && continuous && !running,
+        }
+    }
+}
+
+/// The person's own "Continuous" (and "at the next login") as the Reference
+/// keeps them aside; None while it is off.
+fn kept_config(s: &crate::settings::Settings) -> Option<(bool, bool)> {
+    let held = s.look_held.as_ref()?;
+    let flag = |name| held.get("autotune").and_then(|a| a.get(name)).and_then(serde_json::Value::as_bool);
+    Some((flag("continuous").unwrap_or(false), flag("keep_continuous").unwrap_or(true)))
 }
 
 /// The avatars kept in full are listed again this often (frames): friends
@@ -61,6 +96,8 @@ impl App {
     /// back my settings" after a run without "Continuous", or the logout).
     pub(super) fn autotune_stop(&mut self) {
         let was = self.autotune.tuner.take().is_some();
+        // stopped by the user (or the logout): not to start again
+        self.autotune.resume.wanted = false;
         if let Some(hold) = self.settings.autotune_hold.take() {
             let before = Tuned::read(&self.settings);
             hold.restore(&mut self.settings);
@@ -87,6 +124,7 @@ impl App {
             return;
         }
         self.autotune.tuner = None;
+        self.autotune.resume.wanted = false;
         if self.settings.autotune_hold.take().is_some() {
             log::info!(
                 "autotune: values kept as the user's, draw distance {} m, avatars in full {}",
@@ -103,6 +141,11 @@ impl App {
         if self.settings.autotune.runs_at_login() {
             self.autotune_start();
         }
+        // under the Reference the setting reads off: the person's own counts
+        // once it is off
+        if kept_config(&self.settings) == Some((true, true)) {
+            self.autotune.resume.wanted = true;
+        }
     }
 
     fn autotune_clear_scene(&mut self) {
@@ -116,6 +159,14 @@ impl App {
     /// loop is held to (0 for none).
     pub(super) fn autotune_frame(&mut self, work: Option<Duration>, held_to: f32) {
         self.autotune.held_to = held_to;
+        let kept = kept_config(&self.settings).map(|(continuous, _)| continuous);
+        if self
+            .autotune
+            .resume
+            .frame(kept, self.autotune.tuner.is_some(), self.settings.autotune.continuous)
+        {
+            self.autotune_start();
+        }
         if self.autotune.tuner.is_none() && self.settings.autotune_hold.is_none() {
             // (a hold dropped another way than Stop or Keep: the scene's
             // lists go with it)
@@ -333,5 +384,51 @@ mod tests {
         assert!(demo_frame_ms(16, 96.0) > target_ms, "slow at the start");
         assert!(demo_frame_ms(6, 96.0) > target_ms, "the avatars alone are not enough");
         assert!(demo_frame_ms(6, 56.0) <= target_ms, "reached above the minimum distance");
+    }
+}
+
+#[cfg(test)]
+mod resume_tests {
+    use super::*;
+
+    #[test]
+    fn continuous_autotune_starts_again_after_the_reference() {
+        let mut r = Resume::default();
+        assert!(!r.frame(None, true, true));
+        // switched on with a continuous run; it ends under the Reference
+        assert!(!r.frame(Some(true), true, false));
+        assert!(!r.frame(Some(true), false, false));
+        assert!(r.frame(None, false, true));
+        assert!(!r.frame(None, false, true));
+    }
+
+    #[test]
+    fn autotune_does_not_start_where_it_was_not_running_continuously() {
+        for (kept, running) in [(false, true), (true, false)] {
+            let mut r = Resume::default();
+            r.frame(Some(kept), running, false);
+            assert!(!r.frame(None, false, true));
+        }
+        // stopped under the Reference
+        let mut r = Resume::default();
+        r.frame(Some(true), true, false);
+        r.wanted = false;
+        assert!(!r.frame(None, false, true));
+        // still running when it goes off: nothing to start
+        let mut r = Resume::default();
+        r.frame(Some(true), true, false);
+        assert!(!r.frame(None, true, true));
+    }
+
+    #[test]
+    fn the_reference_keeps_the_persons_own_continuous_aside() {
+        let mut s = crate::settings::Settings::default();
+        assert_eq!(kept_config(&s), None);
+        s.autotune.continuous = true;
+        crate::looks::set_reference(&mut s, true);
+        assert!(!s.autotune.continuous);
+        assert_eq!(kept_config(&s), Some((true, true)));
+        crate::looks::set_reference(&mut s, false);
+        assert!(s.autotune.continuous);
     }
 }
