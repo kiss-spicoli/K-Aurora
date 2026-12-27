@@ -6,7 +6,7 @@ use super::*;
 use crate::{
     scene::anim::SkeletonBase,
     world::standins::{
-        Faded,
+        Source,
         held::{HeldFrom, HeldJoint, HeldPose, Rights},
     },
 };
@@ -60,19 +60,21 @@ pub(super) fn keep(rig: &Rig, session: &data::Session, model: Mat4) -> Option<He
     Some(HeldPose { joints, rights })
 }
 
-/// The rights of what `id` shows now: of every animation it is made of. The
-/// stand and the walks are the viewer's own.
+/// The rights of what `id` shows: of every animation it has been made of. The
+/// stand, hover and walks are the viewer's own.
 fn rights(world: &World, id: Uuid) -> Rights {
     world.standin_sources(&id).into_iter().fold(Rights::Free, |all, source| {
         all.and(match source {
-            Faded::Animation(asset) => animation_rights(world, asset),
-            Faded::Pose(rights) => rights,
+            Source::Animation(asset) => animation_rights(world, asset),
+            Source::Pose(rights) => rights,
         })
     })
 }
 
 /// Free when an item of ours, or of the Library, holding the animation may be
-/// copied, changed and passed on.
+/// copied, changed and passed on: the rule the texture picker follows before
+/// it lets a texture be taken from its item (`build::texture_copy`,
+/// set_item_availability).
 fn animation_rights(world: &World, asset: Uuid) -> Rights {
     use crate::world::inventory::actions;
     let inv = &world.inventory;

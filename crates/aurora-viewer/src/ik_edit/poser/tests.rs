@@ -5031,14 +5031,20 @@ fn a_held_pose_kept_before_rights_were_is_unknown() {
 }
 
 #[test]
-fn rights_count_while_an_animation_eases_out() {
+fn a_standin_keeps_the_rights_of_what_it_has_shown() {
     let (mut world, id, base) = playing_standin(Some(crate::world::inventory::actions::COPY));
+    // stopped: joints nothing else moves stay where it left them
     assert!(world.standin_act(Uuid::from_u128(70), false));
-    assert_eq!(hold(&mut world, id, &base), Rights::Refused("Lean".into()));
-    // held, then taken away: still on screen for a moment
+    let refused = Rights::Refused("Lean".into());
+    assert_eq!(hold(&mut world, id, &base), refused);
     world.set_standin_held(&id, None);
-    world.standin_eased_out(&id);
-    assert_eq!(hold(&mut world, id, &base), Rights::Free, "only the stand is left");
+    assert_eq!(hold(&mut world, id, &base), refused);
+    // a new stand-in starts clean
+    world.release_standin();
+    let number = world.new_standin(false).expect("made");
+    let new = world.standin_id(number).expect("listed");
+    give_frame(&mut world, new);
+    assert_eq!(hold(&mut world, new, &base), Rights::Free);
 }
 
 #[test]
@@ -5047,7 +5053,6 @@ fn a_held_poses_rights_survive_duplicate_login_and_hand_changes() {
     let refused = Rights::Refused("Lean".into());
     assert_eq!(hold(&mut world, id, &base), refused);
     world.standin_act(Uuid::from_u128(70), false);
-    world.standin_eased_out(&id);
 
     // changed by hand
     let rig = world.avatar_lib.rig.clone();
