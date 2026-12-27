@@ -1151,6 +1151,10 @@ mod tests {
             ..MyLight::default()
         };
         let (key_id, floor_id) = (key.id, floor.id);
+        // (between two regions nobody is away: we stand in one)
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
         world.my_lights.lights.lights = vec![key, rim, floor];
         let p = crate::theme::Theme::default().palette();
         let camera = CameraSpot {

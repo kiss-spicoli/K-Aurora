@@ -237,8 +237,8 @@ pub enum Whereabouts {
 }
 
 impl super::World {
-    /// `light` is here or away. A light in a region whose name or grid is
-    /// still to come is neither: nothing that clears the lights of a place
+    /// `light` is here or away. While we arrive somewhere, or its region has
+    /// no name yet, it is neither: nothing that clears the lights of a place
     /// may take it.
     pub fn my_light_whereabouts(&self, light: &MyLight) -> Whereabouts {
         let Placement::Fixed {
@@ -247,28 +247,34 @@ impl super::World {
         else {
             return Whereabouts::Here;
         };
-        // (offline, in the demo, no grid is ever known)
-        let arriving = self.home_grid.is_some();
         let nameless = |r: &super::Region| r.name.is_empty();
-        if arriving && (self.main_region.is_none() || self.regions.get(region).is_some_and(nameless)) {
+        let Some(main) = self.main_region else {
+            return Whereabouts::Unknown;
+        };
+        if self.regions.get(region).is_some_and(nameless) {
             return Whereabouts::Unknown;
         }
         if !self.regions.values().any(|r| r.name == *region_name) {
             return Whereabouts::Away;
         }
-        match self.main_region.and_then(|r| self.grid_of(r)) {
-            Some(current) if grid.eq_ignore_ascii_case(&current) => Whereabouts::Here,
-            None if arriving => Whereabouts::Unknown,
+        match self.grid_of(main) {
+            // (on OpenSim; one with no grid takes it in a moment,
+            // `settle_my_lights_homes`)
+            Some(current) if grid.is_empty() || grid.eq_ignore_ascii_case(&current) => Whereabouts::Here,
+            Some(_) => Whereabouts::Away,
+            // Second Life, the demo, or an OpenSim region that has not said
+            // its grid, which some never do: a light fixed so is lit there
             None if grid.is_empty() => Whereabouts::Here,
-            _ => Whereabouts::Away,
+            None if self.home_grid.is_some() => Whereabouts::Unknown,
+            None => Whereabouts::Away,
         }
     }
 
     /// Lights fixed before their region said its name or its grid take them
     /// once it has: without them they would sleep for good.
     pub fn settle_my_lights_homes(&mut self) {
-        let grid_now = self.main_region.and_then(|r| self.grid_of(r));
-        for light in &mut self.my_lights.lights.lights {
+        let mut lights = std::mem::take(&mut self.my_lights.lights.lights);
+        for light in &mut lights {
             let Placement::Fixed {
                 region, region_name, grid, ..
             } = &mut light.placement
@@ -281,13 +287,15 @@ impl super::World {
             if region_name.is_empty() {
                 region_name.clone_from(&home.name);
             }
+            // (its own region's: the main one may be on another grid)
             if grid.is_empty()
                 && *region_name == home.name
-                && let Some(now) = &grid_now
+                && let Some(now) = self.grid_of(*region)
             {
-                grid.clone_from(now);
+                *grid = now;
             }
         }
+        self.my_lights.lights.lights = lights;
     }
 
     /// The name of a light's region as it may be shown: RLVa's `@showloc`
@@ -363,6 +371,15 @@ impl super::World {
         let inv = &self.inventory;
         if !inv.background_idle || self.my_lights.adopted == Some(inv.generation) {
             return;
+        }
+        // the texture an item has now stands beside it: the id to look for
+        // once the item is gone (a restored backup has none)
+        for light in &mut self.my_lights.lights.lights {
+            for spot in [&mut light.spot, &mut light.kept_spot].into_iter().flatten() {
+                if let Some(texture) = spot.texture_item.and_then(|item| actions::light_texture(inv, item)) {
+                    spot.texture = Some(texture);
+                }
+            }
         }
         let spots = |l: &MyLight| {
             [
@@ -693,8 +710,20 @@ impl Store {
         };
         self.unread = None;
         self.saved = found.clone();
-        let made = std::mem::replace(&mut self.lights, found).lights;
-        self.lights.lights.extend(made);
+        let made = std::mem::replace(&mut self.lights, found);
+        // the session began with the defaults: a switch that differs from
+        // them was thrown by the user
+        let (now, unset) = (&mut self.lights, MyLights::default());
+        for (switch, thrown, start) in [
+            (&mut now.master, made.master, unset.master),
+            (&mut now.only_mine, made.only_mine, unset.only_mine),
+            (&mut now.beacons, made.beacons, unset.beacons),
+        ] {
+            if thrown != start {
+                *switch = thrown;
+            }
+        }
+        now.lights.extend(made.lights);
         self.adopted = None;
         true
     }
@@ -1193,6 +1222,13 @@ pub(crate) mod tests {
         }
         assert_eq!(lights[1], saved.lights[1], "no copy: the id stays");
         assert_eq!(lights[3], saved.lights[3]);
+        // from a backup, which has no texture ids: its item gives it back
+        let restored = world.my_lights.lights.lights[0].spot.as_mut().expect("a spot");
+        restored.texture = Some(crate::scene::spot_images::DEFAULT);
+        world.my_lights.adopted = None;
+        world.adopt_my_lights_items();
+        let spot = world.my_lights.lights.lights[0].spot.as_ref().expect("a spot");
+        assert_eq!((spot.texture, spot.texture_item), (Some(Uuid::from_u128(0x21)), Some(first)));
         // one in the Trash is left there
         let bin = Uuid::from_u128(0x40);
         world.inventory.folders.insert(bin, trash(bin));
@@ -1284,10 +1320,12 @@ pub(crate) mod tests {
         let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).expect("held");
         let mut store = Store::load(&path);
         store.lights.lights.extend(set_of(&["Rim"]).lights);
+        store.lights.only_mine = true;
         store.save_changes();
         drop(held);
         drop(store);
         assert_eq!(names(&path), ["Key", "Rim"]);
+        assert!(read(&path).expect("read").only_mine, "a switch thrown meanwhile stays");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1330,26 +1368,20 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// In the first moments of a region its grid is not known: a light fixed
-    /// there then is awake for good, and one saved there is never "away".
+    /// In the first moments of a region its name, and on OpenSim its grid,
+    /// are not known: a light fixed there then is awake for good, and one
+    /// saved there is never "away".
     #[test]
-    fn a_light_fixed_before_the_grid_is_known_stays_and_is_not_away() {
+    fn a_light_fixed_before_the_region_is_known_stays_and_is_not_away() {
+        use Whereabouts::{Away, Here, Unknown};
         let mut world = here();
         let main = world.main_region.expect("a region");
         let origin = world.main_origin().expect("its place");
         let name = world.regions[&main].name.clone();
-        world.home_grid = Some("agni".to_owned());
-        world.regions.get_mut(&main).expect("the region").lsl_syntax_id = None;
-        let fixed = |name: &str, grid: &str| MyLight {
-            placement: fixed_at(main, name, grid, origin, Vec3::ONE),
+        let fixed = |region: u64, name: &str, grid: &str| MyLight {
+            placement: fixed_at(region, name, grid, origin, Vec3::ONE),
             ..MyLight::default()
         };
-        world.my_lights.lights.lights = vec![
-            fixed(&name, ""),
-            fixed(&name, "Agni"),
-            fixed("Elsewhere", "agni"),
-            fixed(&name, "aditi"),
-        ];
         let places = |world: &World| -> Vec<Whereabouts> {
             world
                 .my_lights
@@ -1359,17 +1391,53 @@ pub(crate) mod tests {
                 .map(|l| world.my_light_whereabouts(l))
                 .collect()
         };
+        let set_name = |world: &mut World, name: &str| world.regions.get_mut(&main).expect("the region").name = name.to_owned();
+
+        // Second Life: no grid is ever told
+        assert_eq!(world.home_grid, None);
+        world.my_lights.lights.lights = vec![fixed(main, &name, ""), fixed(main, "", ""), fixed(7, "Elsewhere", "")];
+        set_name(&mut world, "");
         world.settle_my_lights_homes();
-        use Whereabouts::{Away, Here, Unknown};
-        assert_eq!(places(&world), [Unknown, Unknown, Away, Unknown]);
+        assert_eq!(places(&world), [Unknown, Unknown, Away]);
+        set_name(&mut world, &name);
+        world.settle_my_lights_homes();
+        assert_eq!(places(&world), [Here, Here, Away]);
+        // between two regions nothing is known at all
+        world.main_region = None;
+        assert_eq!(places(&world), [Unknown; 3]);
+        world.main_region = Some(main);
+
+        // OpenSim, whose region tells it, or never does
+        world.home_grid = Some("grid.example:8002".to_owned());
+        let home = world.home_grid.clone().expect("a grid");
+        world.regions.get_mut(&main).expect("the region").lsl_syntax_id = None;
+        world.my_lights.lights.lights = vec![
+            fixed(main, &name, ""),
+            fixed(main, &name, &home),
+            fixed(7, "Elsewhere", &home),
+            fixed(main, &name, "other.example"),
+        ];
+        world.settle_my_lights_homes();
+        assert_eq!(places(&world), [Here, Unknown, Away, Unknown]);
+        // the main region's grid is not that of a light in another one
+        let next = main + (256 << 32);
+        let mut neighbour = here().regions.remove(&main).expect("a region");
+        (neighbour.handle, neighbour.name, neighbour.lsl_syntax_id) = (next, "Next".to_owned(), Some(Uuid::from_u128(3)));
+        world.regions.insert(next, neighbour);
+        world.main_region = Some(next);
+        world.settle_my_lights_homes();
+        let grid = |world: &World| match &world.my_lights.lights.lights[0].placement {
+            Placement::Fixed { grid, .. } => grid.clone(),
+            Placement::Follow { .. } => panic!("it is fixed"),
+        };
+        assert_eq!(grid(&world), "");
+        world.main_region = Some(main);
         world.regions.get_mut(&main).expect("the region").lsl_syntax_id = Some(Uuid::from_u128(3));
         world.settle_my_lights_homes();
+        assert_eq!(grid(&world), home);
         assert_eq!(places(&world), [Here, Here, Away, Away]);
         let awake: Vec<bool> = world.my_lights.lights.lights.iter().map(|l| world.my_light_awake(l)).collect();
         assert_eq!(awake, [true, true, false, false]);
-        // between two regions nothing is known at all
-        world.main_region = None;
-        assert_eq!(places(&world), [Unknown; 4]);
     }
 
     #[test]
