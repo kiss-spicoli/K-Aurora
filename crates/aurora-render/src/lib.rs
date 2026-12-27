@@ -310,7 +310,7 @@ pub use arena::MeshAlloc;
 pub use bloom::tile_reach as bloom_tile_reach;
 pub use clouds::type_of_shadow as clouds_type_of_shadow;
 pub use contact_shadows::tile_reach as contact_tile_reach;
-pub use depth_grid::DepthGrid;
+pub use depth_grid::{CENTRE_POINTS, DepthGrid};
 pub use dof::tile_reach as dof_tile_reach;
 pub use drawn_pick::{Drawn, DrawnFace, DrawnMode};
 pub use equirect::{Answer as EquirectAnswer, CAPTURE_CAMERAS, CaptureCamera, EquirectJob, pixel_direction};

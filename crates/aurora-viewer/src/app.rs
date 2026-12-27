@@ -15881,7 +15881,8 @@ impl App {
                 let readings = crate::world::distance_bands::auto::readings(&grid, Some(self.world.main_water_height()));
                 let rule = crate::world::distance_bands::DistanceBands::rule_edges(draw_distance);
                 let subject = self.band_subject(&grid);
-                self.band_finder.take(readings, subject, grid.camera, draw_distance, rule);
+                let middle = crate::world::distance_bands::auto::middle_of_picture(&grid, Some(self.world.main_water_height()));
+                self.band_finder.take(readings, middle, subject, grid.camera, draw_distance, rule);
             }
             self.band_finder.step(render_eye, dt, bands.points, held)
         } else {
