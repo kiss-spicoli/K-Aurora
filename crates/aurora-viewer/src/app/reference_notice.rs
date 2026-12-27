@@ -554,7 +554,7 @@ mod tests {
         };
         let p = crate::theme::Theme::default().palette();
         let mut pressed = false;
-        let _ = ctx.run_ui(input, |ui| pressed = reference_sign(ui.ctx(), &p, screen, &[], true));
+        crate::ui::login::test_output(ctx.run_ui(input, |ui| pressed = reference_sign(ui.ctx(), &p, screen, &[], true)));
         pressed
     }
 
@@ -590,14 +590,14 @@ mod tests {
         let ctx = egui::Context::default();
         let toast = egui::Id::unique("toast");
         for _ in 0..2 {
-            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
                 egui::Area::new(toast)
                     .order(egui::Order::Foreground)
                     .fixed_pos(egui::pos2(100.0, 50.0))
                     .show(ui.ctx(), |ui| {
                         ui.allocate_space(egui::vec2(200.0, 40.0));
                     });
-            });
+            }));
         }
         let seen = window_rects(&ctx, egui::Id::unique("reference_sign"));
         assert!(seen.iter().any(|r| r.contains(egui::pos2(150.0, 60.0))), "{seen:?}");
