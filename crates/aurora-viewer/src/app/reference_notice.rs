@@ -136,6 +136,8 @@ pub(super) struct Tracker {
     age: u32,
     /// The notice of switching on is still to give.
     announce: bool,
+    /// What it cannot do was looked at since it went on.
+    judged: bool,
     /// What it cannot do that was said (each once a time it is on).
     told: Vec<&'static str>,
     /// Autotune climbs and lowers again and again: said once a time it is on.
@@ -157,6 +159,7 @@ impl Tracker {
             self.age = 0;
             self.announce = on;
             self.told.clear();
+            self.judged = false;
             self.autotune_told = false;
             held = [false; 3];
             self.last = Some((on, held));
@@ -174,11 +177,12 @@ impl Tracker {
         if let Some(lacking) = lacking {
             let new: Vec<_> = lacking.into_iter().filter(|k| !self.told.contains(k)).collect();
             self.told.extend(&new);
+            let first = !std::mem::replace(&mut self.judged, true);
             if std::mem::take(&mut self.announce) {
                 out.push(Event::On(new));
             // (started with the Reference on: what it lacked from the first
             // is as silent as the rest of that start)
-            } else if !new.is_empty() && self.age > SETTLE {
+            } else if !new.is_empty() && !first {
                 out.push(Event::Lacking(new));
             }
         }
@@ -258,14 +262,15 @@ fn free_place(room: egui::Rect, size: egui::Vec2, windows: &[egui::Rect]) -> Opt
     })
 }
 
-/// The windows on screen, as they were drawn last.
+/// What is on screen for the person to press, as it was drawn last: windows,
+/// and what opens over them (notices and their list, menus).
 fn window_rects(ctx: &egui::Context, sign: egui::Id) -> Vec<egui::Rect> {
     let screen = ctx.content_rect();
     ctx.memory(|m| {
         m.areas()
             .visible_layer_ids()
             .iter()
-            .filter(|l| l.order == egui::Order::Middle && l.id != sign)
+            .filter(|l| matches!(l.order, egui::Order::Middle | egui::Order::Foreground) && l.id != sign)
             .filter_map(|l| m.area_rect(l.id))
             // (a layer over the whole screen is no window)
             .filter(|r| !r.contains_rect(screen))
@@ -578,6 +583,34 @@ mod tests {
         widgets::hide_windows(&ctx, true, widgets::HideKeep::None);
         frame(&ctx, Vec::new());
         assert!(!press_at(&ctx, at));
+    }
+
+    #[test]
+    fn the_sign_keeps_off_what_opens_over_the_windows() {
+        let ctx = egui::Context::default();
+        let toast = egui::Id::unique("toast");
+        for _ in 0..2 {
+            let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+                egui::Area::new(toast)
+                    .order(egui::Order::Foreground)
+                    .fixed_pos(egui::pos2(100.0, 50.0))
+                    .show(ui.ctx(), |ui| {
+                        ui.allocate_space(egui::vec2(200.0, 40.0));
+                    });
+            });
+        }
+        let seen = window_rects(&ctx, egui::Id::unique("reference_sign"));
+        assert!(seen.iter().any(|r| r.contains(egui::pos2(150.0, 60.0))), "{seen:?}");
+    }
+
+    #[test]
+    fn what_the_computer_lacks_from_the_start_is_silent_also_when_read_late() {
+        let mut t = Tracker::default();
+        for _ in 0..=SETTLE + 2 {
+            assert!(t.update(true, [false; 3], None).is_empty());
+        }
+        assert!(t.update(true, [false; 3], Some(vec!["a"])).is_empty());
+        assert_eq!(t.update(true, [false; 3], Some(vec!["a", "b"])), vec![Event::Lacking(vec!["b"])]);
     }
 
     #[test]

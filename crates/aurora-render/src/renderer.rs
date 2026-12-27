@@ -12270,6 +12270,10 @@ impl Backend {
     /// The device, the size of the buffers, and a wait after the video memory
     /// refused them.
     fn note_blend_exact(&self) {
+        // (a photo's size is not the view's)
+        if self.snapshot_window.is_some() {
+            return;
+        }
         let size = self.targets.depth_ss_tex.size();
         let here = self.targets.blend_exact.is_some()
             || (crate::blend_exact::Lists::possible(&self.device, (size.width, size.height)) && self.oom.blend_order_ready(Instant::now()));
@@ -15239,7 +15243,10 @@ impl Backend {
         // (the new one configures the window's swapchain: an image the
         // present gate kept goes first)
         self.present_gate.release();
+        let blend_exact_here = self.blend_exact_here.clone();
         let made = Backend::new_with(init, true).map(|mut fresh| {
+            // (the window's side reads this one)
+            fresh.blend_exact_here = blend_exact_here;
             // the settings the frame asks for, as part of the remake: the
             // atlases they make again could still be refused
             if !fresh.remake {

@@ -443,7 +443,7 @@ pub struct Renderer {
     msaa_supported: Vec<u32>,
     blend_exact_supported: bool,
     anisotropy_supported: bool,
-    /// Set by the backend each frame (`Renderer::note_blend_exact`).
+    /// Set by the backend each frame (`Backend::note_blend_exact`).
     blend_exact_here: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The surface can be read back (captures).
     can_capture: bool,
