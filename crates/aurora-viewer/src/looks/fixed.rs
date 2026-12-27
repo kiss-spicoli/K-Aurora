@@ -123,6 +123,11 @@ pub(crate) const LIVE: &[&str] = &[
     "autotune.keep_continuous",
 ];
 
+/// Is `path` one of the live settings, or a member of one?
+pub(super) fn live(path: &str) -> bool {
+    LIVE.iter().any(|held| under(path, held))
+}
+
 /// The switch a feature's dials hang on.
 #[derive(Clone, Copy)]
 enum Switch {
@@ -243,7 +248,7 @@ pub(super) fn leave_unnamed(look: &mut Map<String, Value>, from: &Map<String, Va
         take(look, from, path);
     }
     copy(look, from, LIVE);
-    for path in stated.iter().filter(|path| !LIVE.iter().any(|live| under(path, live))) {
+    for path in stated.iter().filter(|path| !live(path)) {
         set(look, path, at(&was, path));
     }
 }

@@ -24,7 +24,8 @@ use uuid::Uuid;
 /// values, the [`fixed::FIXED`] ones among them, and
 /// [`reference_environment`]. A change to what either shows, or to what is
 /// fixed, is a new version, and [`base`] goes on giving the older ones; a
-/// setting added at the value it had all along is not.
+/// setting added at the value it had all along is not. Version 1 has not been
+/// released: its list of fixed values may still be settled.
 pub(crate) const REFERENCE_VERSION: u32 = 1;
 
 /// Every field of [`KEYS`]: the start of every look, and where the Reference
@@ -490,6 +491,9 @@ pub fn compare(s: &Settings, store: &Store, name: &str, other: Option<&str>) -> 
     // one version of the Reference for now: both sides are over it
     let right = other.map(|other| stated(s, store, other)).transpose()?;
     let mut rows = differences::rows(&left.base, &left.side, right.as_ref().map(|look| &look.side));
+    // what is live is the person's own: a file of an older build may state
+    // it, and loading leaves it
+    rows.retain(|row| !fixed::live(&row.path));
     rows.extend(frame_rows(&left, right.as_ref()));
     let lights = |look: &str| store.get(look).and_then(|look| look.my_lights_on);
     let theirs = other.map_or(Some(false), lights);
@@ -812,6 +816,8 @@ pub fn changed_from_reference(s: &Settings) -> bool {
     write(&mut shown, &fixed::over_own(fixed::keep_live(mine.clone(), &now), &reference()));
     let base = read(&shown);
     let mut values = under_reference(s, now, &base);
+    // a dial of a feature that is off would not be saved: it is no change
+    fixed::leave_unnamed(&mut values, &base, &[]);
     if let Some(stated) = base.get("reference_sky") {
         values.insert("reference_sky".to_owned(), stated.clone());
     }
@@ -920,6 +926,17 @@ mod tests {
         assert_eq!(store.get("Plain").unwrap().differences, Map::new());
         set_reference(&mut s, false);
         assert_eq!(read(&s), mine);
+    }
+
+    #[test]
+    fn a_dial_of_a_feature_switched_off_again_is_no_change() {
+        let mut s = Settings::default();
+        set_reference(&mut s, true);
+        s.dof.f_number = 2.0;
+        assert!(!s.dof.enabled);
+        assert!(!changed_from_reference(&s));
+        s.dof.enabled = true;
+        assert!(changed_from_reference(&s));
     }
 
     #[test]
