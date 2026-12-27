@@ -79,15 +79,17 @@ impl Reading {
 /// point's ray is met with the water's plane, and the nearer of the two counts.
 pub fn readings(grid: &DepthGrid, water_height: Option<f32>) -> Vec<Reading> {
     (0..grid.len())
-        .map(|i| {
-            let solid = grid.point(i).map(|p| p.distance(grid.camera));
-            let water = water_height
-                .filter(|h| grid.camera.z > *h)
-                .zip(grid.ray(i))
-                .and_then(|(h, (origin, dir))| water_distance(h, grid.camera, origin, dir));
-            reading(solid, water)
-        })
+        .map(|i| reading_at(grid.camera, grid.point(i), grid.ray(i), water_height))
         .collect()
+}
+
+fn reading_at(camera: Vec3, point: Option<Vec3>, ray: Option<(Vec3, Vec3)>, water_height: Option<f32>) -> Reading {
+    let solid = point.map(|p| p.distance(camera));
+    let water = water_height
+        .filter(|h| camera.z > *h)
+        .zip(ray)
+        .and_then(|(h, (origin, dir))| water_distance(h, camera, origin, dir));
+    reading(solid, water)
 }
 
 /// Metres from the camera to where a ray meets the water below it.
@@ -237,17 +239,18 @@ fn far_behind(readings: &[Reading], subject: f32, draw_distance: f32, kept: Opti
     Some(w.border(best))
 }
 
-/// What the middle of the picture shows, metres away: the middle one of the
-/// grid's middle points, sky and water left out.
-fn middle_of_picture(readings: &[Reading]) -> Option<f32> {
-    let side = readings.len().isqrt();
-    let middle = side / 3..side - side / 3;
+/// What stands at the middle of the picture, metres away: the middle one of
+/// what the centre's own points see, sky and water left out. The same whatever
+/// the grid's size.
+pub fn middle_of_picture(grid: &DepthGrid, water_height: Option<f32>) -> Option<f32> {
+    let points = (0..aurora_render::CENTRE_POINTS).map(|k| reading_at(grid.camera, grid.centre_point(k), grid.centre_ray(k), water_height));
+    median_solid(points)
+}
+
+fn median_solid(readings: impl Iterator<Item = Reading>) -> Option<f32> {
     let mut seen: Vec<f32> = readings
-        .iter()
-        .enumerate()
-        .filter(|(i, _)| middle.contains(&(i % side.max(1))) && middle.contains(&(i / side.max(1))))
-        .filter_map(|(_, r)| match r {
-            Reading::Solid(d) => Some(*d),
+        .filter_map(|r| match r {
+            Reading::Solid(d) => Some(d),
             _ => None,
         })
         .collect();
@@ -296,6 +299,8 @@ fn differs(a: (f32, f32), b: (f32, f32)) -> bool {
 pub struct Finder {
     /// The last readings of each point, the newest last.
     history: Vec<VecDeque<Reading>>,
+    /// The last values of `middle_of_picture`, the newest last.
+    middle: VecDeque<Option<f32>>,
     /// The readings last taken, as they came.
     last: Vec<Reading>,
     /// The accepted distances, and whether the scene gave them.
@@ -338,6 +343,7 @@ impl Finder {
     pub fn step(&mut self, camera: Vec3, dt: f32, points: u32, held: bool) -> u32 {
         if self.camera.replace(camera).is_some_and(|c| c.distance(camera) > JUMP) {
             self.history.clear();
+            self.middle.clear();
             (self.kept_scene, self.kept_far) = (None, None);
             self.snap = true;
             self.wait = 0.0;
@@ -368,7 +374,15 @@ impl Finder {
     /// Takes a reading made from `from`; one from before a jump of the camera
     /// is left. `known` is the subject the viewer knows of (the point in
     /// focus or our avatar, in the picture) and its distance.
-    pub fn take(&mut self, readings: Vec<Reading>, known: Option<(Who, f32)>, from: Vec3, draw_distance: f32, rule: (f32, f32)) {
+    pub fn take(
+        &mut self,
+        readings: Vec<Reading>,
+        middle: Option<f32>,
+        known: Option<(Who, f32)>,
+        from: Vec3,
+        draw_distance: f32,
+        rule: (f32, f32),
+    ) {
         if self.camera.is_some_and(|c| c.distance(from) > JUMP) {
             return;
         }
@@ -390,7 +404,14 @@ impl Finder {
             })
             .collect();
         self.last = readings;
-        self.subject = known.or_else(|| middle_of_picture(&middles).map(|d| (Who::Middle, d)));
+        self.middle.push_back(middle);
+        if self.middle.len() > HISTORY {
+            self.middle.pop_front();
+        }
+        let mut seen: Vec<Option<f32>> = self.middle.iter().copied().collect();
+        seen.sort_by(|a, b| a.unwrap_or(f32::INFINITY).total_cmp(&b.unwrap_or(f32::INFINITY)));
+        let middle = seen[seen.len() / 2];
+        self.subject = known.or_else(|| middle.map(|d| (Who::Middle, d)));
         let scene = split(&middles, draw_distance, rule, self.kept_scene);
         self.kept_scene = scene;
         match self.subject {
@@ -522,7 +543,7 @@ mod tests {
 
     fn fed(finder: &mut Finder, readings: &[Reading], times: usize) {
         for _ in 0..times {
-            finder.take(readings.to_vec(), AFAR, Vec3::ZERO, 256.0, RULE);
+            finder.take(readings.to_vec(), None, AFAR, Vec3::ZERO, 256.0, RULE);
             for _ in 0..6 {
                 finder.step(Vec3::ZERO, 1.0 / 30.0, 25, false);
             }
@@ -563,9 +584,9 @@ mod tests {
         let there = Vec3::new(100.0, 0.0, 0.0);
         assert_eq!(f.step(there, 0.03, 25, false), 5);
         let other = solid(&[(8, 4.0), (8, 20.0), (9, 120.0)]);
-        f.take(other.clone(), AFAR, Vec3::ZERO, 256.0, RULE);
+        f.take(other.clone(), None, AFAR, Vec3::ZERO, 256.0, RULE);
         assert_eq!(f.edges(), start);
-        f.take(other, AFAR, there, 256.0, RULE);
+        f.take(other, None, AFAR, there, 256.0, RULE);
         assert!((f.edges().expect("read").0 - 80.0f32.sqrt()).abs() < 0.2);
     }
 
@@ -588,7 +609,7 @@ mod tests {
         let mut f = Finder::default();
         let scene = solid(&[(8, 1.6), (8, 12.0), (9, 60.0)]);
         for _ in 0..3 {
-            f.take(scene.clone(), Some((Who::Avatar, 4.0)), Vec3::ZERO, 256.0, RULE);
+            f.take(scene.clone(), None, Some((Who::Avatar, 4.0)), Vec3::ZERO, 256.0, RULE);
         }
         let edges = f.edges().expect("read");
         assert!(((edges.0 * SOFT) - 3.5).abs() < 0.01, "{edges:?}");
@@ -597,12 +618,20 @@ mod tests {
 
     #[test]
     fn the_middle_of_the_picture_is_the_subject_without_a_known_one() {
-        let mut r = vec![Reading::Water(3.0); 25];
-        for i in [6, 7, 8, 11, 12, 13, 16, 17] {
-            r[i] = Reading::Solid(6.0);
-        }
-        assert_eq!(middle_of_picture(&r), Some(6.0));
-        assert_eq!(middle_of_picture(&[Reading::Sky; 9]), None);
+        let centre = [
+            Reading::Water(3.0),
+            Reading::Solid(6.0),
+            Reading::Sky,
+            Reading::Solid(9.0),
+            Reading::Solid(5.0),
+        ];
+        assert_eq!(median_solid(centre.into_iter()), Some(6.0));
+        assert_eq!(median_solid([Reading::Sky; 9].into_iter()), None);
+        // what the grid sees has no say in it
+        let mut f = Finder::default();
+        let scene = vec![Reading::Solid(30.0); 9];
+        f.take(scene, Some(6.0), None, Vec3::ZERO, 256.0, RULE);
+        assert_eq!(f.subject(), Some((Who::Middle, 6.0)));
     }
 
     #[test]
@@ -613,7 +642,7 @@ mod tests {
         // 15 to 25 m at 1 m/s, five readings a second, thirty frames
         for step in 0..=60 {
             let subject = (15.0 + 0.2 * step as f32).min(25.0);
-            f.take(scene.clone(), Some((Who::Avatar, subject)), Vec3::ZERO, 256.0, RULE);
+            f.take(scene.clone(), None, Some((Who::Avatar, subject)), Vec3::ZERO, 256.0, RULE);
             for _ in 0..6 {
                 f.step(Vec3::ZERO, 1.0 / 30.0, 25, false);
             }
@@ -634,7 +663,7 @@ mod tests {
         let scene = solid(&[(8, 2.0), (8, 20.0), (9, 60.0)]);
         for (subject, readings) in [(10.0, 3), (9.0, 15)] {
             for _ in 0..readings {
-                f.take(scene.clone(), Some((Who::Focus, subject)), Vec3::ZERO, 256.0, RULE);
+                f.take(scene.clone(), None, Some((Who::Focus, subject)), Vec3::ZERO, 256.0, RULE);
                 for _ in 0..6 {
                     f.step(Vec3::ZERO, 1.0 / 30.0, 25, false);
                 }
