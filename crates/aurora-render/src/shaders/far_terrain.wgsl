@@ -130,7 +130,7 @@ fn far_lit(albedo: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, pixel: vec2<f3
     var out: FarShaded;
     if (is_classic_sky()) {
         let a = ll_atmos(world_pos - frame.camera_pos.xyz);
-        let lit = ll_haze(ll_classic_sun_ambient(albedo, n, 1.0, pixel, a) * ll_final_scale(), a) * band_gain(world_pos);
+        let lit = ll_haze(ll_classic_sun_ambient(albedo, n, 1.0, pixel, ll_banded(a, world_pos)) * ll_final_scale(), a) * band_gain(world_pos);
         if (water_fogs_source(world_pos)) {
             out.color = apply_fog_known(lit, world_pos, true);
         } else {

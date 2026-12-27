@@ -405,6 +405,9 @@ struct FrameU {
     /// mirrored pass too, so a reflected face takes the band of where it
     /// stands (common.wgsl `band_weights`).
     band_origin: [f32; 4],
+    /// Ambient and sun colour by distance (`DistanceBands::light_uniform`),
+    /// with the bands' passes only, as `band_edges`.
+    band_light: [[f32; 4]; 12],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -17930,6 +17933,7 @@ impl Backend {
             let show = snapshot.is_none() && f.photo_job.is_none() && f.film_job.is_none();
             [main.band_edges, main.band_mid, main.band_far, main.band_water, main.band_near] = bands.uniform(show);
             main.band_origin = main.camera_pos;
+            main.band_light = bands.light_uniform();
         }
         // the optional shader paths the passes below take (`paths_used`);
         // Aurora Weather's fog kept while it is on, under the water too
@@ -18425,6 +18429,10 @@ impl Backend {
         // the distance bands, for the reflected hits the view does not show
         // (rt_reflect.wgsl `hit_band`)
         let traced_bands = [main.band_edges, main.band_near, main.band_mid, main.band_far];
+        // what the indirect light takes out of the frame before, and the
+        // light by distance at the traced hits
+        let unbanded = f.bands.map_or(traced_bands, |b| b.unband_uniform(traced_bands));
+        let traced_light: [[f32; 4]; 6] = std::array::from_fn(|i| main.band_light[i]);
         let fu_band_water = main.band_water;
         // the lying snow, where the traced rays land (rt_snow.wgsl): what
         // the view's pixels take it from
@@ -18542,6 +18550,7 @@ impl Backend {
             if let Some(bands) = &f.bands {
                 [u.band_edges, u.band_mid, u.band_far, u.band_water, u.band_near] = bands.uniform(false);
                 u.band_origin = band_origin;
+                u.band_light = bands.light_uniform();
             }
             u.clip_plane = n.extend(d + keep_offset).to_array();
             if lit {
@@ -18963,7 +18972,7 @@ impl Backend {
             let photo = (f.photo_tile != Mat4::IDENTITY).then(|| photo_part(f.photo_tile));
             let context = f.photo_context == crate::types::PhotoContext::Use;
             self.gtao
-                .write(&self.queue, t, f.proj, reproj, intensity, frame, normals, photo, context, traced_bands);
+                .write(&self.queue, t, f.proj, reproj, intensity, frame, normals, photo, context, unbanded);
         } else if self.targets.ao.is_some() {
             let samples = if self.settings.ssao >= 2 { 16.0 } else { 8.0 };
             let u = SsaoU {
@@ -21161,6 +21170,8 @@ impl Backend {
                 snow: fu_snow,
                 snow_memory: &self.water_effects.rain_wet_view,
                 bands: traced_bands,
+                unband: unbanded,
+                band_light: traced_light,
             };
             for n in 0..rounds {
                 let round = if rt_still {
@@ -22569,6 +22580,8 @@ impl Backend {
                         snow: fu_snow,
                         snow_memory: &self.water_effects.rain_wet_view,
                         bands: traced_bands,
+                        unband: unbanded,
+                        band_light: traced_light,
                     };
                     rt.encode_reflections(
                         &self.device,

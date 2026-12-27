@@ -2849,6 +2849,23 @@ pub struct DistanceBands {
     pub rays_gain: f32,
     /// Colour the bands on screen.
     pub show: bool,
+    /// Ambient and sun colour by distance; None: the sky's everywhere.
+    pub light: Option<BandLight>,
+}
+
+/// The sky's light by distance (Near, Mid, Far), from the sky with that
+/// distance's ambient and sun colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BandLight {
+    /// Over the frame's direct sun or moon light.
+    pub sun_gain: [Vec3; 3],
+    /// Over the indirect light a surface receives (sky hemisphere or
+    /// probes); may be above 1.
+    pub ambient_gain: [Vec3; 3],
+    /// The sky's ambient colour (classic and linear shading).
+    pub sky_ambient: [Vec3; 3],
+    /// The objects' sun colour (`SkyParams::object_sunlight`).
+    pub object_sunlight: [Vec3; 3],
 }
 
 impl DistanceBands {
@@ -2869,6 +2886,43 @@ impl DistanceBands {
             self.water_gain.extend(0.0).to_array(),
             self.near_gain.extend(0.0).to_array(),
         ]
+    }
+
+    /// The frame's `band_light` (common.wgsl): the sun's and the received
+    /// indirect light's gains, then the sky's ambient and the objects' sun
+    /// colour, Near, Mid, Far each. All zero without `light`; [0].w 1 with it.
+    pub(crate) fn light_uniform(&self) -> [[f32; 4]; 12] {
+        let mut rows = [[0.0; 4]; 12];
+        if let Some(light) = &self.light {
+            let all = light
+                .sun_gain
+                .iter()
+                .chain(&light.ambient_gain)
+                .chain(&light.sky_ambient)
+                .chain(&light.object_sunlight);
+            for (row, v) in rows.iter_mut().zip(all) {
+                *row = v.extend(0.0).to_array();
+            }
+            rows[0][3] = 1.0;
+        }
+        rows
+    }
+
+    /// The gains the traced and screen-space indirect light take out of the
+    /// frame before (rt_gi.wgsl `unband`): the bands' own, times the
+    /// indirect light's gain where that is above 1, which the surface that
+    /// receives the light puts on again. Without this the two would feed
+    /// each other frame after frame.
+    pub(crate) fn unband_uniform(&self, mut bands: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+        if let Some(light) = &self.light {
+            // [edges, near, mid, far]
+            for (row, gain) in bands[1..].iter_mut().zip(light.ambient_gain) {
+                for (c, g) in row.iter_mut().zip(gain.max(Vec3::ONE).to_array()) {
+                    *c *= g;
+                }
+            }
+        }
+        bands
     }
 }
 

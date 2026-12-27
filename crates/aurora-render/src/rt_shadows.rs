@@ -4058,8 +4058,10 @@ struct GiU {
     prev_clip_from_clip: [[f32; 4]; 4],
     jitter_back: [f32; 4],
     fibers: [[f32; 4]; FIBER_SLOTS],
-    /// `TraceLight::bands`.
+    /// `TraceLight::unband`.
     bands: [[f32; 4]; 4],
+    /// `TraceLight::band_light`.
+    band_light: [[f32; 4]; 6],
 }
 
 /// Last frame's clip position of what this frame draws at a clip position
@@ -4353,6 +4355,8 @@ struct ReflectU {
     /// The distance bands' edges and Near, Mid and Far gains
     /// (`TraceLight::bands`).
     bands: [[f32; 4]; 4],
+    /// `TraceLight::band_light`.
+    band_light: [[f32; 4]; 6],
 }
 
 /// Last frame's projection as a traced pass reads its history through it
@@ -4444,6 +4448,12 @@ pub(crate) struct TraceLight<'a> {
     /// show (rt_reflect.wgsl `hit_band`): the edges, then the Near, Mid
     /// and Far gains, w of Mid 0 when they are off.
     pub bands: [[f32; 4]; 4],
+    /// `bands` as the indirect light takes them out of the frame before
+    /// (types.rs `DistanceBands::unband_uniform`).
+    pub unband: [[f32; 4]; 4],
+    /// The sun's and the indirect light's gains by distance, at the hits
+    /// (common.wgsl `frame.band_light` [0..6]).
+    pub band_light: [[f32; 4]; 6],
 }
 
 impl TraceLight<'_> {
@@ -9229,7 +9239,8 @@ impl RtShadows {
             fibers.copy_from_slice(&self.fibers);
         }
         let u = GiU {
-            bands: light.bands,
+            bands: light.unband,
+            band_light: light.band_light,
             clip_from_world: light.clip_from_world.to_cols_array_2d(),
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
             prev_clip_from_world: g.prev_clip_from_world.to_cols_array_2d(),
@@ -9722,6 +9733,7 @@ impl RtShadows {
                 if shown_light.is_some() { 1.0 } else { 0.0 },
             ],
             bands: light.bands,
+            band_light: light.band_light,
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {

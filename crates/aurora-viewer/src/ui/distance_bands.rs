@@ -9,19 +9,19 @@
 // here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! The Distance Bands window: KStorm's pane of that name, without its Subject,
-//! which is not ported yet, and with a Near band of Aurora's own. Its own window and toolbar
-//! command: the bands change the environment's light and
-//! every glowing surface in view, not the photo lights. It only edits
-//! `world::distance_bands`.
+//! The distance part at the top of "Personal lighting": KStorm's Distance
+//! Bands, without its Subject, which is not ported yet, and with a Near band
+//! of Aurora's own. "All" is the whole view; Foreground, Midground and
+//! Background follow it until one of their values is changed. It edits
+//! `world::distance_bands` and, for "All", the sky's ambient and sun colour.
 
 use egui::{RichText, Vec2};
+use glam::Vec3;
 
-use super::widgets::{self, Floater};
+use super::widgets;
 use crate::theme::Palette;
-use crate::world::distance_bands::{DistanceBands, EXPOSURE_RANGE, INNER_RANGE, OUTER_RANGE, RAYS_RANGE, auto};
-
-pub const WINDOW: &str = "distance_bands";
+use crate::world::distance_bands::{DistanceBands, EXPOSURE_RANGE, INNER_RANGE, OUTER_RANGE, Own, auto};
+use crate::world::eep::SkyFrame;
 
 /// A tint as the color button's bytes, and back.
 fn bytes(c: [f32; 3]) -> [u8; 4] {
@@ -33,114 +33,137 @@ fn floats(c: [u8; 4]) -> [f32; 3] {
     [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0]
 }
 
-/// Draws the window; true when a setting changed.
-pub fn show(
-    ctx: &egui::Context,
+/// The distance tabs, the edges' tuning and the values that work by distance.
+/// `tab`: 0 All, then Foreground, Midground, Background. `sky`: "All"'s
+/// ambient and sun colour; `scale`: their swatches' (the sky's).
+#[allow(clippy::too_many_arguments)]
+pub fn section(
+    ui: &mut egui::Ui,
     p: &Palette,
     bands: &mut DistanceBands,
-    open: &mut bool,
+    tab: &mut usize,
+    sky: &mut SkyFrame,
+    scale: f32,
     draw_distance: f32,
     found: Option<(f32, f32)>,
-) -> bool {
-    if !*open {
-        return false;
+) {
+    let mut names = vec![
+        aurora_i18n::tr!("common-all").to_string(),
+        aurora_i18n::tr!("distance-bands-near").to_string(),
+        aurora_i18n::tr!("distance-bands-mid").to_string(),
+        aurora_i18n::tr!("distance-bands-far").to_string(),
+    ];
+    for (band, name) in names.iter_mut().skip(1).enumerate() {
+        if bands.own[band] != Own::default() {
+            name.push_str(" \u{2022}");
+        }
     }
-    let before = *bands;
-    let screen = ctx.content_rect();
-    let pos = egui::Pos2::new((screen.width() - 380.0 - 24.0).max(0.0), 90.0);
-    let mut floater = Floater::new(WINDOW, aurora_i18n::tr!("distance-bands-title"), pos, Vec2::new(380.0, 600.0));
-    floater.min_size = Vec2::new(340.0, 260.0);
-    floater.show(ctx, p, open, |ui| {
-        crate::ui::scroll_area::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| body(ui, p, bands, draw_distance, found));
-    });
-    *bands != before
+    let options: Vec<(&str, bool)> = names.iter().map(|n| (n.as_str(), false)).collect();
+    ui.push_id("distance_tabs", |ui| widgets::segmented(ui, p, tab, &options))
+        .response
+        .on_hover_text(aurora_i18n::tr!("distance-bands-about"));
+    tuning(ui, p, bands, draw_distance, found);
+    widgets::divider(ui, p);
+    match tab.checked_sub(1) {
+        None => {
+            colors(ui, p, &mut sky.ambient, &mut sky.sunlight, scale);
+            let mut tint = bands.tint;
+            values(ui, p, &mut bands.exposure, &mut tint, &mut bands.water);
+            bands.tint = tint;
+        }
+        Some(band) => {
+            let (mut ambient, mut sunlight) = (
+                bands.own[band].ambient.map_or(sky.ambient, Vec3::from_array),
+                bands.own[band].sunlight.map_or(sky.sunlight, Vec3::from_array),
+            );
+            let before = (ambient, sunlight);
+            let (mut exposure, mut tint, mut water) = (bands.exposure_of(band), bands.tint_of(band), bands.water_of(band));
+            let was = (exposure, tint, water);
+            colors(ui, p, &mut ambient, &mut sunlight, scale);
+            values(ui, p, &mut exposure, &mut tint, &mut water);
+            // a value is the distance's own only once it is moved
+            let own = &mut bands.own[band];
+            if ambient != before.0 {
+                own.ambient = Some(ambient.to_array());
+            }
+            if sunlight != before.1 {
+                own.sunlight = Some(sunlight.to_array());
+            }
+            if exposure != was.0 {
+                own.exposure = Some(exposure);
+            }
+            if tint != was.1 {
+                own.tint = Some(tint);
+            }
+            if water != was.2 {
+                own.water = Some(water);
+            }
+            if ui
+                .add_enabled_ui(*own != Own::default(), |ui| {
+                    widgets::flat_button(ui, p, aurora_i18n::tr!("distance-bands-follow"))
+                })
+                .inner
+                .clicked()
+            {
+                *own = Own::default();
+            }
+        }
+    }
 }
 
-fn body(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance: f32, found: Option<(f32, f32)>) {
-    let slider = super::environment::slider;
-    ui.label(RichText::new(aurora_i18n::tr!("distance-bands-about")).color(p.muted));
-    ui.columns(2, |cols| {
-        widgets::switch_labeled(&mut cols[0], p, &mut bands.enabled, aurora_i18n::tr!("distance-bands-on"))
-            .on_hover_text(aurora_i18n::tr!("distance-bands-on-tip"));
-        cols[1].add_enabled_ui(bands.enabled, |ui| {
-            widgets::switch_labeled(ui, p, &mut bands.show, aurora_i18n::tr!("distance-bands-show"))
-                .on_hover_text(aurora_i18n::tr!("distance-bands-show-help"));
+fn tuning(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance: f32, found: Option<(f32, f32)>) {
+    let (inner, outer) = bands.edges(draw_distance, found);
+    let was_manual = bands.manual_edges;
+    edges_way(ui, p, bands);
+    if bands.manual_edges {
+        // taken by hand from where the edges are now
+        if !was_manual {
+            (bands.inner, bands.outer) = (inner, outer);
+        }
+        // applied on Enter or on leaving the box: the "5" of a "50" being
+        // typed would push the other edge
+        let edge = super::environment::slider_on_commit;
+        if edge(ui, p, aurora_i18n::tr!("distance-bands-inner"), &mut bands.inner, INNER_RANGE).changed() {
+            bands.push_edges(false);
+        }
+        if edge(ui, p, aurora_i18n::tr!("distance-bands-outer"), &mut bands.outer, OUTER_RANGE).changed() {
+            bands.push_edges(true);
+        }
+    }
+    let (inner, outer) = bands.edges(draw_distance, found);
+    let text = aurora_i18n::tr!("distance-bands-edges", inner = format!("{inner:.1}"), outer = format!("{outer:.1}"));
+    ui.label(RichText::new(text).size(12.0).color(p.muted));
+    widgets::switch_labeled(ui, p, &mut bands.show, aurora_i18n::tr!("distance-bands-show"))
+        .on_hover_text(aurora_i18n::tr!("distance-bands-show-help"));
+}
+
+fn colors(ui: &mut egui::Ui, p: &Palette, ambient: &mut Vec3, sunlight: &mut Vec3, scale: f32) {
+    egui::Grid::new("personal_lighting_by_distance")
+        .num_columns(4)
+        .spacing(Vec2::new(8.0, 4.0))
+        .show(ui, |ui| {
+            super::environment::color(ui, p, aurora_i18n::tr!("common-ambient"), ambient, scale);
+            super::environment::color(ui, p, aurora_i18n::tr!("distance-bands-sun-color"), sunlight, scale);
+            ui.end_row();
         });
+}
+
+fn values(ui: &mut egui::Ui, p: &Palette, exposure: &mut f32, tint: &mut [f32; 3], water: &mut f32) {
+    let slider = super::environment::slider;
+    slider(ui, p, aurora_i18n::tr!("distance-bands-brightness"), exposure, EXPOSURE_RANGE)
+        .on_hover_text(aurora_i18n::tr!("distance-bands-brightness-help"));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(aurora_i18n::tr!("distance-bands-tint")).size(12.0).color(p.ink));
+        let mut c = bytes(*tint);
+        if widgets::color_button(ui, p, "distance_tint", &mut c, false)
+            .on_hover_text(aurora_i18n::tr!("distance-bands-tint-help"))
+            .changed()
+        {
+            *tint = floats(c);
+        }
     });
-    widgets::divider(ui, p);
-    ui.add_enabled_ui(bands.enabled, |ui| {
-        let (inner, outer) = bands.edges(draw_distance, found);
-        let text = aurora_i18n::tr!("distance-bands-edges", inner = format!("{inner:.1}"), outer = format!("{outer:.1}"));
-        ui.label(RichText::new(text).color(p.muted));
-        let was_manual = bands.manual_edges;
-        edges_way(ui, p, bands);
-        if bands.manual_edges {
-            // taken by hand from where the edges are now
-            if !was_manual {
-                (bands.inner, bands.outer) = (inner, outer);
-            }
-            // applied on Enter or on leaving the box: the "5" of a "50" being
-            // typed would push the other edge
-            let edge = super::environment::slider_on_commit;
-            if edge(ui, p, aurora_i18n::tr!("distance-bands-inner"), &mut bands.inner, INNER_RANGE).changed() {
-                bands.push_edges(false);
-            }
-            if edge(ui, p, aurora_i18n::tr!("distance-bands-outer"), &mut bands.outer, OUTER_RANGE).changed() {
-                bands.push_edges(true);
-            }
-        }
-        for (title, exposure, tint, id) in [
-            (
-                aurora_i18n::tr!("distance-bands-near"),
-                &mut bands.near_exposure,
-                &mut bands.near_tint,
-                "distance_band_near",
-            ),
-            (
-                aurora_i18n::tr!("distance-bands-mid"),
-                &mut bands.mid_exposure,
-                &mut bands.mid_tint,
-                "distance_band_mid",
-            ),
-            (
-                aurora_i18n::tr!("distance-bands-far"),
-                &mut bands.far_exposure,
-                &mut bands.far_tint,
-                "distance_band_far",
-            ),
-        ] {
-            widgets::divider(ui, p);
-            ui.horizontal(|ui| {
-                ui.label(title);
-                let mut c = bytes(*tint);
-                if widgets::color_button(ui, p, id, &mut c, false)
-                    .on_hover_text(aurora_i18n::tr!("distance-bands-tint-help"))
-                    .changed()
-                {
-                    *tint = floats(c);
-                }
-            });
-            slider(ui, p, aurora_i18n::tr!("distance-bands-brightness"), exposure, EXPOSURE_RANGE)
-                .on_hover_text(aurora_i18n::tr!("distance-bands-brightness-help"));
-        }
-        widgets::divider(ui, p);
-        ui.label(aurora_i18n::tr!("distance-bands-water"))
-            .on_hover_text(aurora_i18n::tr!("distance-bands-water-help"));
-        for (label, exposure) in [
-            (aurora_i18n::tr!("distance-bands-water-near"), &mut bands.water_near_exposure),
-            (aurora_i18n::tr!("distance-bands-water-mid"), &mut bands.water_mid_exposure),
-            (aurora_i18n::tr!("distance-bands-water-far"), &mut bands.water_far_exposure),
-        ] {
-            slider(ui, p, label, exposure, EXPOSURE_RANGE).on_hover_text(aurora_i18n::tr!("distance-bands-water-help"));
-        }
-        // the sun's and the moon's rays (Aurora's own): their own brightness,
-        // not Far's
-        widgets::divider(ui, p);
-        slider(ui, p, aurora_i18n::tr!("distance-bands-rays"), &mut bands.rays_exposure, RAYS_RANGE)
-            .on_hover_text(aurora_i18n::tr!("distance-bands-rays-help"));
-    });
+    slider(ui, p, aurora_i18n::tr!("distance-bands-water"), water, EXPOSURE_RANGE)
+        .on_hover_text(aurora_i18n::tr!("distance-bands-water-help"));
 }
 
 /// Where the edges come from: the draw distance, the scene or the two sliders.
@@ -186,26 +209,21 @@ mod tests {
         let ctx = egui::Context::default();
         let p = crate::theme::Theme::default().palette();
         let mut bands = DistanceBands {
-            enabled: true,
             manual_edges: true,
-            mid_tint: floats([255, 220, 180, 255]),
+            tint: floats([255, 220, 180, 255]),
             ..DistanceBands::default()
         };
-        let before = bands;
-        let mut open = true;
-        for _ in 0..3 {
-            crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
-                assert!(!show(ui.ctx(), &p, &mut bands, &mut open, 256.0, None));
-            }));
+        bands.own[1].exposure = Some(-1.0);
+        let mut sky = SkyFrame::default();
+        let (before, was) = (bands, sky);
+        for mut tab in 0..4 {
+            for _ in 0..3 {
+                crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+                    section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None);
+                }));
+            }
         }
         assert_eq!(bands, before);
-        (bands.manual_edges, bands.from_scene) = (false, true);
-        let before = bands;
-        for _ in 0..3 {
-            crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
-                assert!(!show(ui.ctx(), &p, &mut bands, &mut open, 256.0, Some((4.0, 30.0))));
-            }));
-        }
-        assert_eq!(bands, before);
+        assert_eq!(sky, was);
     }
 }

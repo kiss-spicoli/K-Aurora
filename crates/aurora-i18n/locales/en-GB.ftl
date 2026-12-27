@@ -974,3 +974,4 @@ prefs-keywords-ui-options-mute-when-minimized = mute when hidden, sound when min
 prefs-keywords-ui-options-clear-cache = delete cache, reset cache, textures not loading, grey textures, grey textures
 distance-bands-show-help = Colours the bands on screen: Mid amber, Far blue. Near stays clear. Never appears in snapshots.
 distance-bands-tint-help = Tint of the band. White leaves the colour alone.
+distance-bands-sun-color = Sun colour

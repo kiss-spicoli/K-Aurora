@@ -243,8 +243,6 @@ pub struct Panels {
     /// World map (Ctrl+M).
     pub world_map: bool,
     pub region_tracker: bool,
-    /// Distance bands (`ui/distance_bands.rs`).
-    pub distance_bands: bool,
     pub beacons: bool,
     pub owned_land: bool,
     pub settings: bool,
@@ -381,7 +379,6 @@ impl Panels {
             minimap: settings.show_minimap,
             world_map: false,
             region_tracker: false,
-            distance_bands: false,
             beacons: false,
             owned_land: false,
             settings: false,
