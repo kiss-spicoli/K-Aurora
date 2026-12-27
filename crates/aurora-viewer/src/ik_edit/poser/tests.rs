@@ -5411,22 +5411,38 @@ fn a_play_that_would_end_the_saves_is_warned_of_once_before_it_plays() {
             ..Default::default()
         },
     );
-    assert_eq!(held::play_held_back(&mut world, Uuid::from_u128(70)), None, "free");
-    let said = held::play_held_back(&mut world, bound).expect("only warned");
+    let free = Uuid::from_u128(70);
+    let mut choice = 0;
+    let mut press = |world: &mut World, asset| {
+        choice += 1;
+        held::play_held_back(world, asset, choice)
+    };
+    assert_eq!(press(&mut world, free), None, "free");
+    let said = press(&mut world, bound).expect("only warned");
     assert!(said.contains("Bow") && said.contains("Play locally again"), "{said}");
-    assert_eq!(held::play_held_back(&mut world, bound), None, "the second plays");
+    assert_eq!(press(&mut world, bound), None, "the second plays");
     // another animation in between: asked again
-    assert!(held::play_held_back(&mut world, bound).is_some());
-    assert!(held::play_held_back(&mut world, unknown).is_some());
-    assert!(held::play_held_back(&mut world, bound).is_some());
+    assert!(press(&mut world, bound).is_some());
+    assert!(press(&mut world, unknown).is_some());
+    assert!(press(&mut world, bound).is_some());
     // another stand-in in between: asked again
     let adopted = world.adopted_standin().expect("adopted");
     world.release_standin();
     world.adopt_standin(adopted).expect("adopted again");
-    assert!(held::play_held_back(&mut world, bound).is_some());
+    assert!(press(&mut world, bound).is_some());
+    // a reset refused, or of another, leaves the question
+    assert!(!world.reset_standin_pose(&Uuid::from_u128(999)));
+    assert_eq!(press(&mut world, bound), None);
+    // several chosen at once are warned together and play on the second choice
+    for asset in [bound, unknown, free] {
+        assert_eq!(held::play_held_back(&mut world, asset, 100).is_some(), asset != free);
+    }
+    for asset in [bound, unknown, free] {
+        assert_eq!(held::play_held_back(&mut world, asset, 101), None);
+    }
     // one that has shown such a thing is not asked
     assert!(world.standin_act(bound, true));
-    assert_eq!(held::play_held_back(&mut world, unknown), None);
+    assert_eq!(press(&mut world, unknown), None);
 }
 
 #[test]

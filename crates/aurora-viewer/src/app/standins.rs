@@ -740,11 +740,12 @@ impl App {
     /// Before a play: true when it is only warned of this time, so that
     /// nothing shows before the warning was read. Another play forgets it.
     pub(super) fn standin_play_held_back(&mut self, asset: Uuid, local: bool) -> bool {
+        let choice = self.frame_count;
         if !local {
-            self.world.standin_take_asked();
+            self.world.standin_asked(choice);
             return false;
         }
-        let warning = crate::ik_edit::poser::held_play_held_back(&mut self.world, asset);
+        let warning = crate::ik_edit::poser::held_play_held_back(&mut self.world, asset, choice);
         let held_back = warning.is_some();
         if let Some(warning) = warning {
             self.standin_say(warning);
@@ -1517,9 +1518,9 @@ impl App {
             (true, 480) => self.standins.goto = None,
             // stopped: a held pose waits while it is on the move
             (true, 600) => {
-                let flown = self
-                    .standin_position(numbers[0])
-                    .map_or(0.0, |p| p.distance(self.standins.demo.from));
+                // level distance: the lift is not flight
+                let from = self.standins.demo.from.truncate();
+                let flown = self.standin_position(numbers[0]).map_or(0.0, |p| p.truncate().distance(from));
                 let up = self.world.agent.flying;
                 self.demo_check(up && flown > 1.5, &format!("flew {flown:.1} m with its locks"));
                 self.standin_demo_in_place(ids[0], "in flight");
@@ -1552,6 +1553,9 @@ impl App {
                 self.play_preview_animation(clip, true, true);
                 let held_back = self.world.standin_acting(&ids[1]).is_none();
                 self.demo_check(adopted && held_back, "stand-in 2 is warned before it plays");
+            }
+            (true, 770) => {
+                let clip = self.standin_demo_grimace();
                 self.play_preview_animation(clip, true, true);
                 let plays = self.world.standin_acting(&ids[1]).is_some();
                 self.demo_check(plays, "stand-in 2 plays on the second press");

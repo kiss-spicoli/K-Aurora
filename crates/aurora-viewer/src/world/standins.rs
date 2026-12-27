@@ -141,12 +141,21 @@ pub struct StandIn {
     sim: Option<String>,
 }
 
+/// The plays of one choice that were only warned of, and of the choice
+/// before: several animations chosen at once are one choice.
+#[derive(Debug, Default)]
+pub struct Asked {
+    choice: u64,
+    pub before: Vec<Uuid>,
+    pub now: Vec<Uuid>,
+}
+
 #[derive(Debug, Default)]
 pub struct StandIns {
     list: Vec<StandIn>,
     adopted: Option<u32>,
-    /// The animation whose play was last only warned of.
-    asked: Option<Uuid>,
+    /// The plays last only warned of.
+    asked: Asked,
     /// The logged-in avatar's movement state, while one is adopted.
     real: Option<AgentState>,
     /// Adopted when we left on a teleport: adopted again on arrival.
@@ -859,7 +868,7 @@ impl World {
     /// Back to the logged-in avatar; the stand-in stays as it was left.
     pub fn release_standin(&mut self) -> Option<u32> {
         let number = self.standins.adopted.take()?;
-        self.standins.asked = None;
+        self.standins.asked = Asked::default();
         if let Some(real) = self.standins.real.take() {
             let mut driven = std::mem::replace(&mut self.agent, real);
             if let Some(index) = self.standins.position_of(number) {
@@ -945,7 +954,6 @@ impl World {
     /// stand to ease in. False, with nothing changed, when it is not here or
     /// is on the move.
     pub fn reset_standin_pose(&mut self, id: &Uuid) -> bool {
-        self.standins.asked = None;
         if self.standin_moving(id) {
             return false;
         }
@@ -957,6 +965,9 @@ impl World {
         s.playing = vec![PlayingAnimation::from_signal(ANIM_STAND, 1, Instant::now(), None)];
         s.shown_before.clear();
         s.stopped = Some(Instant::now());
+        if self.standins.adopted == Some(s.number) {
+            self.standins.asked = Asked::default();
+        }
         self.avatar_poses.remove(id);
         true
     }
@@ -1013,14 +1024,15 @@ impl World {
         true
     }
 
-    /// What was warned of and not played, forgotten with the asking.
-    pub fn standin_take_asked(&mut self) -> Option<Uuid> {
-        self.standins.asked.take()
-    }
-
-    /// Warned of `animation`: the next play of it goes through.
-    pub fn standin_set_asked(&mut self, animation: Uuid) {
-        self.standins.asked = Some(animation);
+    /// The warned plays as the choice `choice` finds them: a later choice
+    /// leaves only what the one before it was warned of.
+    pub fn standin_asked(&mut self, choice: u64) -> &mut Asked {
+        let asked = &mut self.standins.asked;
+        if asked.choice != choice {
+            asked.before = std::mem::take(&mut asked.now);
+            asked.choice = choice;
+        }
+        asked
     }
 
     /// The animation a stand-in was asked to play over its stand.
