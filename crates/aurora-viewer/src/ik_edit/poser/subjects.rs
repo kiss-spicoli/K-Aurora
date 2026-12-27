@@ -223,8 +223,8 @@ impl Editor {
                     // selecting alone gives it nothing to hold
                     self.poser.holding.insert(subject, Some(session.pose.clone()));
                     self.poser.sessions.insert(subject, session);
-                    match model {
-                        Some(model) => self.poser.anchored.insert(subject, (model, world.standin_lifted(&subject))),
+                    match model.and_then(|model| anchor(world, subject, model)) {
+                        Some(anchor) => self.poser.anchored.insert(subject, anchor),
                         None => self.poser.anchored.remove(&subject),
                     };
                 }
@@ -245,8 +245,14 @@ impl Editor {
                     .get(id)
                     .and_then(Option::as_ref)
                     .is_some_and(|p| Arc::ptr_eq(p, &session.pose));
+                let before = session.rest.clone();
                 session.rebase(base);
-                if unchanged {
+                // on another skeleton a lock bends its limb differently:
+                // what is held is taken again
+                let solved_anew = !session.pose.locks.is_empty() && *before != *session.rest;
+                if unchanged && solved_anew {
+                    self.poser.holding.insert(*id, None);
+                } else if unchanged {
                     self.poser.holding.insert(*id, Some(session.pose.clone()));
                 }
             }
@@ -305,11 +311,22 @@ impl Editor {
             let Some(model) = Frame::subject(world, *id).map(|f| f.model) else {
                 continue;
             };
-            let now = (model, world.standin_lifted(id));
-            let Some(was) = self.poser.anchored.insert(*id, now) else {
+            let Some((floor, offset)) = anchor(world, *id, model) else {
                 continue;
             };
-            let Some(by) = carried(was, now) else {
+            let Some((was, was_offset)) = self.poser.anchored.get(id).copied() else {
+                self.poser.anchored.insert(*id, (floor, offset));
+                continue;
+            };
+            // the body moved against its floor (hover, height): solved anew
+            let solved_anew = !session.pose.locks.is_empty() && !offset.abs_diff_eq(was_offset, 1e-4);
+            let by = carried(was, floor);
+            // small steps add up: the floor kept is the one last carried to
+            self.poser.anchored.insert(*id, (if by.is_some() { floor } else { was }, offset));
+            if solved_anew {
+                self.poser.holding.insert(*id, None);
+            }
+            let Some(by) = by else {
                 continue;
             };
             let unchanged = self
@@ -1138,13 +1155,16 @@ fn person_row(
     (row.clicked() && !on_button, clicked_button)
 }
 
-/// What locks placed at `was` (the stand-in's frame, and what dressing had
-/// raised it by) move by at `now`. A taller or shorter body moves its root to
-/// keep the feet down, so that part is not theirs: they stay on the floor.
-pub(super) fn carried(was: (Mat4, f32), now: (Mat4, f32)) -> Option<Mat4> {
-    if was == now {
-        return None;
-    }
-    let by = Mat4::from_translation(Vec3::Z * (was.1 - now.1)) * now.0 * was.0.inverse();
-    (!by.abs_diff_eq(Mat4::IDENTITY, 1e-4)).then_some(by)
+/// The two frames of a stand-in's locks: the floor under it, turned as it is,
+/// which carries them; and where its body is drawn from there.
+fn anchor(world: &World, id: Uuid, model: Mat4) -> Option<(Mat4, Mat4)> {
+    let turn = model.to_scale_rotation_translation().1;
+    let floor = Mat4::from_rotation_translation(turn, world.standin_floor(&id)?);
+    Some((floor, floor.inverse() * model))
+}
+
+/// What locks placed with the stand-in's floor at `was` move by at `now`.
+/// None when it has not moved.
+pub(super) fn carried(was: Mat4, now: Mat4) -> Option<Mat4> {
+    (!now.abs_diff_eq(was, 1e-4)).then(|| now * was.inverse())
 }

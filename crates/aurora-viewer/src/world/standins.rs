@@ -133,8 +133,6 @@ pub struct StandIn {
     shown_before: Vec<Source>,
     /// When it last stopped walking, running or flying.
     stopped: Option<Instant>,
-    /// How far dressing has raised its root in all, to keep its feet down.
-    lifted: f32,
     /// Where it was from us when we left, to arrive the same way.
     offset: Option<Vec3>,
     /// The camera view last had on it.
@@ -588,7 +586,6 @@ impl World {
             self.standins.list[index].agent.position.z += rise;
             self.standins.list[index].agent.server_pos.z += rise;
         }
-        self.standins.list[index].lifted += rise;
         self.standins.list[index].outfit = Some(outfit);
         // drawn again, dressed anew
         if self.standins.list[index].drawn {
@@ -601,9 +598,16 @@ impl World {
         Ok(())
     }
 
-    /// The part of its root's height that is dressing's, not movement.
-    pub fn standin_lifted(&self, id: &Uuid) -> f32 {
-        self.standins.by_id(id).map_or(0.0, |s| s.lifted)
+    /// The point under its root: a change of body leaves it where it is.
+    pub fn standin_floor(&self, id: &Uuid) -> Option<Vec3> {
+        let index = self.standins.list.iter().position(|s| s.id == *id)?;
+        let s = &self.standins.list[index];
+        let root = if self.standins.adopted == Some(s.number) {
+            &self.agent
+        } else {
+            &s.agent
+        };
+        Some(root.position - Vec3::Z * self.half_of(index))
     }
 
     /// The shape of a stand-in, from what it was dressed in.
@@ -772,7 +776,6 @@ impl World {
             acting: None,
             shown_before: Vec::new(),
             stopped: None,
-            lifted: 0.0,
         });
         self.standins.last_number = number;
         let index = self.standins.list.len() - 1;
@@ -1153,7 +1156,6 @@ impl World {
                 acting: None,
                 shown_before: Vec::new(),
                 stopped: None,
-                lifted: 0.0,
             });
             self.standins.last_number = self.standins.last_number.max(kept.number);
             if let Some(name) = kept.name {
@@ -1635,7 +1637,6 @@ mod tests {
                 acting: None,
                 shown_before: Vec::new(),
                 stopped: None,
-                lifted: 0.0,
             })
             .collect();
         assert_eq!(w.new_standin(false), Err(Refusal::Full));
@@ -2089,7 +2090,7 @@ mod tests {
         assert!((w.standin_half(short) - 1.1).abs() < 1e-4);
         assert!((at(&w, short).z - 11.1).abs() < 0.01, "it rose with its body: feet on the floor");
         let id = w.standin_id(short).expect("listed");
-        assert!((w.standin_lifted(&id) - 0.3).abs() < 1e-4);
+        assert!((w.standin_floor(&id).expect("listed").z - 10.0).abs() < 0.01);
         // adopted, the same
         w.adopt_standin(tall).expect("adopted");
         w.objects.get_mut(own).expect("us").scale.z = 1.6;

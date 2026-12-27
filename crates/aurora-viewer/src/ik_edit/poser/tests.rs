@@ -4873,13 +4873,36 @@ fn drawn_at(rig: &Rig, session: &data::Session, model: Mat4) -> Vec<Vec3> {
 }
 
 #[test]
-fn a_standins_locks_stay_down_when_dressing_lifts_its_root() {
+fn a_standins_locks_go_with_its_floor() {
     let at = |z: f32| Mat4::from_translation(Vec3::new(1.0, 2.0, z));
-    // dressed taller: the root rose, the locks do not
-    assert_eq!(subjects::carried((at(10.0), 0.0), (at(10.3), 0.3)), None);
-    // moved up and dressed at once: only the move carries them
-    let by = subjects::carried((at(10.0), 0.0), (at(12.3), 0.3)).expect("moved");
+    assert_eq!(subjects::carried(at(10.0), at(10.0)), None);
+    let by = subjects::carried(at(10.0), at(12.0)).expect("moved");
     assert!(by.transform_point3(Vec3::ZERO).distance(Vec3::Z * 2.0) < 1e-4);
+}
+
+/// Another body bends a locked limb differently, so the pose it holds is
+/// taken again, or a restart would show another.
+#[test]
+fn a_locked_pose_is_taken_again_on_another_body() {
+    let (mut world, id, base) = playing_standin(Some(crate::world::inventory::actions::FULL));
+    let mut editor = Editor::default();
+    editor.open_poser();
+    editor.poser.subject = id;
+    editor.pose_layers_with_base(&world, |_| Some(base.clone()));
+    editor
+        .demo_standin_pose(&world, id, &["mWristLeft"], &[("mPelvis", -Vec3::Z * 0.05)], &[])
+        .expect("open");
+    editor.pose_layers_with_base(&world, |_| Some(base.clone()));
+    for (held_id, held) in editor.take_held_poses() {
+        world.set_standin_held(&held_id, held);
+    }
+    editor.pose_layers_with_base(&world, |_| Some(base.clone()));
+    assert!(editor.take_held_poses().is_empty(), "nothing changed");
+    let mut longer = (*base).clone();
+    longer.local_pos[world.avatar_lib.rig.names["mElbowLeft"]] *= 1.2;
+    let longer = Arc::new(longer);
+    editor.pose_layers_with_base(&world, |_| Some(longer.clone()));
+    assert_eq!(editor.take_held_poses().len(), 1);
 }
 
 #[test]
