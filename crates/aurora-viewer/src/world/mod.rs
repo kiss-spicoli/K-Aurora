@@ -837,6 +837,9 @@ pub struct World {
     /// near the camera, so attachments follow their bone.
     pub avatar_poses: HashMap<Uuid, Vec<glam::Mat4>>,
     pub avatar_models: HashMap<Uuid, glam::Mat4>,
+    /// The floor under each drawn stand-in, turned as it is, taken together
+    /// with its model so that the two always agree.
+    pub avatar_floors: HashMap<Uuid, glam::Mat4>,
     /// Root offset from body size, shape hover and mesh pelvis fixups.
     /// A ground animesh entry holds only its mesh pelvis fixup.
     /// The adjustable hover height stays live, independent of pose timing.
@@ -1435,6 +1438,7 @@ impl World {
             listed_worn: HashMap::new(),
             avatar_poses: HashMap::new(),
             avatar_models: HashMap::new(),
+            avatar_floors: HashMap::new(),
             avatar_shape_dz: HashMap::new(),
             animesh_fixups: HashMap::new(),
             water_float: Default::default(),

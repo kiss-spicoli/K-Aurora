@@ -598,16 +598,22 @@ impl World {
         Ok(())
     }
 
-    /// The point under its root: a change of body leaves it where it is.
-    pub fn standin_floor(&self, id: &Uuid) -> Option<Vec3> {
+    /// The point under a stand-in's root at `root`: a change of body moves
+    /// the root and leaves this where it is.
+    pub fn standin_floor_under(&self, id: &Uuid, root: Vec3) -> Option<Vec3> {
         let index = self.standins.list.iter().position(|s| s.id == *id)?;
-        let s = &self.standins.list[index];
+        Some(root - Vec3::Z * self.half_of(index))
+    }
+
+    /// The same, for where the stand-in stands now.
+    pub fn standin_floor(&self, id: &Uuid) -> Option<Vec3> {
+        let s = self.standins.by_id(id)?;
         let root = if self.standins.adopted == Some(s.number) {
             &self.agent
         } else {
             &s.agent
         };
-        Some(root.position - Vec3::Z * self.half_of(index))
+        self.standin_floor_under(id, root.position)
     }
 
     /// The shape of a stand-in, from what it was dressed in.

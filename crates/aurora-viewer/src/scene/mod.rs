@@ -8103,6 +8103,7 @@ impl Scene {
                 .collect();
             for id in gone {
                 world.avatar_models.remove(&id);
+                world.avatar_floors.remove(&id);
                 if let Some(slot) = self.palette_slots.remove(&id) {
                     self.palette_free.push(slot);
                 }
@@ -8123,6 +8124,7 @@ impl Scene {
             }
             world.avatar_poses.clear();
             world.avatar_models.clear();
+            world.avatar_floors.clear();
             return completed;
         }
         if self.palettes.len() != n {
@@ -8228,6 +8230,15 @@ impl Scene {
                 Self::object_transform(world, idx, now, 0).map(|(p, q, _)| anchors::skeleton_model(world, &self.meshes, idx, p, q, 1.0));
             if let Some(model) = model {
                 world.avatar_models.insert(owner, model);
+            }
+            if world.is_standin(&owner)
+                && let Some((p, q, _)) = Self::object_transform(world, idx, now, 0)
+            {
+                // the root less what the body and hover lift it by
+                let lift = world.avatar_shape_dz.get(&owner).copied().unwrap_or(0.0) + world.appearance_hover(&owner);
+                if let Some(floor) = world.standin_floor_under(&owner, p - Vec3::Z * lift) {
+                    world.avatar_floors.insert(owner, Mat4::from_rotation_translation(q, floor));
+                }
             }
             motions.poser = self.poser.get(&owner).zip(model).map(|(pose, model)| (pose.clone(), model));
             motions.sitting = !control && world.objects.get(idx).is_some_and(|o| o.parent_id != 0);

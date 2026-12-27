@@ -4905,6 +4905,43 @@ fn a_locked_pose_is_taken_again_on_another_body() {
     assert_eq!(editor.take_held_poses().len(), 1);
 }
 
+/// Locks are carried by the floor the body was drawn on, so a stand-in that
+/// moved and is not drawn again yet is not taken for another body; hover
+/// that creeps is.
+#[test]
+fn a_locked_pose_follows_what_is_drawn() {
+    let (mut world, id, base) = playing_standin(Some(crate::world::inventory::actions::FULL));
+    give_frame(&mut world, id);
+    let model = Frame::subject(&world, id).expect("drawn").model;
+    world.avatar_models.insert(id, model);
+    let floor = Mat4::from_translation(world.standin_floor(&id).expect("listed"));
+    world.avatar_floors.insert(id, floor);
+    let mut editor = Editor::default();
+    editor.open_poser();
+    editor.poser.subject = id;
+    editor.pose_layers_with_base(&world, |_| Some(base.clone()));
+    editor
+        .demo_standin_pose(&world, id, &["mWristLeft"], &[("mPelvis", -Vec3::Z * 0.05)], &[])
+        .expect("open");
+    editor.pose_layers_with_base(&world, |_| Some(base.clone()));
+    for (held_id, held) in editor.take_held_poses() {
+        world.set_standin_held(&held_id, held);
+    }
+    world.agent.position.x += 3.0;
+    let index = world.objects.index_of_uuid(&id).expect("drawn");
+    world.objects.get_mut(index).expect("drawn").position.x += 3.0;
+    editor.pose_layers_with_base(&world, |_| Some(base.clone()));
+    assert!(editor.take_held_poses().is_empty(), "not drawn again yet");
+    let mut taken = 0;
+    for step in 1..=100 {
+        let up = Mat4::from_translation(Vec3::Z * 0.0001 * step as f32);
+        world.avatar_models.insert(id, up * model);
+        editor.pose_layers_with_base(&world, |_| Some(base.clone()));
+        taken += editor.take_held_poses().len();
+    }
+    assert!(taken > 0, "a centimetre of hover");
+}
+
 #[test]
 fn a_standins_locked_hands_and_feet_are_kept_with_its_pose() {
     let lib = AvatarLibrary::load();

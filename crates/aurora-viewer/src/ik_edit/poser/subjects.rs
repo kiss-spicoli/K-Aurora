@@ -319,10 +319,13 @@ impl Editor {
                 continue;
             };
             // the body moved against its floor (hover, height): solved anew
-            let solved_anew = !session.pose.locks.is_empty() && !offset.abs_diff_eq(was_offset, 1e-4);
+            // (2 mm: less is rounding, high above the region)
+            let moved = !offset.abs_diff_eq(was_offset, 2e-3);
+            let solved_anew = moved && !session.pose.locks.is_empty();
             let by = carried(was, floor);
             // small steps add up: the floor kept is the one last carried to
-            self.poser.anchored.insert(*id, (if by.is_some() { floor } else { was }, offset));
+            let kept = (if by.is_some() { floor } else { was }, if moved { offset } else { was_offset });
+            self.poser.anchored.insert(*id, kept);
             if solved_anew {
                 self.poser.holding.insert(*id, None);
             }
@@ -1156,10 +1159,16 @@ fn person_row(
 }
 
 /// The two frames of a stand-in's locks: the floor under it, turned as it is,
-/// which carries them; and where its body is drawn from there.
+/// which carries them; and where its body is drawn from there. The floor is
+/// the one `model` was drawn on, or before anything is drawn where it stands.
 fn anchor(world: &World, id: Uuid, model: Mat4) -> Option<(Mat4, Mat4)> {
-    let turn = model.to_scale_rotation_translation().1;
-    let floor = Mat4::from_rotation_translation(turn, world.standin_floor(&id)?);
+    let floor = match world.avatar_floors.get(&id) {
+        Some(floor) => *floor,
+        None => {
+            let turn = model.to_scale_rotation_translation().1;
+            Mat4::from_rotation_translation(turn, world.standin_floor(&id)?)
+        }
+    };
     Some((floor, floor.inverse() * model))
 }
 
