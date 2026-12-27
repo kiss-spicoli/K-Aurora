@@ -5,7 +5,10 @@
 use super::*;
 use crate::{
     scene::anim::SkeletonBase,
-    world::standins::held::{HeldFrom, HeldJoint, HeldPose},
+    world::standins::{
+        Faded,
+        held::{HeldFrom, HeldJoint, HeldPose, Rights},
+    },
 };
 
 /// Below this a skeleton scale axis is flat (a shape slider at its zero), and a
@@ -53,7 +56,47 @@ pub(super) fn keep(rig: &Rig, session: &data::Session, model: Mat4) -> Option<He
             }
         })
         .collect();
-    Some(HeldPose { joints })
+    let rights = session.rights.clone().unwrap_or_default();
+    Some(HeldPose { joints, rights })
+}
+
+/// The rights of what `id` shows now: of every animation it is made of. The
+/// stand and the walks are the viewer's own.
+fn rights(world: &World, id: Uuid) -> Rights {
+    world.standin_sources(&id).into_iter().fold(Rights::Free, |all, source| {
+        all.and(match source {
+            Faded::Animation(asset) => animation_rights(world, asset),
+            Faded::Pose(rights) => rights,
+        })
+    })
+}
+
+/// Free when an item of ours, or of the Library, holding the animation may be
+/// copied, changed and passed on.
+fn animation_rights(world: &World, asset: Uuid) -> Rights {
+    use crate::world::inventory::actions;
+    let inv = &world.inventory;
+    let mut items: Vec<_> = inv.items.values().filter(|i| i.asset_id == asset).collect();
+    items.sort_by_key(|i| i.id);
+    let free = items.iter().any(|i| {
+        actions::library(inv, i.id)
+            || !inv.lib_root.is_nil() && actions::under(inv, i.id, inv.lib_root)
+            || actions::agent_mask(i, world.agent_id) & actions::FULL == actions::FULL
+    });
+    match items.first() {
+        _ if free => Rights::Free,
+        Some(item) => Rights::Refused(item.name.clone()),
+        None => Rights::Unknown,
+    }
+}
+
+/// Why a pose with these rights is not saved, in words. None when it is.
+pub(crate) fn refusal(rights: &Rights) -> Option<String> {
+    match rights {
+        Rights::Free => None,
+        Rights::Refused(name) => Some(aurora_i18n::tr!("standin-pose-no-rights", name = name.as_str()).to_string()),
+        Rights::Unknown => Some(aurora_i18n::tr!("standin-pose-unknown-rights").to_string()),
+    }
 }
 
 /// A scale the poser keeps, as `rebase_pose` holds one: a shape slider can
@@ -137,9 +180,14 @@ pub(super) fn shown(world: &World, id: Uuid) -> Option<SubjectPose> {
 }
 
 /// The poser's session on a stand-in: on what it holds, else on what it shows
-/// (`shown`). As on ourselves, an export writes the changes made since the
-/// capture, never the animation captured.
-pub(super) fn session(rig: &Rig, base: Arc<SkeletonBase>, held: Option<&HeldPose>, shown: Option<SubjectPose>) -> Option<data::Session> {
+/// (`shown`), with the rights `of_shown`.
+pub(super) fn session(
+    rig: &Rig,
+    base: Arc<SkeletonBase>,
+    held: Option<&HeldPose>,
+    shown: Option<SubjectPose>,
+    of_shown: Rights,
+) -> Option<data::Session> {
     let (pose, from) = match held {
         Some(held) => restore(rig, held, &base)?,
         None => {
@@ -148,10 +196,16 @@ pub(super) fn session(rig: &Rig, base: Arc<SkeletonBase>, held: Option<&HeldPose
         }
     };
     let mut session = data::Session::new(pose);
+    session.rights = Some(held.map_or(of_shown, |h| h.rights.clone()));
     session.base = Arc::new(from);
     session.rest = base;
     session.rest_initialized = true;
     Some(session)
+}
+
+/// The rights a stand-in's picture has now, for a session opened on it.
+pub(super) fn shown_rights(world: &World, id: Uuid) -> Rights {
+    rights(world, id)
 }
 
 /// Loads poses onto stand-ins from their menu, with the poser closed or open,
@@ -190,7 +244,7 @@ impl StandInPoses {
     /// What `id` shows now, to hold. None while it is not drawn.
     pub fn hold(world: &World, id: Uuid, base: Arc<SkeletonBase>) -> Option<HeldPose> {
         let rig = &world.avatar_lib.rig;
-        let session = session(rig, base, None, shown(world, id))?;
+        let session = session(rig, base, None, shown(world, id), rights(world, id))?;
         keep(rig, &session, Mat4::IDENTITY)
     }
 
@@ -249,7 +303,7 @@ pub(super) fn loaded_onto(world: &World, id: Uuid, loaded: storage::Loaded, base
     if now.is_none() && !world.standin_settled(&id) {
         return None;
     }
-    let mut session = session(rig, base, now.as_deref(), shown(world, id))?;
+    let mut session = session(rig, base, now.as_deref(), shown(world, id), rights(world, id))?;
     apply_loaded(rig, &mut session, loaded, model)?;
     keep(rig, &session, model)
 }

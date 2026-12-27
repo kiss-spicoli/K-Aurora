@@ -76,6 +76,18 @@ pub struct Outfit {
     generation: u64,
 }
 
+/// How long after a stand-in leaves an animation or a held pose it still
+/// counts as part of what it shows.
+const EASE_OUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Something a stand-in's picture may be made of.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Faded {
+    Animation(Uuid),
+    /// A held pose, by its rights.
+    Pose(held::Rights),
+}
+
 fn on_the_move(animation: Uuid) -> bool {
     [ANIM_WALK, ANIM_RUN, ANIM_FLY].contains(&animation)
 }
@@ -114,6 +126,8 @@ pub struct StandIn {
     held: Option<Arc<held::HeldPose>>,
     /// An animation it was asked to play while it stands.
     acting: Option<Uuid>,
+    /// What it showed a moment ago and may still be easing out of.
+    faded: Vec<(Faded, Instant)>,
     /// When it last stopped walking, running or flying.
     stopped: Option<Instant>,
     /// Where it was from us when we left, to arrive the same way.
@@ -739,6 +753,7 @@ impl World {
             sim: None,
             held: None,
             acting: None,
+            faded: Vec::new(),
             stopped: None,
         });
         self.standins.last_number = number;
@@ -882,6 +897,12 @@ impl World {
         if let Some(s) = self.standins.list.iter_mut().find(|s| s.id == *id)
             && s.held.as_deref() != pose.as_ref()
         {
+            // taken away, it is still on screen for a moment
+            if pose.is_none()
+                && let Some(was) = &s.held
+            {
+                s.faded.push((Faded::Pose(was.rights.clone()), Instant::now()));
+            }
             s.held = pose.map(Arc::new);
         }
     }
@@ -955,6 +976,26 @@ impl World {
         }
     }
 
+    /// What the stand-in's picture may be made of now: its animations, the
+    /// ones it has just left, and a held pose just taken away.
+    pub fn standin_sources(&self, id: &Uuid) -> Vec<Faded> {
+        let Some(s) = self.standins.by_id(id) else { return Vec::new() };
+        let playing = s.playing.iter().map(|a| a.id).chain(s.acting);
+        playing
+            .filter(|&a| a != ANIM_STAND && !on_the_move(a))
+            .map(Faded::Animation)
+            .chain(s.held.iter().map(|h| Faded::Pose(h.rights.clone())))
+            .chain(s.faded.iter().filter(|(_, at)| at.elapsed() < EASE_OUT).map(|(f, _)| f.clone()))
+            .collect()
+    }
+
+    /// Tests: as if what it just left had eased out.
+    #[cfg(test)]
+    pub(crate) fn standin_eased_out(&mut self, id: &Uuid) {
+        let found = self.standins.list.iter_mut().find(|s| s.id == *id);
+        found.expect("listed").faded.clear();
+    }
+
     fn set_standin_animation(&mut self, index: usize, animation: Uuid) {
         // over the stand, which keeps the joints it leaves alone
         let acting = self.standins.list[index].acting.filter(|_| animation == ANIM_STAND);
@@ -962,7 +1003,14 @@ impl World {
         if !on_the_move(animation) && self.standins.list[index].playing.first().is_some_and(|a| on_the_move(a.id)) {
             self.standins.list[index].stopped = Some(Instant::now());
         }
-        let playing = &mut self.standins.list[index].playing;
+        let s = &mut self.standins.list[index];
+        s.faded.retain(|(_, at)| at.elapsed() < EASE_OUT);
+        for left in s.playing.iter().map(|a| a.id).filter(|&a| a != ANIM_STAND && !on_the_move(a)) {
+            if !wanted().any(|a| a == left) {
+                s.faded.push((Faded::Animation(left), Instant::now()));
+            }
+        }
+        let playing = &mut s.playing;
         if !playing.iter().map(|a| a.id).eq(wanted()) {
             // one that carries on keeps its place
             let next = wanted()
@@ -1070,6 +1118,7 @@ impl World {
                 sim: kept.sim,
                 held: kept.held.map(Arc::new),
                 acting: None,
+                faded: Vec::new(),
                 stopped: None,
             });
             self.standins.last_number = self.standins.last_number.max(kept.number);
@@ -1549,6 +1598,7 @@ mod tests {
                 sim: None,
                 held: None,
                 acting: None,
+                faded: Vec::new(),
                 stopped: None,
             })
             .collect();
@@ -2088,6 +2138,7 @@ mod tests {
                 offset: [0.0; 3],
                 scale: [1.0; 3],
             }],
+            ..Default::default()
         }
     }
 
@@ -2170,7 +2221,13 @@ mod tests {
                     from: None,
                 })
                 .collect();
-            w.set_standin_held(&id, Some(held::HeldPose { joints }));
+            w.set_standin_held(
+                &id,
+                Some(held::HeldPose {
+                    joints,
+                    ..Default::default()
+                }),
+            );
         }
         for _ in 0..5 {
             let start = Instant::now();

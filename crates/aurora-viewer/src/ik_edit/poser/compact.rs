@@ -853,8 +853,10 @@ impl Editor {
                 let tag = (aurora_i18n::text("poser-tip-load"), aurora_i18n::text("poser-tip-load-detail"));
                 let load = square(ui, p, "folder-open-filled", tag, false, free);
                 self.load_list(&load, p);
-                let tag = (aurora_i18n::text("poser-upload"), aurora_i18n::text("poser-export-hint"));
-                if square(ui, p, "file-upload-filled", tag, false, free).clicked() {
+                let hint = self.export_hint();
+                let tag = (aurora_i18n::text("poser-upload"), hint.as_str());
+                let allowed = free && self.poser.export_refusal().is_none();
+                if square(ui, p, "file-upload-filled", tag, false, allowed).clicked() {
                     self.import_pose(rig, frame);
                 }
             });
@@ -955,7 +957,7 @@ impl Editor {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_space(8.0);
-                let ready = !self.poser.storage.busy && !self.poser.name.trim().is_empty();
+                let ready = self.poser.export_refusal().is_none() && !self.poser.storage.busy && !self.poser.name.trim().is_empty();
                 let enter = ready && ui.input(|i| i.key_pressed(egui::Key::Enter));
                 if widgets::action_button_if(
                     ui,
@@ -975,9 +977,13 @@ impl Editor {
             });
             // the full window's Save as…, the file chosen in the system
             // dialog: the same action, the same icon and the same rule
-            let ready = !self.poser.storage.busy && !self.poser.name.trim().is_empty();
+            let refused = self.poser.export_refusal();
+            let ready = refused.is_none() && !self.poser.storage.busy && !self.poser.name.trim().is_empty();
             if menu::item_if(ui, p, "device-floppy-filled", aurora_i18n::text("poser-save-as"), ready) {
                 self.save_pose(rig, frame, true);
+            }
+            if let Some(why) = refused {
+                ui.add(egui::Label::new(why).wrap());
             }
             ui.add_space(4.0);
         });

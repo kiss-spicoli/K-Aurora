@@ -14,6 +14,8 @@
 // See NOTICE.md.
 
 use super::*;
+use crate::scene::anim::SkeletonBase;
+use crate::world::standins::held::Rights;
 
 #[test]
 fn poser_sensitivity_is_persisted_and_scales_the_shared_gizmo_setting() {
@@ -4577,7 +4579,7 @@ fn assert_same_pose(rig: &Rig, a: &SubjectPose, b: &SubjectPose) {
 
 /// A stand-in's session on what it shows, the user having turned `bone`.
 fn posed(rig: &Rig, base: &Arc<crate::scene::anim::SkeletonBase>, shown: SubjectPose, bone: usize, turn: Quat) -> data::Session {
-    let mut session = held::session(rig, base.clone(), None, Some(shown)).unwrap();
+    let mut session = held::session(rig, base.clone(), None, Some(shown), Rights::Free).unwrap();
     let pose = Arc::make_mut(&mut session.pose);
     pose.rotations[bone] = (pose.rotations[bone] * turn).normalize();
     session
@@ -4635,21 +4637,25 @@ fn a_standins_export_never_writes_the_animation_it_was_showing() {
     let head = rig.names["mHead"];
     let turn = Quat::from_rotation_z(0.4);
     // Pose... straight away
-    let fresh = held::session(rig, base.clone(), None, Some(showing(rig, &base))).unwrap();
+    let fresh = held::session(rig, base.clone(), None, Some(showing(rig, &base)), Rights::Free).unwrap();
     assert_writes_only(rig, &fresh, None);
     // Hold this pose, a restart, then Pose...
-    let mut again = held::session(rig, base.clone(), Some(&stored(rig, &fresh)), None).unwrap();
+    let mut again = held::session(rig, base.clone(), Some(&stored(rig, &fresh)), None, Rights::Free).unwrap();
     assert_writes_only(rig, &again, None);
     assert!(!Arc::make_mut(&mut again.pose).release_changed(rig), "Also save BVH");
     // the user's own change is written, before and after it is stored
     let edited = posed(rig, &base, showing(rig, &base), head, turn);
     assert_writes_only(rig, &edited, Some((head, turn)));
-    let back = held::session(rig, base.clone(), Some(&stored(rig, &edited)), None).unwrap();
+    let back = held::session(rig, base.clone(), Some(&stored(rig, &edited)), None, Rights::Free).unwrap();
     assert_writes_only(rig, &back, Some((head, turn)));
     // a pose kept with nothing said of where its joints came from
     let mut bare = stored(rig, &edited);
     bare.joints.iter_mut().for_each(|j| j.from = None);
-    assert_writes_only(rig, &held::session(rig, base.clone(), Some(&bare), None).unwrap(), None);
+    assert_writes_only(
+        rig,
+        &held::session(rig, base.clone(), Some(&bare), None, Rights::Free).unwrap(),
+        None,
+    );
 }
 
 #[test]
@@ -4669,7 +4675,7 @@ fn a_saved_standin_pose_applies_its_changes_on_another_pose() {
     let mut other = showing(rig, &base);
     other.rotations[knee] = Quat::from_rotation_y(0.9);
     other.origin[knee] = other.rotations[knee];
-    let mut destination = held::session(rig, base.clone(), None, Some(other.clone())).unwrap();
+    let mut destination = held::session(rig, base.clone(), None, Some(other.clone()), Rights::Free).unwrap();
     assert!(document.apply(rig, &mut destination, document::LoadMode::All, Mat4::IDENTITY));
     let mut wanted = other;
     wanted.rotations[head] = (wanted.rotations[head] * turn).normalize();
@@ -4688,7 +4694,7 @@ fn a_flat_skeleton_axis_does_not_lose_a_held_pose() {
     flat.scale[rig.names["mHead"]].x = 0.0;
     let flat = Arc::new(flat);
     assert!(held::drawn(rig, &kept, &flat).is_some());
-    let back = held::session(rig, flat, Some(&kept), None).unwrap();
+    let back = held::session(rig, flat, Some(&kept), None, Rights::Free).unwrap();
     assert!(back.pose.valid(rig) && back.base.valid(rig));
 }
 
@@ -4851,4 +4857,223 @@ fn a_file_loaded_from_the_menu_is_held_and_a_refused_one_is_told() {
     assert!(kept.joints[head].from.is_some());
     document.version = 99;
     assert!(held::loaded_onto(&world, id, load(&document), base).is_none());
+}
+
+/// The whole way: hold what A shows, Save it in the poser, load it on B.
+#[test]
+fn a_held_animation_saved_on_one_standin_loads_on_another() {
+    let (mut world, _) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    world.movement_complete = true;
+    world.agent = crate::agent::AgentState::standing_at(Vec3::new(128.0, 128.0, 25.0), 0.0);
+    let ids: Vec<Uuid> = (0..2)
+        .map(|_| {
+            let number = world.new_standin(false).expect("made");
+            let id = world.standin_id(number).expect("listed");
+            give_frame(&mut world, id);
+            id
+        })
+        .collect();
+    let base = shaped(&rig);
+    // A shows an animation that bends the left elbow
+    let elbow = rig.names["mElbowLeft"];
+    let mut turns = rig.local_rot.clone();
+    turns[elbow] = (turns[elbow] * Quat::from_rotation_z(0.6)).normalize();
+    let shown = rig
+        .world_with(&turns, Vec3::ZERO, &rig.local_pos, &rig.scale)
+        .iter()
+        .zip(&rig.default_world_inv)
+        .map(|(p, i)| *p * *i)
+        .collect();
+    world.avatar_poses.insert(ids[0], shown);
+    let held = StandInPoses::hold(&world, ids[0], base.clone()).expect("held");
+    world.set_standin_held(&ids[0], Some(held));
+
+    // B stands another way: the elbow the other way, and a knee bent
+    let knee = rig.names["mKneeRight"];
+    let mut own = rig.local_rot.clone();
+    own[elbow] = (own[elbow] * Quat::from_rotation_z(-0.4)).normalize();
+    own[knee] = (own[knee] * Quat::from_rotation_y(0.5)).normalize();
+    let standing = rig
+        .world_with(&own, Vec3::ZERO, &rig.local_pos, &rig.scale)
+        .iter()
+        .zip(&rig.default_world_inv)
+        .map(|(p, i)| *p * *i)
+        .collect();
+    world.avatar_poses.insert(ids[1], standing);
+
+    let mut editor = Editor::default();
+    editor.open_poser();
+    editor.poser.subject = ids[0];
+    editor.pose_layers_with_base(&world, |_| Some(base.clone()));
+    editor.poser.name = "Held".into();
+    let frame = Frame::subject(&world, ids[0]).expect("drawn");
+    editor.save_pose(&rig, &frame, false);
+    let Some(storage::Job::Save(save)) = editor.poser.storage.job.take() else {
+        panic!("saved");
+    };
+
+    let mut other = held::session(&rig, base.clone(), None, held::shown(&world, ids[1]), Rights::Free).unwrap();
+    assert!(save.document.apply(&rig, &mut other, document::LoadMode::All, Mat4::IDENTITY));
+    // as A's picture captures: a capture does not give the skeleton's own
+    // numbers back on every joint
+    let of_a = held::shown(&world, ids[0]).expect("drawn");
+    assert!(of_a.rotations[elbow].dot(turns[elbow]).abs() > 0.99999);
+    for (bone, name) in rig.canonical_names.iter().enumerate() {
+        let (got, want) = (other.pose.rotations[bone], of_a.rotations[bone]);
+        assert!(got.dot(want).abs() > 0.99999, "B's {name} as A's: {got} for {want}");
+    }
+}
+
+/// A stand-in, adopted, showing a bent elbow while it plays `animation`, of
+/// which we hold an item with the rights `mask` (none with no mask).
+fn playing_standin(mask: Option<u32>) -> (crate::world::World, Uuid, Arc<SkeletonBase>) {
+    let (mut world, _) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    world.movement_complete = true;
+    world.agent = crate::agent::AgentState::standing_at(Vec3::new(128.0, 128.0, 25.0), 0.0);
+    let number = world.new_standin(false).expect("made");
+    let id = world.standin_id(number).expect("listed");
+    give_frame(&mut world, id);
+    if let Some(mask) = mask {
+        let item = Uuid::from_u128(71);
+        world.inventory.items.insert(
+            item,
+            aurora_net::inventory::InvItem {
+                id: item,
+                asset_type: 20,
+                asset_id: Uuid::from_u128(70),
+                name: "Lean".into(),
+                owner: world.agent_id,
+                owner_mask: mask,
+                ..Default::default()
+            },
+        );
+    }
+    world.adopt_standin(number).expect("adopted");
+    assert!(world.standin_act(Uuid::from_u128(70), true));
+    let elbow = rig.names["mElbowLeft"];
+    let mut turns = rig.local_rot.clone();
+    turns[elbow] = (turns[elbow] * Quat::from_rotation_z(0.6)).normalize();
+    let shown = rig
+        .world_with(&turns, Vec3::ZERO, &rig.local_pos, &rig.scale)
+        .iter()
+        .zip(&rig.default_world_inv)
+        .map(|(p, i)| *p * *i)
+        .collect();
+    world.avatar_poses.insert(id, shown);
+    let base = shaped(&rig);
+    (world, id, base)
+}
+
+fn hold(world: &mut crate::world::World, id: Uuid, base: &Arc<SkeletonBase>) -> Rights {
+    let held = StandInPoses::hold(world, id, base.clone()).expect("held");
+    let rights = held.rights.clone();
+    world.set_standin_held(&id, Some(held));
+    rights
+}
+
+/// Save, Save as and the upload from the poser on the held pose: what is sent
+/// to be written, and what is said.
+fn exports(world: &crate::world::World, id: Uuid, base: &Arc<SkeletonBase>) -> [(bool, Option<String>); 3] {
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::subject(world, id).expect("drawn");
+    [0, 1, 2].map(|way| {
+        let mut editor = Editor::default();
+        editor.open_poser();
+        editor.poser.subject = id;
+        editor.pose_layers_with_base(world, |_| Some(base.clone()));
+        editor.poser.name = "Held".into();
+        match way {
+            2 => editor.import_pose(&rig, &frame),
+            _ => editor.save_pose(&rig, &frame, way == 1),
+        }
+        (editor.poser.storage.job.is_some(), editor.poser.storage.message.take())
+    })
+}
+
+#[test]
+fn an_animation_with_all_rights_may_be_saved_from_a_standin() {
+    let (mut world, id, base) = playing_standin(Some(crate::world::inventory::actions::FULL));
+    assert_eq!(hold(&mut world, id, &base), Rights::Free);
+    for (written, _) in exports(&world, id, &base) {
+        assert!(written);
+    }
+}
+
+#[test]
+fn an_animation_without_all_rights_is_held_but_never_written() {
+    use crate::world::inventory::actions::{COPY, MODIFY, TRANSFER};
+    for mask in [COPY | MODIFY, COPY | TRANSFER, MODIFY | TRANSFER] {
+        let (mut world, id, base) = playing_standin(Some(mask));
+        assert_eq!(hold(&mut world, id, &base), Rights::Refused("Lean".into()));
+        for (written, said) in exports(&world, id, &base) {
+            assert!(!written);
+            assert!(said.expect("told why").contains("Lean"));
+        }
+    }
+}
+
+#[test]
+fn an_animation_we_hold_no_item_of_is_not_written() {
+    let (mut world, id, base) = playing_standin(None);
+    assert_eq!(hold(&mut world, id, &base), Rights::Unknown);
+    for (written, said) in exports(&world, id, &base) {
+        assert!(!written);
+        assert!(said.is_some());
+    }
+}
+
+#[test]
+fn a_held_pose_kept_before_rights_were_is_unknown() {
+    let old: crate::world::standins::held::HeldPose = serde_json::from_str(r#"{"joints":[]}"#).expect("read");
+    assert_eq!(old.rights, Rights::Unknown);
+}
+
+#[test]
+fn rights_count_while_an_animation_eases_out() {
+    let (mut world, id, base) = playing_standin(Some(crate::world::inventory::actions::COPY));
+    assert!(world.standin_act(Uuid::from_u128(70), false));
+    assert_eq!(hold(&mut world, id, &base), Rights::Refused("Lean".into()));
+    // held, then taken away: still on screen for a moment
+    world.set_standin_held(&id, None);
+    world.standin_eased_out(&id);
+    assert_eq!(hold(&mut world, id, &base), Rights::Free, "only the stand is left");
+}
+
+#[test]
+fn a_held_poses_rights_survive_duplicate_login_and_hand_changes() {
+    let (mut world, id, base) = playing_standin(Some(crate::world::inventory::actions::COPY));
+    let refused = Rights::Refused("Lean".into());
+    assert_eq!(hold(&mut world, id, &base), refused);
+    world.standin_act(Uuid::from_u128(70), false);
+    world.standin_eased_out(&id);
+
+    // changed by hand
+    let rig = world.avatar_lib.rig.clone();
+    let held = world.standin_held(&id).expect("held");
+    let mut session = held::session(&rig, base.clone(), Some(&held), None, Rights::Free).expect("opened");
+    let elbow = rig.names["mElbowRight"];
+    let pose = Arc::make_mut(&mut session.pose);
+    pose.rotations[elbow] = (pose.rotations[elbow] * Quat::from_rotation_z(0.3)).normalize();
+    let changed = held::keep(&rig, &session, Mat4::IDENTITY).expect("kept");
+    assert_eq!(changed.rights, refused);
+    world.set_standin_held(&id, Some(changed));
+
+    world.release_standin();
+    let number = world.adopted_standin().unwrap_or(1);
+    let copy = world.duplicate_standin(number).expect("copied");
+    let copy = world.standin_id(copy).expect("listed");
+    assert_eq!(world.standin_held(&copy).expect("held").rights, refused);
+
+    let saved = serde_json::to_string(&world.saved_standins()).expect("written");
+    let (mut next, _) = fixture();
+    next.movement_complete = true;
+    next.agent = world.agent.clone();
+    let back = next.restore_standins(serde_json::from_str(&saved).expect("read"), |_| None);
+    assert_eq!(back.len(), 2);
+    for number in back {
+        let id = next.standin_id(number).expect("listed");
+        assert_eq!(next.standin_held(&id).expect("held").rights, refused);
+    }
 }

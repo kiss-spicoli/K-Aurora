@@ -704,7 +704,10 @@ impl App {
             .scene
             .skeleton_base(&id)
             .and_then(|base| crate::ik_edit::poser::StandInPoses::hold(&self.world, id, base));
-        if pose.is_some() {
+        if let Some(pose_rights) = pose.as_ref().map(|p| p.rights.clone()) {
+            if let Some(why) = crate::ik_edit::poser::held_refusal(&pose_rights) {
+                self.standin_say(why);
+            }
             self.ik_editor.forget_pose_session(id);
             self.world.set_standin_held(&id, pose);
         } else {

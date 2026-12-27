@@ -46,6 +46,7 @@ mod world_hints;
 pub use compact::COMPACT_SIZE;
 pub(crate) use data::Pose as SubjectPose;
 pub(crate) use held::StandInPoses;
+pub(crate) use held::refusal as held_refusal;
 #[cfg(test)]
 mod tests;
 
@@ -355,7 +356,15 @@ pub(super) struct Angles {
 impl State {
     /// Whether the poses show what an export writes: Also .bvh.
     fn export_on_screen(&self) -> bool {
+        self.also_bvh_on() && self.sessions.get(&self.subject).is_none_or(|s| s.rights.is_none())
+    }
+    fn also_bvh_on(&self) -> bool {
         self.config.also_bvh || self.demo_bvh
+    }
+    /// Why the subject's pose is not saved nor exported: a stand-in's that
+    /// came from something we may not pass on.
+    fn export_refusal(&self) -> Option<String> {
+        self.sessions.get(&self.subject)?.rights.as_ref().and_then(held::refusal)
     }
 }
 impl Deref for State {

@@ -214,7 +214,8 @@ impl Editor {
                 && let Some(base) = base_for(subject)
             {
                 let shown = held::shown(world, subject);
-                if let Some(session) = held::session(&world.avatar_lib.rig, base, held.as_deref(), shown) {
+                let rights = held::shown_rights(world, subject);
+                if let Some(session) = held::session(&world.avatar_lib.rig, base, held.as_deref(), shown, rights) {
                     // selecting alone gives it nothing to hold
                     self.poser.holding.insert(subject, Some(session.pose.clone()));
                     self.poser.sessions.insert(subject, session);
@@ -370,12 +371,13 @@ impl Editor {
     /// file, an undo. The drags do it themselves (`data::store`). Turning
     /// the option on is one undo step, and says what happened.
     fn keep_export_shown(&mut self, rig: &Rig) {
-        let on = self.poser.export_on_screen();
+        let on = self.poser.also_bvh_on();
         let turned_on = !std::mem::replace(&mut self.poser.export_shown, on) && on;
         if !on {
             return;
         }
-        for session in self.poser.sessions.values_mut() {
+        // a stand-in's export is all it shows, or nothing
+        for session in self.poser.sessions.values_mut().filter(|s| s.rights.is_none()) {
             if !session.pose.valid(rig) || !session.pose.shows_more_than_export(rig) {
                 continue;
             }
@@ -418,6 +420,9 @@ impl Editor {
         let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
             return false;
         };
+        if session.rights.is_some() {
+            return false;
+        }
         if !session.pose.valid(rig) || !session.pose.shows_more_than_export(rig) {
             return false;
         }

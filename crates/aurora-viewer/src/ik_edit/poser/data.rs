@@ -321,6 +321,9 @@ pub(super) fn store(gesture: &mut Option<Gesture>, subject: Uuid, session: &mut 
 
 #[derive(Clone)]
 pub(super) struct Session {
+    /// A stand-in's session: the rights of what it was taken from. None on
+    /// ourselves and others, whose exports are our changes only.
+    pub rights: Option<crate::world::standins::held::Rights>,
     /// Shape and worn-mesh rest from which the local pose channels are based.
     pub rest: Arc<SkeletonBase>,
     /// Editor-only creation paths bind to Scene's authoritative rest on the
@@ -344,6 +347,7 @@ impl Session {
             rest_initialized: false,
             base: pose.clone(),
             pose,
+            rights: None,
             enabled: true,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -394,6 +398,28 @@ impl Session {
         self.pose.rotations[bone].dot(self.base.rotations[bone]).abs() < 0.9999999
             || self.pose.positions[bone].distance_squared(self.base.positions[bone]) > 1e-10
             || self.pose.scales[bone].distance_squared(self.base.scales[bone]) > 1e-10
+    }
+    /// This session with everything it shows counted as written by us: what
+    /// Save writes of a stand-in whose sources allow all of it.
+    pub(super) fn whole(&self, rig: &Rig) -> Self {
+        let mut whole = self.clone();
+        let mut pose = (*self.pose).clone();
+        pose.origin.clone_from(&rig.local_rot);
+        // a capture leaves a hair's offset on joints that have none, and a
+        // load would bend their parents to reach it (`Pose::keep_offsets`)
+        for (position, rest) in pose.positions.iter_mut().zip(&self.rest.local_pos) {
+            if position.distance_squared(*rest) < 1e-8 {
+                *position = *rest;
+            }
+        }
+        let mut base = pose.clone();
+        base.rotations.clone_from(&rig.local_rot);
+        base.positions = self.rest.local_pos[..rig.len()].to_vec();
+        base.scales = self.rest.scale[..rig.len()].to_vec();
+        base.locks.clear();
+        whole.pose = Arc::new(pose);
+        whole.base = Arc::new(base);
+        whole
     }
     /// The pose an export writes: the user's changes on the rest skeleton,
     /// without what the captured pose brought (FSPoserAnimator::

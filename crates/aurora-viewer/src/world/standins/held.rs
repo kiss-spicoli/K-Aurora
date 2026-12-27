@@ -9,6 +9,34 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct HeldPose {
     pub joints: Vec<HeldJoint>,
+    /// The rights of what the stand-in showed when the pose was taken: they
+    /// stay with it, whatever is changed by hand.
+    #[serde(default)]
+    pub rights: Rights,
+}
+
+/// Whether a held pose may leave its stand-in: saved, or exported.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub enum Rights {
+    /// Not known, so not: an animation we hold no item of, or a pose kept
+    /// before rights were.
+    #[default]
+    Unknown,
+    /// All it came from may be copied, changed and passed on.
+    Free,
+    /// It came from this animation of ours, which may not be.
+    Refused(String),
+}
+
+impl Rights {
+    /// What holds of a pose that came from both.
+    pub fn and(self, other: Self) -> Self {
+        match (self, other) {
+            (Self::Refused(name), _) | (_, Self::Refused(name)) => Self::Refused(name),
+            (Self::Free, Self::Free) => Self::Free,
+            _ => Self::Unknown,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

@@ -423,6 +423,8 @@ impl Editor {
     /// Name, Save (its menu holds the export options), Load (its modes) and
     /// the upload.
     fn pose_footer_ui(&mut self, ui: &mut egui::Ui, p: &Palette, rig: &Rig, frame: &Frame) {
+        let refused = self.poser.export_refusal();
+        let hint = self.export_hint();
         ui.horizontal(|ui| {
             widgets::restricted_text_field(ui, true, &mut self.poser.name, widgets::TextPolicy::PrintableNoPipe, |b, _| {
                 egui::TextEdit::singleline(b)
@@ -439,9 +441,10 @@ impl Editor {
                     aurora_i18n::text("poser-save-library"),
                     widgets::ActionKind::Primary,
                     egui::vec2(0.0, 28.0),
-                    !self.poser.storage.busy && !self.poser.name.trim().is_empty(),
+                    refused.is_none() && !self.poser.storage.busy && !self.poser.name.trim().is_empty(),
                 )
-                .on_hover_text(aurora_i18n::text("poser-export-hint"))
+                .on_hover_text(&hint)
+                .on_disabled_hover_text(&hint)
                 .clicked()
                 {
                     self.save_pose(rig, frame, false);
@@ -449,7 +452,7 @@ impl Editor {
                 let options = widgets::action_button(ui, p, "chevron-down", "", widgets::ActionKind::Primary, egui::vec2(26.0, 28.0))
                     .on_hover_text(aurora_i18n::text("poser-save-options"));
                 menu::dropdown(&options, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
-                    let can_save = !self.poser.storage.busy && !self.poser.name.trim().is_empty();
+                    let can_save = refused.is_none() && !self.poser.storage.busy && !self.poser.name.trim().is_empty();
                     if menu::item_if(ui, p, "device-floppy-filled", aurora_i18n::text("poser-save-as"), can_save) {
                         self.save_pose(rig, frame, true);
                     }
@@ -516,9 +519,10 @@ impl Editor {
                     aurora_i18n::text("poser-upload"),
                     widgets::ActionKind::Flat,
                     egui::vec2(0.0, 28.0),
-                    !self.poser.storage.busy,
+                    refused.is_none() && !self.poser.storage.busy,
                 )
-                .on_hover_text(aurora_i18n::text("poser-export-hint"))
+                .on_hover_text(&hint)
+                .on_disabled_hover_text(&hint)
                 .clicked()
                 {
                     self.import_pose(rig, frame);
@@ -528,9 +532,20 @@ impl Editor {
         if self.poser.storage.busy {
             ui.label(aurora_i18n::tr!("anim-edit-building"));
         }
+        if let Some(why) = refused.filter(|why| self.poser.storage.message.as_ref() != Some(why)) {
+            ui.label(why);
+        }
         if let Some(message) = &self.poser.storage.message {
             ui.label(message);
         }
+    }
+    /// What the Save and Upload buttons say under the pointer.
+    pub(super) fn export_hint(&self) -> String {
+        if let Some(why) = self.poser.export_refusal() {
+            return why;
+        }
+        let standin = self.poser.sessions.get(&self.poser.subject).is_some_and(|s| s.rights.is_some());
+        aurora_i18n::text(if standin { "standin-pose-export-hint" } else { "poser-export-hint" }).to_owned()
     }
     fn selected_library_path(&self) -> Option<std::path::PathBuf> {
         if !self.poser.library_open {
@@ -547,6 +562,12 @@ impl Editor {
         let Some(session) = self.poser.sessions.get(&self.poser.subject) else {
             return;
         };
+        if let Some(why) = self.poser.export_refusal() {
+            self.poser.storage.message = Some(why);
+            return;
+        }
+        let whole = session.rights.is_some().then(|| session.whole(rig));
+        let session = whole.as_ref().unwrap_or(session);
         let Some(snapshot) = session.pose.snapshot(rig, frame.model) else {
             self.poser.storage.message = Some(aurora_i18n::text("anim-edit-invalid").to_owned());
             return;
@@ -568,12 +589,17 @@ impl Editor {
         }));
     }
     pub(super) fn import_pose(&mut self, rig: &Rig, frame: &Frame) {
+        if let Some(why) = self.poser.export_refusal() {
+            self.poser.storage.message = Some(why);
+            return;
+        }
         // the pose on screen becomes the one the animation holds (#5275)
         let shown = self.show_export(rig);
         let Some(session) = self.poser.sessions.get(&self.poser.subject) else {
             return;
         };
-        let Some(authored) = session.authored(rig, frame.model) else {
+        let whole = session.rights.is_some().then(|| session.whole(rig));
+        let Some(authored) = whole.as_ref().unwrap_or(session).authored(rig, frame.model) else {
             self.poser.storage.message = Some(aurora_i18n::text("anim-edit-invalid").to_owned());
             return;
         };
