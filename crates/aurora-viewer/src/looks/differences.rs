@@ -367,7 +367,24 @@ pub(super) fn between(base: &Map<String, Value>, values: &Map<String, Value>) ->
             compare(key, from, value, &mut found);
         }
     }
+    // without the Reference's sky the preset is stated even where it is the
+    // Reference's: a file leaving it out means another one (`legacy_preset`)
+    if found.get("reference_sky") == Some(&Value::Bool(false))
+        && let Some(preset) = values.get("time_of_day")
+    {
+        found.insert("time_of_day".to_owned(), preset.clone());
+    }
     found
+}
+
+/// A look saved while the Reference still named time of day preset 1 left
+/// that value out: without the Reference's sky, no preset stated means 1.
+fn legacy_preset(stated: &Map<String, Value>) -> Map<String, Value> {
+    let mut stated = stated.clone();
+    if stated.get("reference_sky") == Some(&Value::Bool(false)) {
+        stated.entry("time_of_day").or_insert_with(|| 1.into());
+    }
+    stated
 }
 
 /// Member by member where both hold the same ones, else the whole value.
@@ -417,7 +434,7 @@ pub(super) fn over(
         }
     }
     let mut left_out = Vec::new();
-    for (path, value) in stated {
+    for (path, value) in &legacy_preset(stated) {
         match changed(&look, path, value) {
             Some((key, whole)) if !still(path) && !private(path) && accepts(&key, &whole) => {
                 look.insert(key, whole);
@@ -464,8 +481,9 @@ mod tests {
             rows(&base, &look, None).into_iter().map(|row| row.path).collect()
         };
         assert!(listed(serde_json::json!({"time_of_day": 0})).is_empty());
-        let shared = listed(serde_json::json!({"time_of_day": 0, "reference_sky": false}));
-        assert_eq!(shared, ["reference_sky", "time_of_day"]);
+        assert!(listed(serde_json::json!({"time_of_day": 4})).is_empty());
+        let other = listed(serde_json::json!({"time_of_day": 4, "reference_sky": false}));
+        assert_eq!(other, ["reference_sky", "time_of_day"]);
     }
 
     #[test]

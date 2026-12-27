@@ -178,7 +178,7 @@
   "sun_rays_strength": 0.5,
   "texture_budget_auto": true,
   "texture_budget_mb": 1536,
-  "time_of_day": 1,
+  "time_of_day": 0,
   "tonemap_mix": 0.699999988079071,
   "tonemapper": 1,
   "tree_lod_factor": 0.5,

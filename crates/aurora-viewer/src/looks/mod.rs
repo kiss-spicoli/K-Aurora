@@ -442,11 +442,10 @@ pub fn save(s: &Settings, store: &mut Store, name: &str, sky: Option<String>, wa
     if name.is_empty() {
         return;
     }
-    let values = if reference_on(s) { at_rest(s) } else { read(&s.to_saved()) };
+    let mut values = if reference_on(s) { at_rest(s) } else { read(&s.to_saved()) };
     let Some(base) = base(REFERENCE_VERSION) else {
         return;
     };
-    let mut values = under_reference(s, values, &base);
     // a look carries the dials of the features that are on in it; the other
     // dials, and what is live, are stated by nobody
     fixed::leave_unnamed(&mut values, &base, &[]);
@@ -789,19 +788,6 @@ impl ReferenceState {
     }
 }
 
-/// `values` shown under the Reference: its own sky has no time of day preset
-/// (no button is lit), which counts as the value the Reference states.
-fn under_reference(s: &Settings, mut values: Map<String, Value>, base: &Map<String, Value>) -> Map<String, Value> {
-    if reference_on(s)
-        && s.reference_sky
-        && values.get("time_of_day").and_then(Value::as_u64) == Some(0)
-        && let Some(stated) = base.get("time_of_day")
-    {
-        values.insert("time_of_day".to_owned(), stated.clone());
-    }
-    values
-}
-
 /// With the Reference on: a setting of the look is not the Reference's. The sky
 /// and water are not judged here (`EnvSelector::local_is_reference`).
 pub fn changed_from_reference(s: &Settings) -> bool {
@@ -815,7 +801,7 @@ pub fn changed_from_reference(s: &Settings) -> bool {
     shown.end_passing_holds();
     write(&mut shown, &fixed::over_own(fixed::keep_live(mine.clone(), &now), &reference()));
     let base = read(&shown);
-    let mut values = under_reference(s, now, &base);
+    let mut values = now;
     // a dial of a feature that is off would not be saved: it is no change
     fixed::leave_unnamed(&mut values, &base, &[]);
     if let Some(stated) = base.get("reference_sky") {
@@ -842,7 +828,10 @@ mod tests {
 
     #[test]
     fn the_panels_follow_a_looks_time_of_day_only_where_it_would_not_replace_the_reference_sky() {
-        let mut s = Settings::default();
+        let mut s = Settings {
+            time_of_day: 3,
+            ..Default::default()
+        };
         let before = s.time_of_day;
         set_reference(&mut s, true);
         // the Reference's sky while nothing holds the environment for it
@@ -937,6 +926,31 @@ mod tests {
         assert!(!changed_from_reference(&s));
         s.dof.enabled = true;
         assert!(changed_from_reference(&s));
+    }
+
+    #[test]
+    fn a_look_without_the_references_sky_keeps_its_time_of_day_preset() {
+        let base = base(REFERENCE_VERSION).unwrap();
+        let loaded = |stated: serde_json::Value| {
+            let stated = stated.as_object().cloned().unwrap_or_default();
+            differences::side(&base, &stated).get("time_of_day").cloned()
+        };
+        // saved while the Reference named preset 1, which was left out
+        assert_eq!(loaded(serde_json::json!({ "reference_sky": false })), Some(1.into()));
+        // under the Reference's own sky there is none
+        assert_eq!(loaded(serde_json::json!({})), Some(0.into()));
+        for preset in [0, 1, 4] {
+            let mut store = memory();
+            let mut s = Settings {
+                reference_sky: false,
+                time_of_day: preset,
+                ..Default::default()
+            };
+            save(&s, &mut store, "Mine", None, None);
+            s.time_of_day = 3;
+            apply(&mut s, &store, "Mine").unwrap();
+            assert_eq!(s.time_of_day, preset);
+        }
     }
 
     #[test]
