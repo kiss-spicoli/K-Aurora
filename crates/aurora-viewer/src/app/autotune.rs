@@ -60,8 +60,12 @@ impl Resume {
 /// keeps them aside; None while it is off.
 fn kept_config(s: &crate::settings::Settings) -> Option<(bool, bool)> {
     let held = s.look_held.as_ref()?;
-    let flag = |name| held.get("autotune").and_then(|a| a.get(name)).and_then(serde_json::Value::as_bool);
-    Some((flag("continuous").unwrap_or(false), flag("keep_continuous").unwrap_or(true)))
+    let continuous = held
+        .get("autotune")
+        .and_then(|a| a.get("continuous"))
+        .and_then(serde_json::Value::as_bool);
+    // "at the next login" is never the Reference's: the one on screen
+    Some((continuous.unwrap_or(false), s.autotune.keep_continuous))
 }
 
 /// The avatars kept in full are listed again this often (frames): friends

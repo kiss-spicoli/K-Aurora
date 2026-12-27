@@ -1,12 +1,14 @@
 //! Looks: named sets of the settings that decide how the 3D view is drawn,
-//! and the Calibration Reference, a complete one that is switched on over
-//! the user's values and off again (ui/looks_window.rs).
+//! and the Calibration Reference, which fixes the ones that decide a still
+//! picture and is switched on over the user's values and off again
+//! (ui/looks_window.rs).
 //!
 //! A look holds every render setting but the particle ones, which it leaves
 //! as they are. It is saved as its differences from a version of the
 //! Reference (`differences`), in a file of its own (`store`).
 
 mod differences;
+mod fixed;
 pub mod share;
 pub mod store;
 
@@ -19,12 +21,14 @@ use store::{LookFile, Store};
 use uuid::Uuid;
 
 /// The version of the Reference a look saved now is a difference from: these
-/// values and [`reference_environment`]. A change to what either shows is a
-/// new version, and [`base`] goes on giving the older ones; a setting added
-/// at the value it had all along is not.
+/// values, the [`fixed::FIXED`] ones among them, and
+/// [`reference_environment`]. A change to what either shows, or to what is
+/// fixed, is a new version, and [`base`] goes on giving the older ones; a
+/// setting added at the value it had all along is not.
 pub(crate) const REFERENCE_VERSION: u32 = 1;
 
-/// The Calibration Reference, every field of [`KEYS`].
+/// Every field of [`KEYS`]: the start of every look, and where the Reference
+/// takes its fixed values from.
 const REFERENCE: &str = include_str!("reference.json");
 
 /// A sun or ambient gain stays in this range.
@@ -335,21 +339,29 @@ pub fn set_reference(s: &mut Settings, on: bool) {
     // distance stepping, Autotune or a test variable hold over them: what is
     // kept here may be written to the file, so a variable's value never is
     let held = if on { Some(read(&s.to_saved())) } else { None };
+    let now = at_rest(s);
     let restore = s.look_held.take();
     s.photo_held = None;
     s.draw_stepping = None;
     s.autotune_hold = None;
     match held {
         Some(held) => {
-            write(s, &reference());
+            write(s, &fixed::over_own(now, &reference()));
             s.look_held = Some(Box::new(held));
         }
         None => {
             if let Some(mine) = restore {
-                write(s, &mine);
+                write(s, &fixed::keep_live(*mine, &now));
             }
         }
     }
+}
+
+/// The user's own values `mine`, held under the Reference, put back in a copy
+/// of the settings; what the Reference never takes stays as the copy has it.
+pub(crate) fn put_back(copy: &mut Settings, mine: &Map<String, Value>) {
+    let now = read(copy);
+    write(copy, &fixed::keep_live(mine.clone(), &now));
 }
 
 /// What a look load replaced: the values then shown and, when the Reference
@@ -385,7 +397,7 @@ pub fn undo_load(s: &mut Settings) -> bool {
     s.photo_held = None;
     s.draw_stepping = None;
     s.autotune_hold = None;
-    write(s, &before.values);
+    write(s, &fixed::keep_live(before.values, &now.values));
     s.look_held = before.held;
     s.look_undo = Some(Box::new(now));
     true
@@ -401,9 +413,10 @@ pub fn undo_load(s: &mut Settings) -> bool {
 pub fn load_shared(s: &mut Settings) {
     keep_for_undo(s);
     let (weather, sea) = (s.weather.clone(), s.sea.clone());
-    if reference_on(s) {
+    if let Some(mine) = s.look_held.clone() {
         // already on: start again from the Reference, not from what was tuned
-        write(s, &reference());
+        let now = at_rest(s);
+        write(s, &fixed::over_own(fixed::keep_live(*mine, &now), &reference()));
     } else {
         set_reference(s, true);
     }
@@ -432,7 +445,10 @@ pub fn save(s: &Settings, store: &mut Store, name: &str, sky: Option<String>, wa
     let Some(base) = base(REFERENCE_VERSION) else {
         return;
     };
-    let values = under_reference(s, values, &base);
+    let mut values = under_reference(s, values, &base);
+    // a look carries the dials of the features that are on in it; the other
+    // dials, and what is live, are stated by nobody
+    fixed::leave_unnamed(&mut values, &base, &[]);
     store.put(LookFile {
         format: store::FORMAT,
         name: name.to_owned(),
@@ -694,8 +710,12 @@ pub fn apply(s: &mut Settings, store: &Store, name: &str) -> Result<Vec<String>,
         let shown = read(s);
         set_reference(s, false);
         if let (Some(look), Some(base)) = (file, &base) {
-            let (values, left_out) = differences::over(base, &read(s), &shown, &look.differences);
+            let mine = read(s);
+            let (mut values, left_out) = differences::over(base, &mine, &shown, &look.differences);
             skipped = left_out;
+            // what neither the Reference nor the look names stays the user's
+            let stated: Vec<&str> = look.differences.keys().map(String::as_str).collect();
+            fixed::leave_unnamed(&mut values, &mine, &stated);
             write(s, &values);
         } else if let Some(look) = &older {
             // a look that states no field of view leaves the person's own,
@@ -708,9 +728,10 @@ pub fn apply(s: &mut Settings, store: &Store, name: &str) -> Result<Vec<String>,
             {
                 s.camera.fov = fov as f32;
             }
-            let mut values = look.values.clone();
+            let mine = read(s);
+            let mut values = fixed::keep_live(look.values.clone(), &mine);
             // the person's, not what was shown: the Reference holds none
-            differences::keep_private(&mut values, &read(s));
+            differences::keep_private(&mut values, &mine);
             skipped = differences::unreadable(&look.values);
             write(s, &values);
         }
@@ -780,10 +801,17 @@ fn under_reference(s: &Settings, mut values: Map<String, Value>, base: &Map<Stri
 /// With the Reference on: a setting of the look is not the Reference's. The sky
 /// and water are not judged here (`EnvSelector::local_is_reference`).
 pub fn changed_from_reference(s: &Settings) -> bool {
-    let Some(base) = base(REFERENCE_VERSION) else {
+    let Some(mine) = s.look_held.as_deref() else {
         return false;
     };
-    let mut values = under_reference(s, at_rest(s), &base);
+    let now = at_rest(s);
+    // what switching it on showed: the user's own under the fixed values,
+    // passed through the settings so floats compare alike
+    let mut shown = s.clone();
+    shown.end_passing_holds();
+    write(&mut shown, &fixed::over_own(fixed::keep_live(mine.clone(), &now), &reference()));
+    let base = read(&shown);
+    let mut values = under_reference(s, now, &base);
     if let Some(stated) = base.get("reference_sky") {
         values.insert("reference_sky".to_owned(), stated.clone());
     }
@@ -833,6 +861,121 @@ mod tests {
             values: read(s),
             sky: None,
         }
+    }
+
+    /// Every value the Reference leaves alone, away from `reference.json`
+    /// (far.py), and two of the fixed ones too.
+    fn far_profile() -> (Settings, Vec<(String, Value)>) {
+        fn leaves(path: String, value: &Value, found: &mut Vec<(String, Value)>) {
+            match value.as_object() {
+                Some(members) => {
+                    for (name, member) in members {
+                        let path = if path.is_empty() { name.clone() } else { format!("{path}.{name}") };
+                        leaves(path, member, found);
+                    }
+                }
+                None => found.push((path, value.clone())),
+            }
+        }
+        let mut moved = Vec::new();
+        leaves(String::new(), &serde_json::from_str(include_str!("far.json")).unwrap(), &mut moved);
+        let mut look = reference();
+        for (path, value) in &moved {
+            differences::set(&mut look, path, Some(value));
+        }
+        let mut s = Settings::default();
+        write(&mut s, &look);
+        s.exposure = 0.7;
+        s.sun_gain = 1.3;
+        (s, moved)
+    }
+
+    /// The paths of `moved` that `s` does not hold as moved.
+    fn not_held<'a>(s: &Settings, moved: &'a [(String, Value)]) -> Vec<&'a str> {
+        let look = read(s);
+        moved
+            .iter()
+            .filter(|(path, value)| differences::at(&look, path) != Some(value))
+            .map(|(path, _)| path.as_str())
+            .collect()
+    }
+
+    #[test]
+    fn switching_the_reference_on_writes_only_what_it_fixes() {
+        let (mut s, moved) = far_profile();
+        assert_eq!(not_held(&s.clone().sanitized(), &moved), Vec::<&str>::new());
+        assert_eq!(moved.len(), 145);
+        let mine = read(&s);
+        set_reference(&mut s, true);
+        assert_eq!(not_held(&s, &moved), Vec::<&str>::new());
+        for path in fixed::FIXED {
+            let (on, stated) = (read(&s), reference());
+            assert_eq!(differences::at(&on, path), differences::at(&stated, path), "{path}");
+        }
+        assert!(!changed_from_reference(&s), "the user's own dials are no change");
+        assert_eq!(read(&s.to_saved()), mine);
+        // saved as it is: nothing of the person's is in the look
+        let mut store = memory();
+        save(&s, &mut store, "Plain", None, None);
+        assert_eq!(store.get("Plain").unwrap().differences, Map::new());
+        set_reference(&mut s, false);
+        assert_eq!(read(&s), mine);
+    }
+
+    #[test]
+    fn what_is_live_is_not_taken_from_a_look_that_states_it() {
+        let mine = read(&Settings::default());
+        let mut look = mine.clone();
+        differences::set(&mut look, "reduce_motion", Some(&Value::Bool(true)));
+        fixed::leave_unnamed(&mut look, &mine, &["reduce_motion"]);
+        assert_eq!(look, mine);
+    }
+
+    #[test]
+    fn what_is_live_is_kept_when_changed_under_the_reference() {
+        let mut s = Settings::default();
+        set_reference(&mut s, true);
+        s.reduce_motion = true;
+        s.autotune.keep_continuous = false;
+        assert!(!changed_from_reference(&s));
+        let saved = s.to_saved();
+        assert!(saved.reduce_motion && !saved.autotune.keep_continuous);
+        set_reference(&mut s, false);
+        assert!(s.reduce_motion && !s.autotune.keep_continuous);
+    }
+
+    #[test]
+    fn a_look_carries_the_dials_of_what_it_switches_on_and_no_others() {
+        let mut store = memory();
+        let (mut maker, _) = far_profile();
+        set_reference(&mut maker, true);
+        maker.weather.enabled = true;
+        assert!(changed_from_reference(&maker));
+        save(&maker, &mut store, "Fog", None, None);
+        let stated = &store.get("Fog").unwrap().differences;
+        assert!(stated.keys().any(|path| path.starts_with("weather.fog_density")), "{stated:?}");
+        assert!(
+            !stated.keys().any(|path| path.starts_with("dof.") || path == "rt_quality"),
+            "{stated:?}"
+        );
+        // another person: the fog as it was made, their own dials of what
+        // the look leaves off, and their own motion
+        let mut other = Settings::default();
+        other.dof.f_number = 2.0;
+        other.reduce_motion = true;
+        other.weather.fog_density = 0.9;
+        assert!(apply(&mut other, &store, "Fog").unwrap().is_empty());
+        assert_eq!(other.weather.fog_density, maker.weather.fog_density);
+        assert_eq!(other.dof.f_number, 2.0);
+        assert!(other.reduce_motion);
+        assert_eq!(other.exposure, 1.0, "fixed by the Reference");
+        // and a look that switches no fog on leaves theirs
+        let mut plain = Settings::default();
+        set_reference(&mut plain, true);
+        save(&plain, &mut store, "Plain", None, None);
+        other.weather.fog_density = 0.9;
+        apply(&mut other, &store, "Plain").unwrap();
+        assert_eq!(other.weather.fog_density, 0.9);
     }
 
     #[test]
@@ -1173,12 +1316,13 @@ mod tests {
         set_reference(&mut s, true);
         save(&s, &mut store, "Plain", None, None);
         s.exposure = 1.5;
+        s.weather.enabled = true;
         s.weather.fog_density = 0.9;
         s.draw_distance = 64.0;
         save(&s, &mut store, "Fog", None, None);
         let paths = |found: Compared| found.rows.into_iter().map(|row| row.path).collect::<Vec<_>>();
         assert!(paths(compare(&s, &store, "Plain", None).unwrap()).is_empty());
-        let changed = ["draw_distance", "exposure", "weather.fog_density"];
+        let changed = ["draw_distance", "exposure", "weather.enabled", "weather.fog_density"];
         assert_eq!(paths(compare(&s, &store, "Fog", None).unwrap()), changed);
         let found = compare(&s, &store, "Plain", Some("Fog")).unwrap();
         assert_eq!(found.rows[0].left, Held::NotSet);
@@ -1313,12 +1457,13 @@ mod tests {
     fn a_look_states_only_what_differs() {
         let (mut s, mut store) = (Settings::default(), memory());
         set_reference(&mut s, true);
+        s.weather.enabled = true;
         s.weather.fog_density = 0.9;
         s.exposure = 1.5;
         save(&s, &mut store, "Fog", None, None);
         let look = store.get("Fog").unwrap();
         let stated: Vec<&str> = look.differences.keys().map(String::as_str).collect();
-        assert_eq!(stated, ["exposure", "weather.fog_density"]);
+        assert_eq!(stated, ["exposure", "weather.enabled", "weather.fog_density"]);
         set_reference(&mut s, false);
         assert_eq!(apply(&mut s, &store, "Fog"), Ok(Vec::new()));
         assert_eq!((s.weather.fog_density, s.exposure), (0.9, 1.5));
@@ -1327,6 +1472,7 @@ mod tests {
     #[test]
     fn moving_and_private_values_are_not_saved_and_the_private_ones_stay() {
         let (mut s, mut store) = (Settings::default(), memory());
+        s.weather.enabled = true;
         s.weather.precipitation_on = true;
         s.weather.wind_on = true;
         s.motion_blur.enabled = true;

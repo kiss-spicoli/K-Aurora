@@ -42,7 +42,7 @@ const OPTIONAL: &[&str] = &["draw_distance", LENS_FOV];
 const OWN_FILTER: &str = "lut:";
 
 /// Is `path` the setting `held`, or a member of it?
-fn under(path: &str, held: &str) -> bool {
+pub(super) fn under(path: &str, held: &str) -> bool {
     path.strip_prefix(held).is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
 }
 
@@ -64,7 +64,7 @@ fn held_private(key: &str) -> bool {
 
 /// Set the value at `path`, or take it away: a list left empty is not
 /// written out (`weather.saved`).
-fn set(look: &mut Map<String, Value>, path: &str, value: Option<&Value>) {
+pub(super) fn set(look: &mut Map<String, Value>, path: &str, value: Option<&Value>) {
     let (parents, member) = match path.rsplit_once('.') {
         Some((parents, member)) if !look.contains_key(path) => (Some(parents), member),
         _ => (None, path),
@@ -112,7 +112,7 @@ pub(super) fn keep_private(look: &mut Map<String, Value>, mine: &Map<String, Val
 }
 
 /// The value at `path`: a key of `look`, else a member below one.
-fn at<'a>(look: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
+pub(super) fn at<'a>(look: &'a Map<String, Value>, path: &str) -> Option<&'a Value> {
     if let Some(v) = look.get(path) {
         return Some(v);
     }

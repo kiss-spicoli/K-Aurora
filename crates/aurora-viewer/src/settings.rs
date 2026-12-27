@@ -4974,7 +4974,7 @@ impl Settings {
             hold.restore(&mut copy);
         }
         if let Some(mine) = look_held {
-            crate::looks::write(&mut copy, &mine);
+            crate::looks::put_back(&mut copy, &mine);
         }
         if !copy.remember_username {
             copy.username.clear();
