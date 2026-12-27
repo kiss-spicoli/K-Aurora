@@ -3480,7 +3480,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             col = vec3<f32>(0.0);
             local = vec3<f32>(0.0);
         } else {
-            col = ll_classic_sun_ambient(m.color.rgb, m.n, sh, in.clip.xy, a);
+            col = ll_classic_sun_ambient(m.color.rgb, m.n, sh, in.clip.xy, ll_banded(a, in.world_pos));
             col = legacy_light(col, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, shadow_lift(sh), ll_sun_linear(a), 1.0);
             local = ll_local_diffuse(m.color.rgb, m.n, in.world_pos, in.clip.xy)
                 + legacy_local_spec(m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy) * ll_local_scale();
@@ -3515,7 +3515,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             // environment at the probes' radiance (legacy_light first: both
             // add to legacy_glare, whose sum depends on the order)
             col = legacy_light(col - m.emissive, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, sh,
-                               frame.sun_color.rgb * sun_glass / 3.0, 1.0);
+                               frame.sun_color.rgb * band_sun_gain(in.world_pos) * sun_glass / 3.0, 1.0);
             let local_spec = legacy_local_spec(m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
             col += local_spec + m.emissive;
             lamps = shade_pbr_local * (1.0 - clamp(m.unlit, 0.0, 1.0)) * (1.0 - clamp(m.legacy_env, 0.0, 1.0)) + local_spec;

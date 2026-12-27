@@ -275,6 +275,11 @@ struct Frame {
     // env.wgsl `sand_snakes`): xy its offset (m), z how far they have run
     // along it (m), w the angle of the wind's steady way (rad)
     wind_frame: vec4<f32>,
+    // Ambient and sun colour by distance (types.rs `BandLight`), Near, Mid,
+    // Far each: [0..3] the direct light's gain, [3..6] the received indirect
+    // light's gain, [6..9] the sky's ambient colour, [9..12] the objects' sun
+    // colour. [0].w 0: none differs, and nothing here is read.
+    band_light: array<vec4<f32>, 12>,
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -934,6 +939,27 @@ fn in_reflection_pass() -> bool {
 // function returns what it was given.
 fn bands_on() -> bool {
     return frame.band_mid.w > 0.5;
+}
+
+fn band_light_on() -> bool {
+    return frame.band_light[0].w > 0.5;
+}
+
+// One of `frame.band_light`'s rows at `world_pos`: `first` is its Near.
+fn band_light_row(first: u32, world_pos: vec3<f32>) -> vec3<f32> {
+    let w = band_weights(world_pos);
+    return mix(mix(frame.band_light[first].rgb, frame.band_light[first + 1u].rgb, w.x),
+               frame.band_light[first + 2u].rgb, w.y);
+}
+
+fn band_sun_gain(world_pos: vec3<f32>) -> vec3<f32> {
+    if (!band_light_on()) { return vec3<f32>(1.0); }
+    return band_light_row(0u, world_pos);
+}
+
+fn band_ambient_gain(world_pos: vec3<f32>) -> vec3<f32> {
+    if (!band_light_on()) { return vec3<f32>(1.0); }
+    return band_light_row(3u, world_pos);
 }
 
 // How far a point is into Mid (x) and into Far (y). The distance from the
@@ -3508,7 +3534,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     let l = normalize(frame.sun_dir.xyz);
     let nl = max(dot(n, l), 0.0);
     if (legacy) {
-        col += diffuse_color * frame.sun_color.rgb * sun_glass * (nl * shadow / 3.0);
+        col += diffuse_color * frame.sun_color.rgb * band_sun_gain(world_pos) * sun_glass * (nl * shadow / 3.0);
     } else if (nl > 0.0) {
         let h = normalize(l + v);
         let nh = max(dot(n, h), 0.0);
@@ -3516,7 +3542,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         let f = f_schlick(f0, vh);
         let spec = d_ggx(nh, a) * v_smith(nv, nl, a) * f;
         let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
-        col += (kd + spec) * frame.sun_color.rgb * sun_glass * nl * shadow;
+        col += (kd + spec) * frame.sun_color.rgb * band_sun_gain(world_pos) * sun_glass * nl * shadow;
     }
     // local lights
     var local = vec3<f32>(0.0);
@@ -3607,8 +3633,8 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         occl *= sky;
     }
     // the looks' ambient gain: sky hemisphere or probes alike
-    col += diffuse_color * amb * frame.ground_color.w * ao * mat_ao * sky;
-    col += diffuse_color * screen_indirect(frag) * mat_ao;
+    col += diffuse_color * amb * band_ambient_gain(world_pos) * frame.ground_color.w * ao * mat_ao * sky;
+    col += diffuse_color * screen_indirect(frag) * band_ambient_gain(world_pos) * mat_ao;
     if (legacy) {
         return col;
     }
@@ -4487,6 +4513,29 @@ fn ll_local_scale() -> f32 {
 
 // Sun and sky lighting of a classic (Blinn-Phong) surface: softenLightF
 // legacy branch before its final_scale. `base` is the linear albedo.
+// The indirect light's gain where `ll_banded` was last asked for, for
+// `ll_classic_sun_ambient`, which has no place to ask with.
+var<private> band_indirect: vec3<f32> = vec3<f32>(1.0);
+
+// `a` with the surface light of the distance `world_pos` is at: `sunlit` and
+// `amblit` as `ll_atmos_core` has them, from that distance's sun and ambient
+// colour. The haze (`additive`, `atten`) stays the whole view's.
+fn ll_banded(a: LLAtmos, world_pos: vec3<f32>) -> LLAtmos {
+    if (!band_light_on()) { return a; }
+    band_indirect = band_ambient_gain(world_pos);
+    var o = a;
+    let light_atten = (frame.sky_blue_density.rgb + vec3<f32>(frame.sky_blue_density.w * 0.25))
+        * (frame.sky_ambient.w * frame.sky_glow.w);
+    o.sunlit = band_light_row(9u, world_pos) * exp(-light_atten * (1.0 / max(1e-6, frame.sky_light.z)));
+    let amb = band_light_row(6u, world_pos);
+    let tmp_ambient = max(amb + (vec3<f32>(1.0) - amb) * frame.sky_sunlight.w * 0.5, vec3<f32>(0.0));
+    o.amblit = pow(tmp_ambient, vec3<f32>(0.9)) * 0.57;
+    if (colored_sky_ambient()) {
+        o.amblit = tmp_ambient * 0.7;
+    }
+    return o;
+}
+
 fn ll_classic_sun_ambient(base: vec3<f32>, n: vec3<f32>, shadow: f32, frag: vec2<f32>, a: LLAtmos) -> vec3<f32> {
     let nl_sun = max(dot(n, frame.sun_dir.xyz), 0.0);
     if (ll_classic_mode()) {
@@ -4494,13 +4543,13 @@ fn ll_classic_sun_ambient(base: vec3<f32>, n: vec3<f32>, shadow: f32, frag: vec2
         let irr = ll_ssao(a.amblit * ll_ambient_lighting(n), frag);
         let sun_contrib = vec3<f32>(classic_shadowed(pow(nl_sun, 1.2), shadow));
         // GTAO's indirect light (Aurora's own: the Legacy Viewer has none)
-        return (srgb_to_linear(irr * 0.9 + ll_linear_to_srgb(sun_contrib) * sunlit * 0.7) + screen_indirect(frag)) * base;
+        return (srgb_to_linear(irr * 0.9 + ll_linear_to_srgb(sun_contrib) * sunlit * 0.7) + screen_indirect(frag) * band_indirect) * base;
     }
     // linear mode: grey sky ambient, linear sunlight, plain lambert
     let amb_lin = srgb_to_linear(a.amblit * ll_ambient_lighting(n));
     let amb_grey = vec3<f32>(dot(amb_lin, vec3<f32>(0.2126, 0.7152, 0.0722)));
     let irr = ll_ssao(select(amb_grey, amb_lin, colored_sky_ambient()), frag);
-    return (irr + classic_shadowed(nl_sun, shadow) * srgb_to_linear(a.sunlit) * sun_glass + screen_indirect(frag)) * base;
+    return (irr + classic_shadowed(nl_sun, shadow) * srgb_to_linear(a.sunlit) * sun_glass + screen_indirect(frag) * band_indirect) * base;
 }
 
 // Local lights on a classic surface (multiPointLightF): light color x n.l x
@@ -4531,7 +4580,7 @@ fn ll_local_diffuse(base: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, frag: v
 // Diffuse lighting of a classic surface without specular or emissive (the
 // terrain): sun and sky with the final scale, plus the local lights.
 fn ll_classic_diffuse(base: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, shadow: f32, frag: vec2<f32>, a: LLAtmos) -> vec3<f32> {
-    return ll_classic_sun_ambient(base, n, shadow, frag, a) * ll_final_scale() + ll_local_diffuse(base, n, world_pos, frag);
+    return ll_classic_sun_ambient(base, n, shadow, frag, ll_banded(a, world_pos)) * ll_final_scale() + ll_local_diffuse(base, n, world_pos, frag);
 }
 
 // calcDiffuseSpecular (deferredUtil.glsl): base x (1 - F0) x (1 - metallic).
@@ -4551,8 +4600,9 @@ fn ll_classic_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughne
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let diffuse_color = ll_pbr_diffuse_color(base, metallic);
     let nv = max(dot(n, v), 1e-4);
-    let sunlit = a.sunlit * 1.35;
-    let irr = srgb_to_linear(ll_ssao(a.amblit * ll_ambient_lighting(n), frag) * 0.9);
+    let lit = ll_banded(a, world_pos);
+    let sunlit = lit.sunlit * 1.35;
+    let irr = srgb_to_linear(ll_ssao(lit.amblit * ll_ambient_lighting(n), frag) * 0.9);
     let l = normalize(frame.sun_dir.xyz);
     let nl = max(dot(n, l), 0.0);
     var final_sun = vec3<f32>(0.0);
@@ -4568,7 +4618,7 @@ fn ll_classic_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughne
     }
     var col = srgb_to_linear(ll_linear_to_srgb(irr * diffuse_color) + ll_linear_to_srgb(final_sun) * 1.1);
     // GTAO's indirect light (Aurora's own: the Legacy Viewer has none)
-    col += diffuse_color * screen_indirect(frag) * mat_ao;
+    col += diffuse_color * screen_indirect(frag) * band_ambient_gain(world_pos) * mat_ao;
     // pbrBaseLight adds the image based specular (pbrIbl: radiance x
     // (F0 x brdf.x + brdf.y) x ao) on classic skies too. LL samples its
     // reflection probes; without them the radiance is the sky reflection,

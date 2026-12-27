@@ -158,8 +158,11 @@ fn log_metres(r: &Reading, draw_distance: f32) -> f32 {
 /// `rule` stands. The sky is no group of its own. `kept` is the split in force.
 pub fn split(readings: &[Reading], draw_distance: f32, rule: (f32, f32), kept: Option<(f32, f32)>) -> Option<(f32, f32)> {
     let n = readings.len();
-    let mut hits: Vec<f32> =
-        readings.iter().filter(|r| **r != Reading::Sky).map(|r| log_metres(r, draw_distance)).collect();
+    let mut hits: Vec<f32> = readings
+        .iter()
+        .filter(|r| **r != Reading::Sky)
+        .map(|r| log_metres(r, draw_distance))
+        .collect();
     if hits.len() * 4 < n || !readings.iter().any(|r| matches!(r, Reading::Solid(_))) {
         return None;
     }

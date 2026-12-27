@@ -959,3 +959,4 @@ ui-options-prompts-requests-hint = Requests to join you appear in the centre of 
 ui-options-prompts-friends-hint = Friend requests from anyone appear in the centre of the screen instead of as a toast.
 
 object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its colour when the texture is not saved.
+distance-bands-sun-color = Sun colour

@@ -31,6 +31,7 @@
 
 use super::widgets::{self, ChoiceList as _, Floater};
 use crate::theme::Palette;
+use crate::world::distance_bands::{DistanceBands, RAYS_RANGE};
 use crate::world::eep::SkyFrame;
 use crate::world::eep_env::{EnvSelector, LocalView};
 use crate::world::env_select::{self, SettingsCatalog, SettingsKind, Shown};
@@ -152,6 +153,8 @@ pub struct EnvironmentUi {
     /// "Reset" of "Personal lighting" waits for a confirmation
     /// (PersonalSettingsConfirmReset).
     confirm_reset: bool,
+    /// Personal Lighting's distance tab (`ui::distance_bands::section`).
+    distance_tab: usize,
     /// The sun and moon beacons of "Personal lighting" (kept by the app).
     pub beacons: [bool; 2],
     /// Where the real night sky is seen from (kept by the app in the
@@ -511,7 +514,16 @@ impl EnvironmentUi {
 
     /// "Personal lighting": edits the local sky at once. Returns
     /// [`EnvAction::Shared`] when "Reset" is confirmed.
-    pub fn show_lighting(&mut self, ctx: &egui::Context, p: &Palette, eep: &mut EnvSelector, open: &mut bool) -> Option<EnvAction> {
+    pub fn show_lighting(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        eep: &mut EnvSelector,
+        bands: &mut DistanceBands,
+        draw_distance: f32,
+        found: Option<(f32, f32)>,
+        open: &mut bool,
+    ) -> Option<EnvAction> {
         let mut out = None;
         let screen = ctx.content_rect();
         let pos = egui::pos2(screen.right() - 1150.0, screen.top() + 90.0);
@@ -519,164 +531,174 @@ impl EnvironmentUi {
             "personal_lighting",
             aurora_i18n::tr!("ui-environment-personal-lighting"),
             pos,
-            Vec2::new(400.0, 560.0),
+            Vec2::new(400.0, 640.0),
         )
         .fixed()
         .help(aurora_i18n::tr!("ui-environment-adjusts-the-sky-for-your-view-only-other-people"))
         .show(ctx, p, open, |ui| {
-            let Some(mut s) = eep.personal_sky() else {
-                ui.label(
-                    RichText::new(aurora_i18n::tr!("ui-environment-no-local-sky-to-edit"))
-                        .size(12.0)
-                        .color(p.muted),
-                );
-                return;
-            };
+            // without a local sky the one shown is edited, and becomes the
+            // local one at the first change: the distances work without
+            // leaving the shared environment
+            let local = eep.personal_sky();
+            let mut s = local.unwrap_or_else(|| eep.shown_sky());
             let before = s;
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
             ui.spacing_mut().slider_width = 160.0;
-            section(ui, p, aurora_i18n::tr!("ui-environment-sky"));
-            egui::Grid::new("personal_lighting_colors")
-                .num_columns(4)
-                .spacing(Vec2::new(8.0, 4.0))
+            crate::ui::scroll_area::ScrollArea::vertical()
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    color(ui, p, aurora_i18n::tr!("common-ambient"), &mut s.ambient, SLIDER_SCALE_SUN_AMBIENT);
-                    color(
+                    crate::ui::distance_bands::section(
                         ui,
                         p,
-                        aurora_i18n::tr!("ui-environment-sun"),
-                        &mut s.sunlight,
+                        bands,
+                        &mut self.distance_tab,
+                        &mut s,
                         SLIDER_SCALE_SUN_AMBIENT,
+                        draw_distance,
+                        found,
                     );
-                    ui.end_row();
-                    color(
+                    widgets::divider(ui, p);
+                    section(ui, p, aurora_i18n::tr!("distance-bands-whole-view"));
+                    egui::Grid::new("personal_lighting_colors")
+                        .num_columns(4)
+                        .spacing(Vec2::new(8.0, 4.0))
+                        .show(ui, |ui| {
+                            color(
+                                ui,
+                                p,
+                                aurora_i18n::tr!("ui-environment-blue-horizon"),
+                                &mut s.blue_horizon,
+                                SLIDER_SCALE_BLUE_HORIZON_DENSITY,
+                            );
+                            color(
+                                ui,
+                                p,
+                                aurora_i18n::tr!("ui-environment-blue-density"),
+                                &mut s.blue_density,
+                                SLIDER_SCALE_BLUE_HORIZON_DENSITY,
+                            );
+                            ui.end_row();
+                            color(ui, p, aurora_i18n::tr!("ui-environment-clouds"), &mut s.cloud_color, 1.0);
+                            ui.end_row();
+                        });
+                    slider(
                         ui,
                         p,
-                        aurora_i18n::tr!("ui-environment-blue-horizon"),
-                        &mut s.blue_horizon,
-                        SLIDER_SCALE_BLUE_HORIZON_DENSITY,
+                        aurora_i18n::tr!("ui-environment-haze-horizon"),
+                        &mut s.haze_horizon,
+                        0.0..=5.0,
                     );
-                    color(
+                    slider(
                         ui,
                         p,
-                        aurora_i18n::tr!("ui-environment-blue-density"),
-                        &mut s.blue_density,
-                        SLIDER_SCALE_BLUE_HORIZON_DENSITY,
+                        aurora_i18n::tr!("ui-environment-haze-density"),
+                        &mut s.haze_density,
+                        0.0..=5.0,
                     );
-                    ui.end_row();
-                    color(ui, p, aurora_i18n::tr!("ui-environment-clouds"), &mut s.cloud_color, 1.0);
-                    ui.end_row();
+                    slider(
+                        ui,
+                        p,
+                        aurora_i18n::tr!("ui-environment-cloud-coverage"),
+                        &mut s.cloud_shadow,
+                        0.0..=1.0,
+                    );
+                    slider(ui, p, aurora_i18n::tr!("ui-environment-cloud-size"), &mut s.cloud_scale, 0.01..=3.0);
+                    let mut ambiance = s.probe_ambiance;
+                    if slider(ui, p, aurora_i18n::tr!("ui-environment-probe-ambiance"), &mut ambiance, 0.0..=10.0)
+                        .on_hover_text(aurora_i18n::tr!(
+                            "ui-environment-intensity-of-indirect-environment-lighting-at-zero-hdr-scale"
+                        ))
+                        .changed()
+                    {
+                        // setReflectionProbeAmbiance: the sky is no longer "classic"
+                        s.probe_ambiance = ambiance;
+                        s.can_auto_adjust = false;
+                    }
+                    // updateGammaLabel
+                    let hdr = s.probe_ambiance != 0.0;
+                    let r = slider(
+                        ui,
+                        p,
+                        if hdr {
+                            aurora_i18n::tr!("ui-environment-hdr-scale")
+                        } else {
+                            aurora_i18n::tr!("common-brightness")
+                        },
+                        &mut s.gamma,
+                        0.0..=20.0,
+                    );
+                    if hdr {
+                        r.on_hover_text(aurora_i18n::tr!(
+                            "ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies"
+                        ));
+                    }
+                    section(ui, p, aurora_i18n::tr!("ui-environment-sun"));
+                    // floater_adjust_environment's sunbeacon / moonbeacon
+                    widgets::checkbox(ui, p, &mut self.beacons[0], aurora_i18n::tr!("ui-env-editor-sun-beacon"));
+                    let (mut az, mut el) = azimuth_elevation(s.sun_rotation);
+                    let a = slider(ui, p, aurora_i18n::tr!("ui-environment-azimuth"), &mut az, 0.0..=359.99).changed();
+                    let e = slider(ui, p, aurora_i18n::tr!("ui-environment-elevation"), &mut el, -90.0..=90.0).changed();
+                    if a || e {
+                        s.sun_rotation = rotation_from(az, el);
+                    }
+                    slider(ui, p, aurora_i18n::tr!("common-scale"), &mut s.sun_scale, 0.25..=20.0);
+                    // glow: 40..0.2 shown as 0..1.99 (size), focus scaled by -5
+                    let mut focus = s.glow.z / SLIDER_SCALE_GLOW_B;
+                    let mut size = 2.0 - s.glow.x / SLIDER_SCALE_GLOW_R;
+                    let f = slider(ui, p, aurora_i18n::tr!("ui-environment-glare-sharpness"), &mut focus, -2.0..=2.0).changed();
+                    let z = slider(ui, p, aurora_i18n::tr!("ui-environment-glow-size"), &mut size, 0.0..=1.99).changed();
+                    if f || z {
+                        s.glow = Vec3::new((2.0 - size) * SLIDER_SCALE_GLOW_R, 0.0, focus * SLIDER_SCALE_GLOW_B);
+                    }
+                    slider(
+                        ui,
+                        p,
+                        aurora_i18n::tr!("ui-environment-star-brightness"),
+                        &mut s.star_brightness,
+                        0.0..=500.0,
+                    );
+                    section(ui, p, aurora_i18n::tr!("ui-environment-moon"));
+                    widgets::checkbox(ui, p, &mut self.beacons[1], aurora_i18n::tr!("ui-env-editor-moon-beacon"));
+                    let (mut az, mut el) = azimuth_elevation(s.moon_rotation);
+                    let a = slider(ui, p, aurora_i18n::tr!("ui-environment-azimuth"), &mut az, 0.0..=359.99).changed();
+                    let e = slider(ui, p, aurora_i18n::tr!("ui-environment-elevation"), &mut el, -90.0..=90.0).changed();
+                    if a || e {
+                        s.moon_rotation = rotation_from(az, el);
+                    }
+                    widgets::divider(ui, p);
+                    slider(ui, p, aurora_i18n::tr!("distance-bands-rays"), &mut bands.rays_exposure, RAYS_RANGE)
+                        .on_hover_text(aurora_i18n::tr!("distance-bands-rays-help"));
+                    if let Some(night) = &mut self.night {
+                        night_sky_rows(ui, p, night);
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        if self.confirm_reset {
+                            ui.label(
+                                RichText::new(aurora_i18n::tr!("ui-environment-return-to-shared-environment-2"))
+                                    .size(12.0)
+                                    .color(p.ink),
+                            );
+                            if widgets::flat_button(ui, p, aurora_i18n::tr!("common-yes")).clicked() {
+                                self.confirm_reset = false;
+                                bands.reset_values();
+                                out = Some(EnvAction::Shared);
+                            }
+                            if widgets::flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
+                                self.confirm_reset = false;
+                            }
+                        } else if widgets::flat_button(ui, p, aurora_i18n::tr!("common-reset"))
+                            .on_hover_text(aurora_i18n::tr!("ui-environment-close-and-return-to-shared-environment"))
+                            .clicked()
+                        {
+                            self.confirm_reset = true;
+                        }
+                    });
                 });
-            slider(
-                ui,
-                p,
-                aurora_i18n::tr!("ui-environment-haze-horizon"),
-                &mut s.haze_horizon,
-                0.0..=5.0,
-            );
-            slider(
-                ui,
-                p,
-                aurora_i18n::tr!("ui-environment-haze-density"),
-                &mut s.haze_density,
-                0.0..=5.0,
-            );
-            slider(
-                ui,
-                p,
-                aurora_i18n::tr!("ui-environment-cloud-coverage"),
-                &mut s.cloud_shadow,
-                0.0..=1.0,
-            );
-            slider(ui, p, aurora_i18n::tr!("ui-environment-cloud-size"), &mut s.cloud_scale, 0.01..=3.0);
-            let mut ambiance = s.probe_ambiance;
-            if slider(ui, p, aurora_i18n::tr!("ui-environment-probe-ambiance"), &mut ambiance, 0.0..=10.0)
-                .on_hover_text(aurora_i18n::tr!(
-                    "ui-environment-intensity-of-indirect-environment-lighting-at-zero-hdr-scale"
-                ))
-                .changed()
-            {
-                // setReflectionProbeAmbiance: the sky is no longer "classic"
-                s.probe_ambiance = ambiance;
-                s.can_auto_adjust = false;
-            }
-            // updateGammaLabel
-            let hdr = s.probe_ambiance != 0.0;
-            let r = slider(
-                ui,
-                p,
-                if hdr {
-                    aurora_i18n::tr!("ui-environment-hdr-scale")
-                } else {
-                    aurora_i18n::tr!("common-brightness")
-                },
-                &mut s.gamma,
-                0.0..=20.0,
-            );
-            if hdr {
-                r.on_hover_text(aurora_i18n::tr!(
-                    "ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies"
-                ));
-            }
-            section(ui, p, aurora_i18n::tr!("ui-environment-sun"));
-            // floater_adjust_environment's sunbeacon / moonbeacon
-            widgets::checkbox(ui, p, &mut self.beacons[0], aurora_i18n::tr!("ui-env-editor-sun-beacon"));
-            let (mut az, mut el) = azimuth_elevation(s.sun_rotation);
-            let a = slider(ui, p, aurora_i18n::tr!("ui-environment-azimuth"), &mut az, 0.0..=359.99).changed();
-            let e = slider(ui, p, aurora_i18n::tr!("ui-environment-elevation"), &mut el, -90.0..=90.0).changed();
-            if a || e {
-                s.sun_rotation = rotation_from(az, el);
-            }
-            slider(ui, p, aurora_i18n::tr!("common-scale"), &mut s.sun_scale, 0.25..=20.0);
-            // glow: 40..0.2 shown as 0..1.99 (size), focus scaled by -5
-            let mut focus = s.glow.z / SLIDER_SCALE_GLOW_B;
-            let mut size = 2.0 - s.glow.x / SLIDER_SCALE_GLOW_R;
-            let f = slider(ui, p, aurora_i18n::tr!("ui-environment-glare-sharpness"), &mut focus, -2.0..=2.0).changed();
-            let z = slider(ui, p, aurora_i18n::tr!("ui-environment-glow-size"), &mut size, 0.0..=1.99).changed();
-            if f || z {
-                s.glow = Vec3::new((2.0 - size) * SLIDER_SCALE_GLOW_R, 0.0, focus * SLIDER_SCALE_GLOW_B);
-            }
-            slider(
-                ui,
-                p,
-                aurora_i18n::tr!("ui-environment-star-brightness"),
-                &mut s.star_brightness,
-                0.0..=500.0,
-            );
-            section(ui, p, aurora_i18n::tr!("ui-environment-moon"));
-            widgets::checkbox(ui, p, &mut self.beacons[1], aurora_i18n::tr!("ui-env-editor-moon-beacon"));
-            let (mut az, mut el) = azimuth_elevation(s.moon_rotation);
-            let a = slider(ui, p, aurora_i18n::tr!("ui-environment-azimuth"), &mut az, 0.0..=359.99).changed();
-            let e = slider(ui, p, aurora_i18n::tr!("ui-environment-elevation"), &mut el, -90.0..=90.0).changed();
-            if a || e {
-                s.moon_rotation = rotation_from(az, el);
-            }
-            if let Some(night) = &mut self.night {
-                night_sky_rows(ui, p, night);
-            }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if self.confirm_reset {
-                    ui.label(
-                        RichText::new(aurora_i18n::tr!("ui-environment-return-to-shared-environment-2"))
-                            .size(12.0)
-                            .color(p.ink),
-                    );
-                    if widgets::flat_button(ui, p, aurora_i18n::tr!("common-yes")).clicked() {
-                        self.confirm_reset = false;
-                        out = Some(EnvAction::Shared);
-                    }
-                    if widgets::flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
-                        self.confirm_reset = false;
-                    }
-                } else if widgets::flat_button(ui, p, aurora_i18n::tr!("common-reset"))
-                    .on_hover_text(aurora_i18n::tr!("ui-environment-close-and-return-to-shared-environment"))
-                    .clicked()
-                {
-                    self.confirm_reset = true;
-                }
-            });
             if !same_sky(&before, &s) {
+                if local.is_none() {
+                    eep.capture_personal();
+                }
                 eep.edit_personal(|sky| {
                     *sky = s;
                     true

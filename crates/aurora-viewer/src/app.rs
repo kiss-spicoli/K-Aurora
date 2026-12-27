@@ -1595,10 +1595,9 @@ pub struct App {
     /// The local environment the last look load replaced, for its undo.
     look_env: Option<Box<crate::world::eep_env::LocalAside>>,
     /// "Personal lighting" was open last frame (captures on opening).
-    lighting_was_open: bool,
     /// Personal Lighting changed the night sky's place: saved once the
     /// mouse button is up.
-    night_sky_unsaved: bool,
+    lighting_unsaved: bool,
     /// Sky and water editors (LLFloaterFixedEnvironment).
     env_editor: ui::env_editor::EnvEditorUi,
     /// A Windlight preset being read for "Import" (bytes and preset name).
@@ -3071,8 +3070,7 @@ impl App {
             env_ui: Default::default(),
             env_scan: false,
             look_env: None,
-            lighting_was_open: false,
-            night_sky_unsaved: false,
+            lighting_unsaved: false,
             env_editor: Default::default(),
             env_import: None,
             day_editor: Default::default(),
@@ -7244,7 +7242,11 @@ impl App {
         if self.camera.mouselook() {
             return None;
         }
-        let focus = if self.demo_aimed { self.demo_band_focus } else { self.camera.focus_point() };
+        let focus = if self.demo_aimed {
+            self.demo_band_focus
+        } else {
+            self.camera.focus_point()
+        };
         if let Some(point) = focus.filter(|p| grid.sees(*p)) {
             return Some((Who::Focus, point.distance(grid.camera)));
         }
@@ -10432,9 +10434,9 @@ impl App {
                 }
             }
         }
-        // AURORA_DEMO_BANDS=window: the Distance Bands window opens at frame 300
+        // AURORA_DEMO_BANDS=window: "Personal lighting" opens at frame 300
         if self.frame_count == 300 && crate::world::distance_bands::demo_mode() == "window" {
-            self.panels.distance_bands = true;
+            self.panels.personal_lighting = true;
         }
         // AURORA_DEMO_MATERIAL_ARRIVALS: a material nobody uses arrives
         if let Some((id, m)) = crate::demo::material_arrival_due() {
@@ -15864,7 +15866,9 @@ impl App {
         // for the next one. Held over a photo, a film and a loading screen
         let bands = self.demo_bands.unwrap_or(self.settings.distance_bands);
         let read_back = gfx.renderer.take_depth_grid();
-        let depth_grid = if bands.reads_scene() {
+        // (and while "Personal lighting" tells the distances)
+        let tells = self.panels.personal_lighting && bands.from_scene && !bands.manual_edges;
+        let depth_grid = if bands.reads_scene() || tells {
             let held = hold.is_some()
                 || photo_job.is_some()
                 || self.director_film_job().is_some()
@@ -16037,7 +16041,12 @@ impl App {
             bands: bands
                 .frame(self.settings.own_draw_distance(), self.band_finder.edges())
                 // Show bands colours the window, never a film
-                .map(|mut bands| {
+                .map(|mut frame| {
+                    frame.light = bands.light(
+                        &sky_frame,
+                        crate::world::env::colored_ambient_now(self.settings.colored_sky_ambient),
+                    );
+                    let mut bands = frame;
                     bands.show &= self.director.recording.is_none();
                     bands
                 }),
@@ -25866,13 +25875,6 @@ impl App {
                     self.settings.save();
                 }
                 self.my_lights_window(&ctx, &p);
-                let draw_distance = self.settings.own_draw_distance();
-                let demo = self.demo_bands.is_some();
-                let found = self.band_finder.edges();
-                let bands = self.demo_bands.as_mut().unwrap_or(&mut self.settings.distance_bands);
-                if ui::distance_bands::show(&ctx, &p, bands, &mut self.panels.distance_bands, draw_distance, found) && !demo {
-                    self.settings.save();
-                }
                 for wa in wm {
                     match wa {
                         ui::worldmap::WorldMapAction::TrackRegion(name) => {

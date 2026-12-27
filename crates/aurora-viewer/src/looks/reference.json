@@ -24,32 +24,20 @@
   "colored_sky_ambient": false,
   "contact_shadows": true,
   "distance_bands": {
-    "enabled": false,
-    "far_exposure": 0.0,
-    "far_tint": [
-      1.0,
-      1.0,
-      1.0
-    ],
-    "inner": 2.5,
     "manual_edges": false,
-    "mid_exposure": 0.0,
-    "mid_tint": [
-      1.0,
-      1.0,
-      1.0
-    ],
-    "near_exposure": 0.0,
-    "near_tint": [
-      1.0,
-      1.0,
-      1.0
-    ],
+    "from_scene": true,
+    "points": 256,
+    "inner": 2.5,
     "outer": 12.5,
-    "rays_exposure": 0.0,
-    "water_far_exposure": 0.0,
-    "water_mid_exposure": 0.0,
-    "water_near_exposure": 0.0
+    "exposure": 0.0,
+    "tint": [1.0, 1.0, 1.0],
+    "water": 0.0,
+    "own": [
+      { "ambient": null, "sunlight": null, "exposure": null, "tint": null, "water": null },
+      { "ambient": null, "sunlight": null, "exposure": null, "tint": null, "water": null },
+      { "ambient": null, "sunlight": null, "exposure": null, "tint": null, "water": null }
+    ],
+    "rays_exposure": 0.0
   },
   "dlss": false,
   "dlss_fg": false,
