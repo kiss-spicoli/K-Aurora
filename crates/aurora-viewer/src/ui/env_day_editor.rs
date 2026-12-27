@@ -127,6 +127,9 @@ pub struct DayEditorUi {
     pub day_length: Option<f64>,
     /// Where the day comes from and goes back to.
     pub context: DayContext,
+    /// The region of a parcel or region context, kept with it: the commit is
+    /// for that one.
+    pub region: Option<aurora_net::RegionHandle>,
     /// The day as opened in a parcel or region context: committed only when
     /// changed (onEditCommitted compares the hashes).
     pub committed: Option<aurora_llsd::Llsd>,
@@ -257,6 +260,13 @@ impl DayEditorUi {
 
     pub fn close(&mut self) {
         *self = DayEditorUi::default();
+    }
+
+    /// A parcel or region context that is not in the agent's region (left by
+    /// a crossing, About Land closed or not): its day cannot be changed from
+    /// here.
+    pub fn elsewhere(&self, agent_region: Option<aurora_net::RegionHandle>) -> bool {
+        self.context != DayContext::Inventory && self.region != agent_region
     }
 
     /// The day as rendered (cached).
@@ -705,7 +715,7 @@ impl DayEditorUi {
                 if items.is_empty() {
                     ui.label(RichText::new(aurora_i18n::tr!("ui-day-editor-no-days")).size(12.0).color(p.muted));
                 }
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for (id, name) in items {
                         if super::menu::item(ui, p, "sunset-2-filled", &name) {
                             out.push(DayAction::LoadTrack(id));
@@ -794,7 +804,7 @@ impl DayEditorUi {
                 if items.is_empty() {
                     ui.label(RichText::new(aurora_i18n::tr!("ui-env-editor-no-items")).size(12.0).color(p.muted));
                 }
-                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                crate::ui::scroll_area::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
                     for (id, name) in items {
                         let icon = if water { "droplet-filled" } else { "sun-filled" };
                         if super::menu::item(ui, p, icon, &name) {
@@ -1155,5 +1165,29 @@ mod window_tests {
                 ui.show(ctx, p, &inv, &HashMap::new(), EditorAccess::default());
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+
+    /// The day editor keeps the region of its parcel, or the one whose day it
+    /// is: after About Land closes (no selection) and a crossing, the commit
+    /// is refused.
+    #[test]
+    fn a_day_is_committed_only_in_its_region() {
+        let mut editor = DayEditorUi {
+            context: DayContext::Parcel(4),
+            region: Some(7),
+            ..Default::default()
+        };
+        assert!(!editor.elsewhere(Some(7)));
+        assert!(editor.elsewhere(Some(8)), "crossed into another region");
+        editor.context = DayContext::Region;
+        assert!(!editor.elsewhere(Some(7)));
+        assert!(editor.elsewhere(Some(8)), "another region's own day");
+        editor.context = DayContext::Inventory;
+        assert!(!editor.elsewhere(Some(8)));
     }
 }

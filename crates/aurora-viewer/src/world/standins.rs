@@ -1542,6 +1542,7 @@ mod tests {
         w.inventory.items.insert(
             link,
             aurora_net::inventory::InvItem {
+                thumbnail_known: false,
                 id: link,
                 parent: folder,
                 name: "hair".into(),
