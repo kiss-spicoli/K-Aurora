@@ -399,7 +399,11 @@ impl Session {
             .chain(self.undo.iter_mut())
             .chain(self.redo.iter_mut())
         {
-            *pose = pose.with_locks_moved(by);
+            if !pose.locks.is_empty() {
+                for lock in Arc::make_mut(pose).locks.values_mut() {
+                    *lock = by * *lock;
+                }
+            }
         }
     }
     pub fn checkpoint(&mut self) {
