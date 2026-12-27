@@ -681,7 +681,8 @@ impl App {
         if !self.panels.inventory_dual {
             self.inventory_ui.windows.append(&mut self.dual_inventory_ui.windows);
         }
-        if !self.inventory_ui.merchant_requested {
+        // (a stand-in's hold would drop it, never to be asked again)
+        if !self.inventory_ui.merchant_requested && !self.net.held() {
             self.inventory_ui.merchant_requested = true;
             self.send(NetCommand::RequestInventoryMerchant);
         }

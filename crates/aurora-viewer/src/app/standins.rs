@@ -150,7 +150,12 @@ fn refusal(r: Refusal) -> &'static str {
 
 impl App {
     fn standin_say(&mut self, text: impl Into<String>) {
-        self.world.system_message(text.into());
+        let text = text.into();
+        // the full frame hides the chat
+        if self.photo_full_frame() {
+            self.photo_inventory_line(text.clone());
+        }
+        self.world.system_message(text);
     }
 
     /// The demo has no asset server for Linden's stand, walk and hover: the

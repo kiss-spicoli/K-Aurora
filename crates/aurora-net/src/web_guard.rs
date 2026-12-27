@@ -6,32 +6,49 @@ use std::path::Path;
 
 /// (file under `crates/`, requests in it, why it is safe)
 const KNOWN: &[(&str, usize, &str)] = &[
-    ("aurora-net/src/abuse_report.rs", 2, "command hold"),
+    ("aurora-net/src/abuse_report.rs", 4, "command hold"),
     ("aurora-net/src/bridge.rs", 1, "command hold"),
     ("aurora-net/src/bridge/query.rs", 1, "command hold"),
     ("aurora-net/src/currency.rs", 1, "command hold"),
     ("aurora-net/src/experience.rs", 3, "command hold"),
+    ("aurora-net/src/home.rs", 1, "command hold"),
     ("aurora-net/src/inventory/mesh_upload.rs", 2, "command hold"),
-    ("aurora-net/src/inventory/operations.rs", 6, "command hold; fetches are reads"),
+    ("aurora-net/src/inventory/operations.rs", 11, "command hold; fetches are reads"),
+    ("aurora-net/src/inventory/orphans.rs", 1, "read"),
     ("aurora-net/src/inventory/thumbnail.rs", 2, "command hold"),
     ("aurora-net/src/inventory/upload.rs", 3, "command hold"),
     ("aurora-net/src/local_bakes.rs", 2, "command hold"),
     ("aurora-net/src/login.rs", 1, "login: nobody is adopted yet"),
-    ("aurora-net/src/outfits.rs", 3, "command hold"),
-    ("aurora-net/src/outfits/categories.rs", 1, "command hold"),
+    ("aurora-net/src/outfits.rs", 5, "command hold"),
+    ("aurora-net/src/outfits/categories.rs", 2, "command hold"),
     ("aurora-net/src/postcard.rs", 2, "command hold"),
-    ("aurora-net/src/scripts.rs", 1, "command hold"),
+    ("aurora-net/src/scripts.rs", 2, "command hold"),
     ("aurora-net/src/scripts/experiences.rs", 1, "command hold"),
+    // among them UpdateAgentInformation, the maturity preference, made for
+    // NetCommand::SetMaturityPreference alone:
+    // hold.rs a_held_gate_drops_the_maturity_preference.
+    // An arrival also sends, held or not: the language, the view's interest
+    // list and the default object permissions, the user's own settings.
     (
         "aurora-net/src/session.rs",
-        4,
-        "command hold; the appearance is of what is already worn",
+        14,
+        "command hold; reads; arrival upkeep; the appearance is of what is already worn",
     ),
+    ("aurora-net/src/session/estate.rs", 3, "command hold"),
+    (
+        "aurora-net/src/session/render_info_net.rs",
+        1,
+        "upkeep; app/render_info.rs leaves local copies out of the report",
+    ),
+    ("aurora-net/src/session/sim_requests.rs", 2, "command hold"),
     ("aurora-net/src/session/slm_net.rs", 3, "command hold"),
-    ("aurora-net/src/session/wearable_save.rs", 1, "command hold"),
+    ("aurora-net/src/session/wearable_save.rs", 2, "command hold"),
     ("aurora-net/src/session_chat_service.rs", 1, "command hold"),
-    ("aurora-net/src/session_land.rs", 4, "command hold"),
-    ("aurora-net/src/session_offline.rs", 2, "command hold; upkeep of what arrived"),
+    ("aurora-net/src/session_groups.rs", 3, "command hold"),
+    ("aurora-net/src/session_land.rs", 5, "command hold; parcel lookups are reads"),
+    ("aurora-net/src/session_offline.rs", 3, "command hold; upkeep of what arrived"),
+    ("aurora-net/src/session_social.rs", 3, "command hold"),
+    ("aurora-net/src/user_info.rs", 1, "command hold"),
     ("aurora-net/src/viewer_stats.rs", 1, "statistics of our own avatar"),
     ("aurora-viewer/src/bug_report/github.rs", 2, "acts for the user, not the avatar"),
     ("aurora-viewer/src/crash/github.rs", 2, "acts for the user, not the avatar"),
@@ -47,12 +64,12 @@ const KNOWN: &[(&str, usize, &str)] = &[
         1,
         "pass_web(ProfileUpload), in app/snapshot.rs",
     ),
-    ("aurora-voice/src/session.rs", 1, "mic off and our own position while adopted"),
+    ("aurora-voice/src/session.rs", 5, "mic off and our own position while adopted"),
 ];
 
 fn sends(line: &str) -> bool {
     let line = line.trim();
-    if line.starts_with("//") || line.contains("(&mut ") {
+    if line.starts_with("//") || line.contains("(&mut ") || line.contains(" fn ") || line.starts_with("fn ") {
         return false;
     }
     [
@@ -64,6 +81,10 @@ fn sends(line: &str) -> bool {
         ".delete(&",
         ".delete(url",
         ".delete(format!",
+        // caps.rs's helpers post for their caller
+        "post_llsd(",
+        "post_llsd_as(",
+        "send_cap_body(",
     ]
     .iter()
     .chain(["Method::POST", "Method::PUT", "Method::PATCH", "Method::DELETE"].iter())

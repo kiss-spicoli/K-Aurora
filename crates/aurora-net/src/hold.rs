@@ -178,6 +178,18 @@ mod tests {
         assert!(gate.pass(&NetCommand::CancelRegionRestart));
     }
 
+    /// Listed in web_guard.rs under session.rs: the request is made by this
+    /// command alone.
+    #[test]
+    fn a_held_gate_drops_the_maturity_preference() {
+        let gate = Gate::default();
+        gate.hold();
+        assert!(!gate.pass(&NetCommand::SetMaturityPreference(21)));
+        assert_eq!(gate.take_dropped(), ["SetMaturityPreference"]);
+        gate.release();
+        assert!(gate.pass(&NetCommand::SetMaturityPreference(21)));
+    }
+
     #[test]
     fn a_teleport_passes_a_held_gate() {
         let gate = Gate::default();
