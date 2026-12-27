@@ -5459,6 +5459,8 @@ fn a_pose_saves_again_after_the_start_clean() {
     assert_eq!(hold(&mut world, id, &base), Rights::Refused("Lean".into()));
     assert!(world.reset_standin_pose(&id));
     give_frame(&mut world, id);
+    // a second on: the poser does not open on the stand easing back
+    world.standin_stopped_walking(&id, std::time::Duration::from_secs(2));
     let mut editor = Editor::default();
     editor.open_poser();
     editor.poser.subject = id;
