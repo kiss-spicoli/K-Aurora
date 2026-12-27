@@ -13709,6 +13709,7 @@ fn rule(v: vec4<f32>) -> f32 {{
             projector: Some(Projector { light_radius, ..beam }),
             source_radius: 0.4,
             source_id: 3,
+            no_shadows: false,
         };
         let (sized, plain) = (light(0.5), light(0.0));
         let listed = traced_lights(&[sized, plain], &mut HashMap::new(), crate::RtTuning::default());
@@ -13762,6 +13763,7 @@ fn rule(v: vec4<f32>) -> f32 {{
                 projector: Some(beam),
                 source_radius: 0.0,
                 source_id: 0,
+                no_shadows: false,
             };
             let listed = traced_lights(&[light], &mut HashMap::new(), crate::RtTuning::default());
             let [x, y, z, _] = listed[0].beam.map(|column| column[3]);
