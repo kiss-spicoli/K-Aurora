@@ -128,6 +128,12 @@ struct Params {
     // light (`fiber_place`, rt_shadows.rs `fiber_places`): xyz the place, w
     // its palette's first entry plus one, 0 for an empty slot.
     fibers: array<vec4<f32>, FIBER_SLOTS>,
+    // Distance bands, as the main view has them (common.wgsl `band_gain`):
+    // the edges, and the Near, Mid and Far gains, w of `band_mid` 0 when off
+    band_edges: vec4<f32>,
+    band_near: vec4<f32>,
+    band_mid: vec4<f32>,
+    band_far: vec4<f32>,
 };
 
 // rt_shadows.rs `FIBER_SLOTS`.
@@ -442,6 +448,20 @@ struct Seen {
 // not. Its normal is the depth's there: the hit's own (rt_common.wgsl
 // `surface_at`) reads its face's vertices, a quarter of the pass's time
 // when every hit asked for it.
+// The lit colour of a frame before already has the distance bands
+// (common.wgsl `band_split`), and the surface this light falls on takes its
+// own: what is read is divided by the band of where it was shown, `d` metres
+// from the camera, or the bands would count twice and feed on themselves.
+fn unband(light: vec3<f32>, d: f32) -> vec3<f32> {
+    if (params.band_mid.w < 0.5) {
+        return light;
+    }
+    let e = params.band_edges;
+    let w = vec2<f32>(smoothstep(e.x, e.y, d), smoothstep(e.z, e.w, d));
+    let gain = mix(mix(params.band_near.rgb, params.band_mid.rgb, w.x), params.band_far.rgb, w.y);
+    return light / max(gain, vec3<f32>(0.0625));
+}
+
 fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
     var out = Seen(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0), false);
     if (params.scene.w > 0.5) {
@@ -464,7 +484,7 @@ fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
         if (distance(shown.xyz / shown.w, p) > 0.05 + 0.01 * distance(p, params.camera.xyz)) {
             return out;
         }
-        out.light = textureLoad(scene_tex, px, 0).rgb;
+        out.light = unband(textureLoad(scene_tex, px, 0).rgb, distance(p, params.camera.xyz));
         out.seen = true;
         return out;
     }
@@ -523,7 +543,7 @@ fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
     // projection, and `before` showed the sky behind (the clouds' light
     // crawled over the leaves).
     let shown_at = min(q * grid_step(), vec2<i32>(params.scene.xy) - vec2<i32>(1));
-    out.light = textureLoad(scene_tex, shown_at, 0).rgb;
+    out.light = unband(textureLoad(scene_tex, shown_at, 0).rgb, distance(p, params.camera.xyz));
     out.normal = select(n, -n, dot(n, dir) > 0.0);
     out.seen = true;
     return out;

@@ -116,6 +116,10 @@ struct ExposureU {
     a: [f32; 4],
     b: [f32; 4],
     c: [f32; 4],
+    /// Distance bands, as `gtao.rs` `GtaoU::bands`.
+    bands: [[f32; 4]; 4],
+    /// Clip to view space, for a pixel's distance from the camera.
+    view_from_clip: [[f32; 4]; 4],
 }
 
 /// Where the whole exposure the tone mapping applies (Preferences' times
@@ -144,6 +148,10 @@ pub(crate) struct FrameExposure {
     /// Preferences' exposure as the post pass takes it (`PostU::exposure`:
     /// 1 without HDR), for the whole exposure DLSS reads.
     pub(crate) scale: f32,
+    /// The frame's distance bands (metered without them) and its
+    /// projection, inverted.
+    pub(crate) bands: [[f32; 4]; 4],
+    pub(crate) view_from_clip: glam::Mat4,
 }
 
 pub(crate) struct Exposure {
@@ -367,6 +375,8 @@ impl Exposure {
             a: [dt, DIFFUSE_SCALE, if f.glow { 1.0 } else { 0.0 }, if reset { 1.0 } else { 0.0 }],
             b: [COEFFICIENT, lo, hi, if f.hold { -1.0 } else { -SPEED_ERROR.ln() / SPEED_TARGET }],
             c: [f.scale, 0.0, 0.0, 0.0],
+            bands: f.bands,
+            view_from_clip: f.view_from_clip.to_cols_array_2d(),
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&u));
         {
@@ -396,11 +406,11 @@ impl Exposure {
 mod tests {
     use super::*;
 
-    /// The parameters match the shader's `Params` (three vec4), and DLSS
+    /// The parameters match the shader's `Params`, and DLSS
     /// reads the whole exposure where the shader writes it (`state[3]`).
     #[test]
     fn dlss_reads_the_whole_exposure_where_the_shader_writes_it() {
-        assert_eq!(std::mem::size_of::<ExposureU>(), 3 * 16);
+        assert_eq!(std::mem::size_of::<ExposureU>(), 3 * 16 + 4 * 16 + 64);
         assert_eq!(STATE_WHOLE_OFFSET, 3 * 4);
         let shader = include_str!("shaders/exposure.wgsl");
         assert!(shader.contains("c: vec4<f32>,"));

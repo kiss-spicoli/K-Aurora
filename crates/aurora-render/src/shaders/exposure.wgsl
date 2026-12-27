@@ -31,6 +31,14 @@ struct Params {
     b: vec4<f32>,
     // x Preferences' exposure as the post pass takes it (`PostU::exposure`)
     c: vec4<f32>,
+    // Distance bands, as the main view has them (common.wgsl `band_gain`):
+    // the edges, and the Near, Mid and Far gains, w of `band_mid` 0 when off
+    band_edges: vec4<f32>,
+    band_near: vec4<f32>,
+    band_mid: vec4<f32>,
+    band_far: vec4<f32>,
+    // clip to view space, for a pixel's distance from the camera
+    view_from_clip: mat4x4<f32>,
 };
 
 @group(0) @binding(0) var scene: texture_2d<f32>;
@@ -51,6 +59,22 @@ fn lum(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// What the distance bands multiplied the pixel at `uv` by (common.wgsl
+// `band_gain`; no depth: the sky, in Far). The exposure meters the picture
+// without it, or it would undo the bands.
+fn band_gain(uv: vec2<f32>) -> vec3<f32> {
+    let size = textureDimensions(depth);
+    let d = textureLoad(depth, min(vec2<u32>(uv * vec2<f32>(size)), size - vec2<u32>(1u)), 0);
+    if (d <= 0.0) {
+        return p.band_far.rgb;
+    }
+    let v = p.view_from_clip * vec4<f32>(uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0), d, 1.0);
+    let far = length(v.xyz / v.w);
+    let e = p.band_edges;
+    let w = vec2<f32>(smoothstep(e.x, e.y, far), smoothstep(e.z, e.w, far));
+    return mix(mix(p.band_near.rgb, p.band_mid.rgb, w.x), p.band_far.rgb, w.y);
+}
+
 // The luminance of one cell of the grid (luminanceF.glsl).
 fn cell_luminance(cell: vec2<u32>) -> f32 {
     let dims = textureDimensions(scene);
@@ -59,6 +83,9 @@ fn cell_luminance(cell: vec2<u32>) -> f32 {
     let uv = (vec2<f32>(cell) + 0.5) / GRID * 0.6 + vec2<f32>(0.2, 0.3);
     let px = min(vec2<u32>(uv * vec2<f32>(dims)), dims - vec2<u32>(1u));
     var c = textureLoad(scene, px, 0).rgb;
+    if (p.band_mid.w > 0.5) {
+        c /= max(band_gain(uv), vec3<f32>(0.0625));
+    }
     // RenderDiffuseLuminanceScale on everything but what no surface wrote
     // (luminanceF.glsl): the Legacy Viewer reads the G-buffer's flags, cleared
     // to 1, GBUFFER_FLAG_HAS_HDRI (LLViewerDisplay's glClearColor(1, 0, 1, 1)),

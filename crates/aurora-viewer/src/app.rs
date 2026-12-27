@@ -15950,7 +15950,12 @@ impl App {
             bands: self
                 .demo_bands
                 .unwrap_or(self.settings.distance_bands)
-                .frame(self.settings.draw_distance),
+                .frame(self.settings.own_draw_distance())
+                // Show bands colours the window, never a film
+                .map(|mut bands| {
+                    bands.show &= self.director.recording.is_none();
+                    bands
+                }),
             tonemap_mix: self.settings.tonemap_mix,
             sharpen: self.settings.sharpen,
             glow: self.settings.glow,
@@ -25775,7 +25780,7 @@ impl App {
                     self.settings.save();
                 }
                 self.my_lights_window(&ctx, &p);
-                let draw_distance = self.settings.draw_distance;
+                let draw_distance = self.settings.own_draw_distance();
                 let demo = self.demo_bands.is_some();
                 let bands = self.demo_bands.as_mut().unwrap_or(&mut self.settings.distance_bands);
                 if ui::distance_bands::show(&ctx, &p, bands, &mut self.panels.distance_bands, draw_distance) && !demo {

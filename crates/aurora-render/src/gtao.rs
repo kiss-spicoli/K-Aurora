@@ -457,6 +457,9 @@ struct GtaoU {
     /// read the whole photo's depth (`PhotoContext`).
     photo: [f32; 4],
     context: [f32; 4],
+    /// Distance bands: the edges, then the Near, Mid and Far gains, the
+    /// Mid's w 0 when they are off (`renderer.rs` `traced_bands`).
+    bands: [[f32; 4]; 4],
 }
 
 /// The constants of a frame drawn with `proj` into targets of `size`;
@@ -503,6 +506,7 @@ fn uniforms(
         own: [TEMPORAL_OWN_WEIGHT, TEMPORAL_OWN_CLIP, 0.0, 0.0],
         photo: [0.0, 0.0, 1.0, 1.0],
         context: [0.0; 4],
+        bands: [[0.0; 4]; 4],
     }
 }
 
@@ -1257,6 +1261,7 @@ impl Gtao {
         normals: Option<Mat4>,
         photo: Option<[f32; 4]>,
         context: bool,
+        bands: [[f32; 4]; 4],
     ) {
         let next = t.history.next(frame);
         t.accumulate = next.map(|(target, _)| target);
@@ -1270,6 +1275,7 @@ impl Gtao {
         if context && t.context {
             u.context[0] = 1.0;
         }
+        u.bands = bands;
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
     }
 
