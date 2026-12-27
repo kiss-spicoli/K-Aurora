@@ -14990,6 +14990,7 @@ poser-photo-notice = Vous seul voyez ces poses. Pour montrer une pose aux autres
 poser-visible-you = Visible par vous seul
 poser-kind-animesh = Votre animesh
 poser-kind-consent = Avec son accord
+poser-kind-standin = Votre doublure
 poser-edited-count = { $count } modifiées
 poser-nearby-section = Avatars proches · avec leur accord
 poser-nearby-none = Aucun avatar à proximité

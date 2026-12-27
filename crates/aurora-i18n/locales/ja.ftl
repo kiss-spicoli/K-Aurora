@@ -14763,6 +14763,7 @@ poser-photo-notice = これらのポーズはあなたにしか見えません�
 poser-visible-you = あなただけに表示
 poser-kind-animesh = あなたのアニメッシュ
 poser-kind-consent = 相手の同意あり
+poser-kind-standin = あなたのスタンドイン
 poser-edited-count = { $count }個を編集
 poser-nearby-section = 近くのアバター・相手の同意あり
 poser-nearby-none = 近くにアバターはいません

@@ -774,6 +774,8 @@ impl Editor {
         let name = subject_name(world, &self.poser.subject_names, self.poser.subject);
         let kind = if self.poser.subject == world.agent_id {
             world.own_name()
+        } else if world.is_standin(&self.poser.subject) {
+            aurora_i18n::tr!("poser-kind-standin").to_string()
         } else if world
             .objects
             .index_of_uuid(&self.poser.subject)

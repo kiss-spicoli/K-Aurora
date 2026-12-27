@@ -14976,6 +14976,7 @@ poser-photo-notice = Only you can see these poses. To show a pose to others, upl
 poser-visible-you = Visible to you only
 poser-kind-animesh = Your Animesh
 poser-kind-consent = With their consent
+poser-kind-standin = Your stand-in
 poser-edited-count = { $count } edited
 poser-nearby-section = Nearby avatars · with their consent
 poser-nearby-none = No avatar nearby
