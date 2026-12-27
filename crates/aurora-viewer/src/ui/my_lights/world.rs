@@ -456,7 +456,7 @@ impl MyLightsUi {
             return;
         };
         self.takes_escape(ctx);
-        let escape = ctx.input(|i| i.key_pressed(egui::Key::Escape));
+        let escape = self.escape_pressed(ctx);
         let dragging = self.gizmo.dragging() || self.stretch.is_some();
         if escape {
             if dragging {

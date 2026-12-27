@@ -125,6 +125,9 @@ pub struct MyLightsUi {
     /// The last egui pass that drew something Escape ends here: the handles
     /// or a question (`holds_escape`).
     escape_pass: Option<u64>,
+    /// The egui pass of an Escape that something else of the photo mode took
+    /// (`escape_taken`).
+    escape_elsewhere: Option<u64>,
 }
 
 /// Where a light is, for the list: here, away in a region not loaded, or
@@ -343,6 +346,20 @@ impl MyLightsUi {
     pub fn holds_escape(&self, ctx: &egui::Context) -> bool {
         let now = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
         self.escape_pass.is_some_and(|drawn| now <= drawn + 1)
+    }
+
+    /// The photo mode's Escape: `elsewhere`, it answered something of its own
+    /// (a menu, a question of Edit's), and the same press must not end the
+    /// edit of a light too.
+    pub fn escape_taken(&mut self, ctx: &egui::Context, elsewhere: bool) {
+        self.escape_elsewhere = elsewhere.then(|| ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
+    }
+
+    /// Escape was pressed, and nothing else took it.
+    fn escape_pressed(&self, ctx: &egui::Context) -> bool {
+        let now = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
+        let elsewhere = self.escape_elsewhere.is_some_and(|taken| now <= taken + 1);
+        ctx.input(|i| i.key_pressed(egui::Key::Escape)) && !elsewhere
     }
 
     /// Something Escape ends is drawn in this pass.
@@ -1434,6 +1451,40 @@ mod tests {
         window.confirm = None;
         draw(&mut window, &mut world, &mut held);
         assert!(!held);
+    }
+
+    /// One press of Escape does one thing: what closed a menu or a question
+    /// of the photo mode leaves the light being edited alone; the next ends it.
+    #[test]
+    fn an_escape_taken_elsewhere_does_not_end_the_edit_of_a_light() {
+        let press = || {
+            vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]
+        };
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let mut window = MyLightsUi::default();
+        let mut ctx = None;
+        frames.run(Vec::new(), |ui| ctx = Some(ui.ctx().clone()));
+        let ctx = ctx.expect("a context");
+        let mut heard = |window: &MyLightsUi, events| {
+            let mut heard = false;
+            frames.run(events, |ui| heard |= window.escape_pressed(ui.ctx()));
+            heard
+        };
+        assert!(heard(&window, press()));
+        window.escape_taken(&ctx, true);
+        assert!(!heard(&window, press()), "taken by a menu");
+        for _ in 0..3 {
+            assert!(!heard(&window, Vec::new()));
+        }
+        assert!(heard(&window, press()), "the next press");
+        window.escape_taken(&ctx, false);
+        assert!(heard(&window, press()), "My Lights' own turn");
     }
 
     #[test]

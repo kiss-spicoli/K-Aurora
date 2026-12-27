@@ -3693,14 +3693,16 @@ LUT_3D_SIZE {n}
 
     /// Escape leaves the full-frame view, then brings the free camera back,
     /// instead of resetting the camera. In the viewfinder: a menu open
-    /// closes, then the selection, Edit and the inventory over the picture,
-    /// the free camera comes
-    /// back, the first person view ends, then the photo mode closes.
+    /// closes, then the edit of a My Light, the selection, Edit and the
+    /// inventory over the picture, the free camera comes back, the first
+    /// person view ends, then the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
         if self.photo_edit_asks() {
+            self.my_lights_ui.escape_taken(&self.egui_ctx, true);
             return true;
         }
         if self.viewfinder_on() {
+            self.my_lights_ui.escape_taken(&self.egui_ctx, true);
             let v = &mut self.snapshots.vf;
             if v.countdown.is_some() {
                 v.countdown = None;
@@ -3720,6 +3722,7 @@ LUT_3D_SIZE {n}
                 v.light = false;
             } else if self.my_lights_ui.holds_escape(&self.egui_ctx) {
                 // My Lights' handles or question end with it, as drawn
+                self.my_lights_ui.escape_taken(&self.egui_ctx, false);
             } else if self.photo_edit_escape() {
                 // Edit's own steps, or the selection's
             } else if self.snapshots.inventory_over.escape() {
