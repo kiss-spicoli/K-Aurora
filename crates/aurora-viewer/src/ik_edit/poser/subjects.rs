@@ -224,7 +224,7 @@ impl Editor {
                     self.poser.holding.insert(subject, Some(session.pose.clone()));
                     self.poser.sessions.insert(subject, session);
                     match model {
-                        Some(model) => self.poser.anchored.insert(subject, model),
+                        Some(model) => self.poser.anchored.insert(subject, (model, world.standin_lifted(&subject))),
                         None => self.poser.anchored.remove(&subject),
                     };
                 }
@@ -305,19 +305,20 @@ impl Editor {
             let Some(model) = Frame::subject(world, *id).map(|f| f.model) else {
                 continue;
             };
-            let Some(was) = self.poser.anchored.insert(*id, model) else {
+            let now = (model, world.standin_lifted(id));
+            let Some(was) = self.poser.anchored.insert(*id, now) else {
                 continue;
             };
-            if was == model {
+            let Some(by) = carried(was, now) else {
                 continue;
-            }
+            };
             let unchanged = self
                 .poser
                 .holding
                 .get(id)
                 .and_then(Option::as_ref)
                 .is_some_and(|p| Arc::ptr_eq(p, &session.pose));
-            session.move_locks(model * was.inverse());
+            session.move_locks(by);
             if unchanged {
                 self.poser.holding.insert(*id, Some(session.pose.clone()));
             }
@@ -1135,4 +1136,15 @@ fn person_row(
         row
     };
     (row.clicked() && !on_button, clicked_button)
+}
+
+/// What locks placed at `was` (the stand-in's frame, and what dressing had
+/// raised it by) move by at `now`. A taller or shorter body moves its root to
+/// keep the feet down, so that part is not theirs: they stay on the floor.
+pub(super) fn carried(was: (Mat4, f32), now: (Mat4, f32)) -> Option<Mat4> {
+    if was == now {
+        return None;
+    }
+    let by = Mat4::from_translation(Vec3::Z * (was.1 - now.1)) * now.0 * was.0.inverse();
+    (!by.abs_diff_eq(Mat4::IDENTITY, 1e-4)).then_some(by)
 }

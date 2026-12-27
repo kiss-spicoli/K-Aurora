@@ -214,7 +214,7 @@ pub(super) struct State {
     /// the pose it opened on, so that selecting alone holds nothing).
     holding: HashMap<Uuid, Option<Arc<SubjectPose>>>,
     /// Where each stand-in posed here stood when its locks were last placed.
-    anchored: HashMap<Uuid, Mat4>,
+    anchored: HashMap<Uuid, (Mat4, f32)>,
     /// What the stand-ins are to hold, for the app (None: nothing any more).
     held_out: Vec<(Uuid, Option<crate::world::standins::held::HeldPose>)>,
     subject_names: HashMap<Uuid, String>,

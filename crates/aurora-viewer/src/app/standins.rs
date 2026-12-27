@@ -862,7 +862,7 @@ impl App {
             if menu::item_if(ui, p, "x", aurora_i18n::tr!("standin-menu-clear-pose"), held) {
                 chosen = Some(MenuAction::ClearPose);
             }
-            if menu::item_if(ui, p, "arrow-back-up", aurora_i18n::tr!("standin-menu-reset-pose"), here) {
+            if menu::item_if(ui, p, "restore", aurora_i18n::tr!("standin-menu-reset-pose"), here) {
                 chosen = Some(MenuAction::ResetPose);
             }
             menu::separator(ui, p);

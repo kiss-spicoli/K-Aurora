@@ -4873,6 +4873,16 @@ fn drawn_at(rig: &Rig, session: &data::Session, model: Mat4) -> Vec<Vec3> {
 }
 
 #[test]
+fn a_standins_locks_stay_down_when_dressing_lifts_its_root() {
+    let at = |z: f32| Mat4::from_translation(Vec3::new(1.0, 2.0, z));
+    // dressed taller: the root rose, the locks do not
+    assert_eq!(subjects::carried((at(10.0), 0.0), (at(10.3), 0.3)), None);
+    // moved up and dressed at once: only the move carries them
+    let by = subjects::carried((at(10.0), 0.0), (at(12.3), 0.3)).expect("moved");
+    assert!(by.transform_point3(Vec3::ZERO).distance(Vec3::Z * 2.0) < 1e-4);
+}
+
+#[test]
 fn a_standins_locked_hands_and_feet_are_kept_with_its_pose() {
     let lib = AvatarLibrary::load();
     let rig = &lib.rig;
