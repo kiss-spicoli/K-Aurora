@@ -71,8 +71,8 @@ pub enum ParcelChoice {
 /// LLFloaterEnvironmentAdjust slider scales.
 const SLIDER_SCALE_SUN_AMBIENT: f32 = 3.0;
 const SLIDER_SCALE_BLUE_HORIZON_DENSITY: f32 = 2.0;
-const SLIDER_SCALE_GLOW_R: f32 = 20.0;
-const SLIDER_SCALE_GLOW_B: f32 = -5.0;
+pub(crate) const SLIDER_SCALE_GLOW_R: f32 = 20.0;
+pub(crate) const SLIDER_SCALE_GLOW_B: f32 = -5.0;
 /// F_APPROXIMATELY_ZERO (llmath.h).
 const APPROXIMATELY_ZERO: f32 = 0.00001;
 

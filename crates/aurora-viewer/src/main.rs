@@ -48,6 +48,7 @@ mod credentials;
 mod cursors;
 mod deep_profile;
 mod demo;
+mod demo_control;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
 mod destination_guide;
