@@ -98,7 +98,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, store: &Store, state: 
     }
     ui.label(state.reference.name());
     crate::ui::environment::unkept_warning(ui, p, state.unkept);
-    ui.weak(aurora_i18n::tr!("looks-reference-hint"));
+    ui.weak(aurora_i18n::tr!("looks-reference-keeps"));
     ui.add_space(8.0);
     widgets::divider(ui, p);
 

@@ -940,6 +940,23 @@ mod tests {
     }
 
     #[test]
+    fn what_is_live_is_in_no_shared_look() {
+        let map = |value: serde_json::Value| value.as_object().cloned().unwrap_or_default();
+        let base = map(serde_json::json!({ "exposure": 1.0, "reduce_motion": false }));
+        let values = map(serde_json::json!({ "exposure": 1.5, "reduce_motion": true }));
+        assert_eq!(differences::between(&base, &values), map(serde_json::json!({ "exposure": 1.5 })));
+    }
+
+    #[test]
+    fn a_whole_value_stated_keeps_what_is_live_in_it() {
+        let map = |value: serde_json::Value| value.as_object().cloned().unwrap_or_default();
+        let from = map(serde_json::json!({ "autotune": { "keep_continuous": true, "impostor_distance": 64.0 } }));
+        let mut look = map(serde_json::json!({ "autotune": { "keep_continuous": false, "impostor_distance": 8.0 } }));
+        fixed::leave_unnamed(&mut look, &from, &["autotune"]);
+        assert_eq!(look.get("autotune"), from.get("autotune"));
+    }
+
+    #[test]
     fn a_comparison_lists_nothing_that_is_live() {
         let (s, mut store) = (Settings::default(), memory());
         let differences = serde_json::json!({ "exposure": 1.5, "reduce_motion": true });

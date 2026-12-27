@@ -252,6 +252,8 @@ pub(super) fn leave_unnamed(look: &mut Map<String, Value>, from: &Map<String, Va
     for path in stated.iter().filter(|path| !live(path)) {
         set(look, path, at(&was, path));
     }
+    // a file may state a whole value that holds what is live
+    copy(look, from, LIVE);
 }
 
 #[cfg(test)]
