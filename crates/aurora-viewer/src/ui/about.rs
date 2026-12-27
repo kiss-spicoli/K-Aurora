@@ -79,8 +79,17 @@ fn reference_text<'a>(version: u32, skipped: &[&'a str], text: impl Fn(&'a str) 
     if skipped.is_empty() {
         return version.to_string();
     }
-    let names = skipped.iter().map(|k| text(k)).collect::<Vec<_>>().join(", ");
-    format!("{version}; {}: {names}", text("reference-not-done"))
+    let names = skipped
+        .iter()
+        .map(|k| text(k))
+        .collect::<Vec<_>>()
+        .join(text("reference-list-separator"));
+    format!(
+        "{version}{}{}{}{names}",
+        text("reference-clause-separator"),
+        text("reference-not-done"),
+        text("reference-label-separator")
+    )
 }
 
 /// One line of information: the key of its label, and its value.

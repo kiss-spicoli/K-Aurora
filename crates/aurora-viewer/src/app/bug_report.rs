@@ -67,21 +67,6 @@ impl App {
                 true,
             ),
             Field::new("bug-language", "Viewer language", aurora_i18n::language(), true),
-            // (empty while it is off, and an empty field is not written)
-            Field::new(
-                "looks-reference",
-                "Calibration Reference",
-                if crate::looks::reference_on(s) {
-                    crate::ui::about::Value::Reference {
-                        version: crate::looks::REFERENCE_VERSION,
-                        skipped: App::reference_skipped(renderer),
-                    }
-                    .english()
-                } else {
-                    String::new()
-                },
-                true,
-            ),
             Field::new(
                 "bug-duration",
                 "Session duration",
@@ -89,6 +74,14 @@ impl App {
                 true,
             ),
         ];
+        // (no field while it is off: the form lists every field it has)
+        if crate::looks::reference_on(s) {
+            let value = crate::ui::about::Value::Reference {
+                version: crate::looks::REFERENCE_VERSION,
+                skipped: App::reference_skipped(renderer),
+            };
+            fields.push(Field::new("looks-reference", "Calibration Reference", value.english(), true));
+        }
         if let Some(graphics) = fields.iter_mut().find(|field| field.label == "bug-graphics") {
             graphics.details = vec![
                 ("common-draw-distance", format!("{} m", s.draw_distance)),

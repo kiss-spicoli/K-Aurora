@@ -18697,3 +18697,7 @@ reference-changed-title = La vue n’est plus la référence d’étalonnage
 reference-changed-photo = La qualité photo a démarré et modifie les réglages graphiques.
 reference-changed-autotune = La fréquence d’images cible a démarré et modifie les réglages graphiques.
 reference-changed-stepping = La distance d’affichage progressive a démarré et modifie la distance d’affichage.
+reference-list-separator = {", "}
+reference-clause-separator = {" ; "}
+reference-label-separator = {" : "}
+reference-sentence-separator = {" "}

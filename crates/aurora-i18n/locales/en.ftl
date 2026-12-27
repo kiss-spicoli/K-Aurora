@@ -18682,3 +18682,7 @@ reference-changed-title = The view is no longer the Calibration Reference
 reference-changed-photo = Photo quality has started and changes graphics settings.
 reference-changed-autotune = Target frame rate has started and changes graphics settings.
 reference-changed-stepping = Progressive draw distance has started and changes the draw distance.
+reference-list-separator = {", "}
+reference-clause-separator = {"; "}
+reference-label-separator = {": "}
+reference-sentence-separator = {" "}

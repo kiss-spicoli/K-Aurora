@@ -5,6 +5,7 @@
 //! report.
 
 use super::*;
+use crate::settings::autotune::Tuned;
 use crate::ui::widgets;
 use std::sync::LazyLock;
 
@@ -142,14 +143,21 @@ impl Tracker {
 }
 
 fn names(keys: &[&'static str]) -> String {
-    keys.iter().map(|k| aurora_i18n::text(k)).collect::<Vec<_>>().join(", ")
+    let separator = aurora_i18n::text("reference-list-separator");
+    keys.iter().map(|k| aurora_i18n::text(k)).collect::<Vec<_>>().join(separator)
+}
+
+/// Does Autotune hold a value of its own on screen? One that only measures,
+/// or finds its target met, leaves the view as it was.
+fn autotune_changes(s: &crate::settings::Settings) -> bool {
+    s.autotune_hold.as_ref().is_some_and(|h| h.shown(s) != Tuned::read(s))
 }
 
 impl App {
     fn reference_holding(&self) -> [bool; 3] {
         [
             self.settings.photo_held.is_some(),
-            self.autotune.tuner.is_some() || self.settings.autotune_hold.is_some(),
+            autotune_changes(&self.settings),
             self.settings.draw_stepping.is_some(),
         ]
     }
@@ -171,7 +179,8 @@ impl App {
                     let lacking = Self::reference_skipped(renderer);
                     if !lacking.is_empty() {
                         let settings = names(&lacking);
-                        body = format!("{body} {}", aurora_i18n::tr!("reference-on-skipped", settings = settings));
+                        let space = aurora_i18n::text("reference-sentence-separator");
+                        body = format!("{body}{space}{}", aurora_i18n::tr!("reference-on-skipped", settings = settings));
                     }
                     (aurora_i18n::tr!("reference-on-title", version = version).to_string(), body)
                 }
@@ -207,11 +216,19 @@ impl App {
             .zip(holding)
             .filter_map(|(h, is)| is.then_some(h.name()))
             .collect();
-        let work = crate::ui::layout::work_area(ctx);
+        // at the top's middle: windows open at the sides. The full-frame
+        // photo view has no bars, and the sign takes no press there
+        let room = if opens {
+            crate::ui::layout::work_area(ctx)
+        } else {
+            ctx.content_rect()
+        };
         let mut pressed = false;
         egui::Area::new(egui::Id::unique("reference_sign"))
-            .fixed_pos(work.left_top() + egui::vec2(8.0, 8.0))
+            .pivot(egui::Align2::CENTER_TOP)
+            .fixed_pos(room.center_top() + egui::vec2(0.0, 8.0))
             .order(egui::Order::Middle)
+            .interactable(opens)
             .show(ctx, |ui| {
                 let shown = widgets::overlay(ui, p, egui::Margin::symmetric(10, 6), |ui| {
                     let version = crate::looks::REFERENCE_VERSION;
@@ -304,6 +321,20 @@ mod tests {
         );
         assert!(t.update(true, [false; 3]).is_empty());
         assert_eq!(t.update(true, photo), [Event::Started(Holder::PhotoQuality)]);
+    }
+
+    #[test]
+    fn autotune_counts_only_while_a_value_of_its_own_is_on_screen() {
+        let mut s = crate::settings::Settings::default();
+        assert!(!autotune_changes(&s));
+        let mut hold = crate::settings::autotune::Hold::new(&s);
+        s.autotune_hold = Some(hold);
+        assert!(!autotune_changes(&s));
+        let mut lower = Tuned::read(&s);
+        lower.draw_distance -= 32.0;
+        hold.write(&mut s, lower);
+        s.autotune_hold = Some(hold);
+        assert!(autotune_changes(&s));
     }
 
     #[test]
