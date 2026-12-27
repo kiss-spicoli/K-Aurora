@@ -539,6 +539,11 @@ impl EnvironmentUi {
             // without a local sky the one shown is edited, and becomes the
             // local one at the first change: the distances work without
             // leaving the shared environment
+            // a photo light chosen is what the user sees: it becomes the sky
+            // edited here, before its values are shown
+            if !eep.photo_choice().is_empty() {
+                eep.capture_personal();
+            }
             let local = eep.personal_sky();
             let mut s = local.unwrap_or_else(|| eep.shown_sky());
             let before = s;

@@ -16043,10 +16043,15 @@ impl App {
                 .frame(self.settings.own_draw_distance(), self.band_finder.edges())
                 // Show bands colours the window, never a film
                 .map(|mut frame| {
-                    frame.light = bands.light(
-                        &sky_frame,
-                        crate::world::env::colored_ambient_now(self.settings.colored_sky_ambient),
-                    );
+                    // not while @setenv holds the light, nor under the avatar
+                    // studio's own lighting (neither is the sky's)
+                    let studio = studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio;
+                    if !self.world.rlva.has("setenv") && !studio {
+                        frame.light = bands.light(
+                            &sky_frame,
+                            crate::world::env::colored_ambient_now(self.settings.colored_sky_ambient),
+                        );
+                    }
                     let mut bands = frame;
                     bands.show &= self.director.recording.is_none();
                     bands
