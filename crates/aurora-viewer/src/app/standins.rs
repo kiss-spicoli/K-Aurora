@@ -2,6 +2,7 @@
 //! command, the camera and the network hold that go with it, and the offline
 //! scenario `AURORA_DEMO_STANDINS`. Aurora's own.
 
+use crate::ui::inventory::InvAction;
 use glam::Vec3;
 use uuid::Uuid;
 
@@ -61,6 +62,25 @@ enum MenuAction {
     ClearPose,
     ResetPose,
     Delete,
+}
+
+/// Of the local plays among `actions`, only the last stays.
+fn keep_last_local_play(actions: &mut Vec<InvAction>) {
+    fn plays(action: &InvAction) -> bool {
+        match action {
+            InvAction::Animation { local, start, .. } => *local && *start,
+            InvAction::Panel { action, .. } => plays(action),
+            _ => false,
+        }
+    }
+    let mut later = actions.iter().filter(|a| plays(a)).count();
+    actions.retain(|a| {
+        if !plays(a) {
+            return true;
+        }
+        later -= 1;
+        later == 0
+    });
 }
 
 #[derive(Default)]
@@ -737,15 +757,22 @@ impl App {
         }
     }
 
+    /// A stand-in plays one animation at a time: of several chosen at once
+    /// only the last is asked of it, so that none counts as shown unseen.
+    pub(super) fn standin_one_play(&self, actions: &mut Vec<InvAction>) {
+        if self.world.adopted_standin().is_some() {
+            keep_last_local_play(actions);
+        }
+    }
+
     /// Before a play: true when it is only warned of this time, so that
     /// nothing shows before the warning was read. Another play forgets it.
     pub(super) fn standin_play_held_back(&mut self, asset: Uuid, local: bool) -> bool {
-        let choice = self.frame_count;
         if !local {
-            self.world.standin_asked(choice);
+            self.world.standin_take_asked();
             return false;
         }
-        let warning = crate::ik_edit::poser::held_play_held_back(&mut self.world, asset, choice);
+        let warning = crate::ik_edit::poser::held_play_held_back(&mut self.world, asset);
         let held_back = warning.is_some();
         if let Some(warning) = warning {
             self.standin_say(warning);
@@ -1926,5 +1953,24 @@ mod tests {
             (rays[1].0.y - 20.3).abs() < 1e-5 && (rays[2].0.y - 19.7).abs() < 1e-5,
             "one to each side"
         );
+    }
+
+    #[test]
+    fn of_several_local_plays_chosen_at_once_the_last_stays() {
+        let play = |n, local| InvAction::Animation {
+            asset: Uuid::from_u128(n),
+            local,
+            start: true,
+        };
+        let mut actions = vec![play(1, true), play(2, false), play(3, true)];
+        keep_last_local_play(&mut actions);
+        let left: Vec<u128> = actions
+            .iter()
+            .filter_map(|a| match a {
+                InvAction::Animation { asset, .. } => Some(asset.as_u128()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(left, [2, 3]);
     }
 }

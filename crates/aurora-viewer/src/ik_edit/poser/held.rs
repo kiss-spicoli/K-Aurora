@@ -116,16 +116,15 @@ pub(crate) fn play_warning(world: &World, asset: Uuid) -> Option<String> {
 }
 
 /// A play that would end the adopted stand-in's saves is only told of the
-/// first time: what to say instead of playing. None: play it. `choice` is
-/// the same for animations chosen at once.
-pub(crate) fn play_held_back(world: &mut World, asset: Uuid, choice: u64) -> Option<String> {
-    let warned = world.standin_asked(choice).before.contains(&asset);
+/// first time: what to say instead of playing. None: play it.
+pub(crate) fn play_held_back(world: &mut World, asset: Uuid) -> Option<String> {
+    let asked = world.standin_take_asked();
     let id = world.adopted_standin().and_then(|n| world.standin_id(n))?;
-    if warned || rights(world, id) != Rights::Free {
+    if asked == Some(asset) || rights(world, id) != Rights::Free {
         return None;
     }
     let warning = play_warning(world, asset)?;
-    world.standin_asked(choice).now.push(asset);
+    world.standin_set_asked(asset);
     Some(warning)
 }
 

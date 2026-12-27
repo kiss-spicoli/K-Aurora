@@ -24547,7 +24547,7 @@ impl App {
                     "prepare_inventory_marketplace_commands",
                     self.prepare_inventory_marketplace_commands()
                 );
-                let inventory_actions = timed!(
+                let mut inventory_actions = timed!(
                     "inventory::show",
                     ui::inventory::show(
                         &ctx,
@@ -24572,6 +24572,7 @@ impl App {
                         },
                     )
                 );
+                self.standin_one_play(&mut inventory_actions);
                 for ia in inventory_actions {
                     match ia {
                         ui::inventory::InvAction::TeleportLandmark(asset) => a.landmark = Some(asset),
