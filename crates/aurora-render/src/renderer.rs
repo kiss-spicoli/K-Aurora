@@ -18420,6 +18420,7 @@ impl Backend {
         // the distance bands, for the reflected hits the view does not show
         // (rt_reflect.wgsl `hit_band`)
         let traced_bands = [main.band_edges, main.band_near, main.band_mid, main.band_far];
+        let fu_band_water = main.band_water;
         // the lying snow, where the traced rays land (rt_snow.wgsl): what
         // the view's pixels take it from
         let fu_snow = {
@@ -23877,6 +23878,13 @@ impl Backend {
                 scale: post.exposure,
                 bands: traced_bands,
                 view_from_clip: f.proj.inverse(),
+                band_water: fu_band_water,
+                water: f
+                    .view
+                    .z_axis
+                    .truncate()
+                    .extend(if f.hide_water { 0.0 } else { f.camera_pos.z - camera_water_level })
+                    .to_array(),
             },
             &self.post_buffer,
             POST_AUTO_EXPOSURE_OFFSET,
