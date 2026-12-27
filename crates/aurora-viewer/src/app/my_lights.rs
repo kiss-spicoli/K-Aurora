@@ -103,13 +103,8 @@ impl App {
         let capturing_interface = self.snapshots.capturing.is_some_and(|c| c.interface);
         if self.panels.my_lights {
             // no bars here: its room is the whole window, but for the
-            // viewfinder's dock, whose shutter it must not cover
-            let mut room = ctx.content_rect();
-            if self.viewfinder_on() {
-                room.max.x -= ui::viewfinder::DOCK_ROOM;
-            }
-            ui::layout::set_work_area(ctx, room);
-            ui::layout::set_move_area(ctx, room);
+            // viewfinder's dock, in one column or two
+            self.photo_windows_room(ctx);
         }
         self.my_lights_ui.over_viewfinder = true;
         let live = !self.photo_is_held() && !capturing_interface;
