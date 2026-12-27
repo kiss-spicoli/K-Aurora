@@ -538,6 +538,9 @@ impl App {
             return;
         }
         if destination == Destination::Inventory {
+            if self.photo_held_refusal("UploadAsset") {
+                return;
+            }
             // (its price follows its size: photo_inventory_view)
             self.snapshots.reel.pending = Some((id, (w, h, rgba)));
             let view = self.photo_inventory_view(window);
@@ -560,7 +563,7 @@ impl App {
         match destination {
             Destination::Disk => self.photo_save_pixels((w, h), rgba, cutout),
             Destination::Email => {
-                if !self.photo_held_refusal(aurora_net::hold::WebUse::Postcard) {
+                if !self.photo_held_refusal("Postcard") {
                     self.photo_postcard((w, h), rgba, cutout);
                 }
             }
@@ -644,6 +647,9 @@ impl App {
     /// The photo's uploaded texture becomes our profile picture, and our
     /// profile shows it.
     pub(super) fn photo_reel_apply(&mut self, id: u64) {
+        if self.photo_held_refusal("UpdateProfile") {
+            return;
+        }
         let asset = self
             .snapshots
             .reel

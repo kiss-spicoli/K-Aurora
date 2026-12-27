@@ -63,14 +63,10 @@ pub fn allowed_while_held(cmd: &NetCommand) -> bool {
 /// `web_guard.rs` lists them all.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WebUse {
-    /// A snapshot posted to the web profile.
-    ProfileUpload,
     /// The region told that a media face shows another page.
     MediaNavigate,
     /// Mouse, wheel or keys into a media face.
     MediaInput,
-    /// A photo emailed in the avatar's name, with its position.
-    Postcard,
 }
 
 /// The controls sent while held: standing still, looking where it looked.
@@ -204,11 +200,11 @@ mod tests {
     #[test]
     fn held_gate_refuses_each_web_use_and_reports_it_once() {
         let gate = Gate::default();
-        let uses = [WebUse::ProfileUpload, WebUse::MediaNavigate, WebUse::MediaInput, WebUse::Postcard];
+        let uses = [WebUse::MediaNavigate, WebUse::MediaInput];
         assert!(uses.iter().all(|&u| gate.pass_web(u)));
         gate.hold();
         assert!(uses.iter().all(|&u| !gate.pass_web(u) && !gate.pass_web(u)));
-        assert_eq!(gate.take_dropped(), ["ProfileUpload", "MediaNavigate", "MediaInput", "Postcard"]);
+        assert_eq!(gate.take_dropped(), ["MediaNavigate", "MediaInput"]);
         gate.release();
         assert!(uses.iter().all(|&u| gate.pass_web(u)));
     }

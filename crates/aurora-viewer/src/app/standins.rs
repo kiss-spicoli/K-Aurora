@@ -153,7 +153,7 @@ fn refusal(r: Refusal) -> &'static str {
 }
 
 impl App {
-    fn standin_say(&mut self, text: impl Into<String>) {
+    pub(super) fn standin_say(&mut self, text: impl Into<String>) {
         let text = text.into();
         // the full frame hides the chat
         if self.photo_full_frame() {

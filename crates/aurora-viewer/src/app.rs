@@ -3542,10 +3542,10 @@ impl App {
             crate::demo::sim_extras::moderate(target, mute, &peers);
             return;
         }
-        // a stand-in's hold drops the request (and says so), and teleports
-        // wait for its answer: let them go
+        // a stand-in's hold would drop the request, and teleports wait for
+        // its answer: say so at every try and let them go
         if self.net.held() && matches!(cmd, NetCommand::SetMaturityPreference(_)) {
-            self.net.send(cmd);
+            self.standin_say(aurora_i18n::tr!("standin-not-sent", action = "SetMaturityPreference"));
             self.world.maturity_not_asked();
             return;
         }

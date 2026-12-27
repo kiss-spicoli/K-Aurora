@@ -26,7 +26,7 @@ const KNOWN: &[(&str, usize, &str)] = &[
     ("aurora-net/src/login.rs", 1, "login: nobody is adopted yet"),
     ("aurora-net/src/outfits.rs", 5, "command hold"),
     ("aurora-net/src/outfits/categories.rs", 2, "command hold"),
-    ("aurora-net/src/postcard.rs", 2, "pass_web(Postcard), in app/snapshot.rs"),
+    ("aurora-net/src/postcard.rs", 2, "photo_held_refusal, in app/snapshot.rs"),
     ("aurora-net/src/scripts.rs", 2, "command hold"),
     ("aurora-net/src/scripts/experiences.rs", 1, "command hold"),
     // among them UpdateAgentInformation, the maturity preference, made for
@@ -74,11 +74,7 @@ const KNOWN: &[(&str, usize, &str)] = &[
     ("aurora-viewer/src/scene/legacy_mat.rs", 1, "read"),
     ("aurora-viewer/src/scene/mesh_pack.rs", 2, "the disk cache, not the web"),
     ("aurora-viewer/src/scene/texture_pack.rs", 3, "the disk cache, not the web"),
-    (
-        "aurora-viewer/src/snapshot/profile.rs",
-        1,
-        "pass_web(ProfileUpload), in app/snapshot.rs",
-    ),
+    ("aurora-viewer/src/snapshot/profile.rs", 1, "photo_held_refusal, in app/snapshot.rs"),
     (
         "aurora-voice/src/session.rs",
         5,
