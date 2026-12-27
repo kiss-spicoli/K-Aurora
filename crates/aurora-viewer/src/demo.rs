@@ -393,6 +393,8 @@ pub mod search;
 /// A seat deleted under the resident sitting on it (AURORA_DEMO_SEAT_KILL).
 #[path = "demo_seat_kill.rs"]
 pub mod seat_kill;
+#[path = "demo_see_through.rs"]
+pub mod see_through;
 /// A contact set's own online notices and automatic responses
 /// (AURORA_DEMO_SET_NOTICES).
 #[path = "demo_set_notices.rs"]
@@ -8396,6 +8398,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(dome::events());
     ev.extend(plants::events());
     ev.extend(blend_shadows::events());
+    ev.extend(see_through::events());
     ev.extend(soft_blend::events());
     ev.extend(soft_shadows::events());
     ev.extend(lamp_rows::events());
@@ -11601,6 +11604,9 @@ pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
     }
     if let Some(pane) = blend_shadows::texture(id) {
         return Some(pane);
+    }
+    if let Some(board) = see_through::texture(id) {
+        return Some(board);
     }
     if let Some(glass) = soft_blend::texture(id) {
         return Some(glass);
