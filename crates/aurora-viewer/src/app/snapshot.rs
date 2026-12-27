@@ -1684,6 +1684,9 @@ impl App {
             self.snapshots.say(aurora_i18n::tr!("photo-email-unavailable").to_owned(), true);
             return;
         }
+        if !self.net.pass_web(aurora_net::hold::WebUse::Postcard) {
+            return;
+        }
         self.snapshots.reel.start(size, &rgba, cutout, &self.world.agent_id);
         let postcard = self.photo_postcard_fields();
         let quality = self.settings.snapshot.jpeg_quality;

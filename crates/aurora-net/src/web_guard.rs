@@ -9,6 +9,11 @@ const KNOWN: &[(&str, usize, &str)] = &[
     ("aurora-net/src/abuse_report.rs", 4, "command hold"),
     ("aurora-net/src/bridge.rs", 1, "command hold"),
     ("aurora-net/src/bridge/query.rs", 1, "command hold"),
+    (
+        "aurora-net/src/caps.rs",
+        6,
+        "the helpers, counted where they are called; the seed and event queue are reads",
+    ),
     ("aurora-net/src/currency.rs", 1, "command hold"),
     ("aurora-net/src/experience.rs", 3, "command hold"),
     ("aurora-net/src/home.rs", 1, "command hold"),
@@ -21,7 +26,7 @@ const KNOWN: &[(&str, usize, &str)] = &[
     ("aurora-net/src/login.rs", 1, "login: nobody is adopted yet"),
     ("aurora-net/src/outfits.rs", 5, "command hold"),
     ("aurora-net/src/outfits/categories.rs", 2, "command hold"),
-    ("aurora-net/src/postcard.rs", 2, "command hold"),
+    ("aurora-net/src/postcard.rs", 2, "pass_web(Postcard), in app/snapshot.rs"),
     ("aurora-net/src/scripts.rs", 2, "command hold"),
     ("aurora-net/src/scripts/experiences.rs", 1, "command hold"),
     // among them UpdateAgentInformation, the maturity preference, made for
@@ -34,6 +39,7 @@ const KNOWN: &[(&str, usize, &str)] = &[
         14,
         "command hold; reads; arrival upkeep; the appearance is of what is already worn",
     ),
+    ("aurora-net/src/session/build_cmds.rs", 1, "command hold"),
     ("aurora-net/src/session/estate.rs", 3, "command hold"),
     (
         "aurora-net/src/session/render_info_net.rs",
@@ -42,7 +48,11 @@ const KNOWN: &[(&str, usize, &str)] = &[
     ),
     ("aurora-net/src/session/sim_requests.rs", 2, "command hold"),
     ("aurora-net/src/session/slm_net.rs", 3, "command hold"),
-    ("aurora-net/src/session/wearable_save.rs", 2, "command hold"),
+    (
+        "aurora-net/src/session/wearable_save.rs",
+        2,
+        "command hold; a save accepted before adopting finishes",
+    ),
     ("aurora-net/src/session_chat_service.rs", 1, "command hold"),
     ("aurora-net/src/session_groups.rs", 3, "command hold"),
     ("aurora-net/src/session_land.rs", 5, "command hold; parcel lookups are reads"),
@@ -53,6 +63,11 @@ const KNOWN: &[(&str, usize, &str)] = &[
     ("aurora-viewer/src/bug_report/github.rs", 2, "acts for the user, not the avatar"),
     ("aurora-viewer/src/crash/github.rs", 2, "acts for the user, not the avatar"),
     ("aurora-viewer/src/credentials.rs", 1, "the password store, not the web"),
+    (
+        "aurora-viewer/src/gif_search.rs",
+        1,
+        "tells the GIF service of a send; acts for the user",
+    ),
     ("aurora-viewer/src/media/entry.rs", 1, "read"),
     ("aurora-viewer/src/media/openid.rs", 1, "login: nobody is adopted yet"),
     ("aurora-viewer/src/media/update.rs", 1, "pass_web(MediaNavigate)"),
@@ -64,12 +79,21 @@ const KNOWN: &[(&str, usize, &str)] = &[
         1,
         "pass_web(ProfileUpload), in app/snapshot.rs",
     ),
-    ("aurora-voice/src/session.rs", 5, "mic off and our own position while adopted"),
+    (
+        "aurora-voice/src/session.rs",
+        5,
+        "mic off and our own position while adopted; the connection is still set up and closed",
+    ),
 ];
 
 fn sends(line: &str) -> bool {
     let line = line.trim();
-    if line.starts_with("//") || line.contains("(&mut ") || line.contains(" fn ") || line.starts_with("fn ") {
+    if line.starts_with("//")
+        || line.contains("(&mut ")
+        || line.contains("fn post_llsd")
+        || line.contains("fn send_cap_body")
+        || line.contains("fn request_llsd")
+    {
         return false;
     }
     [
@@ -85,10 +109,32 @@ fn sends(line: &str) -> bool {
         "post_llsd(",
         "post_llsd_as(",
         "send_cap_body(",
+        "request_llsd(",
     ]
     .iter()
     .chain(["Method::POST", "Method::PUT", "Method::PATCH", "Method::DELETE"].iter())
     .any(|p| line.contains(p))
+}
+
+/// The file without its top-level test modules, wherever they stand.
+fn shipped(text: &str) -> String {
+    let mut kept = String::new();
+    let mut lines = text.lines();
+    while let Some(line) = lines.next() {
+        if line != "#[cfg(test)]" {
+            kept.push_str(line);
+            kept.push('\n');
+            continue;
+        }
+        let Some(item) = lines.next() else { break };
+        if !["mod ", "pub mod ", "pub(crate) mod "].iter().any(|head| item.starts_with(head)) {
+            kept.push_str(item);
+            kept.push('\n');
+        } else if !item.ends_with(';') {
+            lines.by_ref().take_while(|l| *l != "}").for_each(drop);
+        }
+    }
+    kept
 }
 
 fn scan(folder: &Path, crates: &Path, found: &mut Vec<(String, usize)>) {
@@ -102,10 +148,7 @@ fn scan(folder: &Path, crates: &Path, found: &mut Vec<(String, usize)>) {
             scan(&path, crates, found);
         } else if name.ends_with(".rs") {
             let text = std::fs::read_to_string(&path).expect("readable").replace('\r', "");
-            // up to its test module
-            let code = ["mod ", "pub mod ", "pub(crate) mod "].iter().fold(text.as_str(), |code, head| {
-                code.split(&format!("\n#[cfg(test)]\n{head}")).next().unwrap_or_default()
-            });
+            let code = shipped(&text);
             let count = code.lines().filter(|l| sends(l)).count();
             if count > 0 {
                 let file = path.strip_prefix(crates).expect("inside").to_string_lossy().replace('\\', "/");

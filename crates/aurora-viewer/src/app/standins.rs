@@ -18,6 +18,8 @@ use crate::world::standins::{Change, Refusal, STAND};
 /// How far a stand-in steps up (m above its feet), and how far ahead it
 /// looks for the next tread.
 const STEP_UP: f32 = 0.5;
+/// How long a message stays over the photo mode's full frame (s).
+const NOTE_SECONDS: f64 = 12.0;
 const STRIDE: f32 = 0.3;
 /// The line a walking stand-in feels ahead of it, from its feet up and
 /// forward at this angle (degrees) for the height of its body: the front of
@@ -90,6 +92,8 @@ pub(super) struct StandInSession {
     /// What it holds, and the time since it was last compared.
     saved: Option<store::Saved>,
     since_save: f32,
+    /// Messages shown over the full frame, with their time.
+    over_photo: Vec<(f64, String)>,
     /// Said already that one waits for our outfit.
     waiting_said: bool,
     /// Their outfits on disk.
@@ -153,7 +157,8 @@ impl App {
         let text = text.into();
         // the full frame hides the chat
         if self.photo_full_frame() {
-            self.photo_inventory_line(text.clone());
+            let now = self.egui_ctx.input(|i| i.time);
+            self.standins.over_photo.push((now, text.clone()));
         }
         self.world.system_message(text);
     }
@@ -846,6 +851,27 @@ impl App {
         self.standin_menu_window(ctx, p);
         self.standin_rename_window(ctx, p);
         self.standin_hover_window(ctx, p);
+    }
+
+    /// What stand-ins said lately, over the photo mode's full frame.
+    pub(super) fn standin_notes_over_photo(&mut self, ctx: &egui::Context) {
+        let now = ctx.input(|i| i.time);
+        self.standins.over_photo.retain(|(at, _)| now - at < NOTE_SECONDS);
+        if self.standins.over_photo.is_empty() {
+            return;
+        }
+        egui::Area::new(egui::Id::unique("standin-notes-over-photo"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, [0.0, 64.0])
+            .interactable(false)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(480.0);
+                    for (_, text) in &self.standins.over_photo {
+                        ui.label(text);
+                    }
+                });
+            });
     }
 
     fn standin_menu_window(&mut self, ctx: &egui::Context, p: &Palette) {
