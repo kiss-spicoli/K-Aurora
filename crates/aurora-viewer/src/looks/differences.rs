@@ -355,8 +355,9 @@ pub(super) fn of_older(base: &Map<String, Value>, values: &Map<String, Value>) -
 pub(super) fn between(base: &Map<String, Value>, values: &Map<String, Value>) -> Map<String, Value> {
     let (mut base, mut values) = (base.clone(), values.clone());
     drop_own_filters(&mut values);
-    // gone before comparing: a value stored whole holds none of them
-    for path in STILL.iter().chain(PRIVATE) {
+    // gone before comparing: a value stored whole holds none of them, and no
+    // look states what is live
+    for path in STILL.iter().chain(PRIVATE).chain(super::fixed::LIVE) {
         set(&mut base, path, None);
         set(&mut values, path, None);
     }

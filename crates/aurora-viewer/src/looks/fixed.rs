@@ -7,7 +7,8 @@ use super::differences::{at, set, under};
 use serde_json::{Map, Value};
 
 /// The settings and members of version 1 of the Reference. One joins or
-/// leaves only with two pictures that show why, and the version goes up.
+/// leaves only with two pictures that show why, and the version goes up (from
+/// the first release on: version 1 may still be settled).
 pub(crate) const FIXED: &[&str] = &[
     // image
     "exposure",

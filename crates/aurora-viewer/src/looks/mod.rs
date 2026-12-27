@@ -940,6 +940,23 @@ mod tests {
     }
 
     #[test]
+    fn a_comparison_lists_nothing_that_is_live() {
+        let (s, mut store) = (Settings::default(), memory());
+        let differences = serde_json::json!({ "exposure": 1.5, "reduce_motion": true });
+        store.put(LookFile {
+            format: store::FORMAT,
+            name: "Old".to_owned(),
+            base: 1,
+            differences: differences.as_object().cloned().unwrap_or_default(),
+            sky: None,
+            water: None,
+            my_lights_on: None,
+        });
+        let rows = compare(&s, &store, "Old", None).unwrap().rows;
+        assert_eq!(rows.iter().map(|row| row.path.as_str()).collect::<Vec<_>>(), ["exposure"]);
+    }
+
+    #[test]
     fn what_is_live_is_not_taken_from_a_look_that_states_it() {
         let mine = read(&Settings::default());
         let mut look = mine.clone();
