@@ -85,7 +85,7 @@ pub enum Source {
 }
 
 /// The animations the viewer plays on a stand-in by itself.
-fn built_in(animation: Uuid) -> bool {
+pub(crate) fn built_in(animation: Uuid) -> bool {
     animation == ANIM_STAND || animation == ANIM_HOVER || on_the_move(animation)
 }
 
@@ -915,6 +915,28 @@ impl World {
             }
             s.held = pose.map(Arc::new);
         }
+    }
+
+    /// Put a stand-in back as a new one stands: no held pose, nothing played,
+    /// nothing remembered of what it showed. Its picture is taken away, so
+    /// nothing is read from it until it is drawn afresh (the app restarts its
+    /// motions, `Scene::forget_motions`), and a walk's second is given for the
+    /// stand to ease in. False, with nothing changed, when it is not here or
+    /// is on the move.
+    pub fn reset_standin_pose(&mut self, id: &Uuid) -> bool {
+        if self.standin_moving(id) {
+            return false;
+        }
+        let Some(s) = self.standins.list.iter_mut().find(|s| s.id == *id && s.drawn) else {
+            return false;
+        };
+        s.held = None;
+        s.acting = None;
+        s.playing = vec![PlayingAnimation::from_signal(ANIM_STAND, 1, Instant::now(), None)];
+        s.shown_before.clear();
+        s.stopped = Some(Instant::now());
+        self.avatar_poses.remove(id);
+        true
     }
 
     /// The drawn stand-ins that hold a pose.
@@ -2132,9 +2154,33 @@ mod tests {
         assert_eq!(w.new_standin(false), Err(Refusal::NotReady));
     }
 
+    #[test]
+    fn reset_pose_clears_what_was_shown_only_when_it_puts_the_stand_in_back() {
+        let mut w = world();
+        let number = w.new_standin(false).expect("made");
+        let id = w.standin_id(number).expect("listed");
+        w.adopt_standin(number).expect("adopted");
+        let dance = Uuid::from_u128(77);
+        assert!(w.standin_act(dance, true));
+        w.set_standin_held(&id, Some(a_pose()));
+        // away: nothing is changed, and the history stays
+        let index = w.standins.position_of(number).expect("listed");
+        w.standins.list[index].drawn = false;
+        assert!(!w.reset_standin_pose(&id));
+        assert!(w.standin_sources(&id).contains(&Source::Animation(dance)));
+        assert!(w.standin_held(&id).is_some());
+        w.standins.list[index].drawn = true;
+        assert!(w.reset_standin_pose(&id));
+        assert!(w.standin_sources(&id).is_empty(), "{:?}", w.standin_sources(&id));
+        assert!(w.standin_held(&id).is_none() && w.standin_acting(&id).is_none());
+        assert!(!w.avatar_poses.contains_key(&id), "the old picture cannot be taken");
+        assert!(!w.standin_settled(&id));
+    }
+
     fn a_pose() -> held::HeldPose {
         held::HeldPose {
             joints: vec![held::HeldJoint {
+                locked: false,
                 from: None,
                 name: "mHead".into(),
                 rotation: [0.0, 0.0, 0.0, 1.0],
@@ -2217,6 +2263,7 @@ mod tests {
                 .canonical_names
                 .iter()
                 .map(|name| held::HeldJoint {
+                    locked: false,
                     name: name.clone(),
                     rotation: [0.123_456_7, 0.234_567_8, 0.345_678_9, 0.901_234_5],
                     offset: [0.001_234_567, -0.002_345_678, 0.000_345_678],

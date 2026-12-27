@@ -9021,6 +9021,13 @@ impl Scene {
         }
     }
 
+    /// Start `owner` over as one never animated: its motions, what they left
+    /// held and its rest skeleton are made again on the next frame.
+    pub fn forget_motions(&mut self, owner: Uuid) {
+        self.motions.remove(&owner);
+        self.skeletons.remove(&owner);
+    }
+
     /// Note which objects a skeleton is made of (its previous members that
     /// left are forgotten).
     fn note_skeleton_members(&mut self, owner: Uuid, members: &[usize]) {

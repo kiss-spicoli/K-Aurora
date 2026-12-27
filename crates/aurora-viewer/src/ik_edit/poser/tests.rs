@@ -4758,7 +4758,7 @@ fn assert_same_pose(rig: &Rig, a: &SubjectPose, b: &SubjectPose) {
 
 /// A stand-in's session on what it shows, the user having turned `bone`.
 fn posed(rig: &Rig, base: &Arc<crate::scene::anim::SkeletonBase>, shown: SubjectPose, bone: usize, turn: Quat) -> data::Session {
-    let mut session = held::session(rig, base.clone(), None, Some(shown), Rights::Free).unwrap();
+    let mut session = held::session(rig, base.clone(), None, Some(shown), Rights::Free, Mat4::IDENTITY).unwrap();
     let pose = Arc::make_mut(&mut session.pose);
     pose.rotations[bone] = (pose.rotations[bone] * turn).normalize();
     session
@@ -4816,23 +4816,23 @@ fn a_standins_export_never_writes_the_animation_it_was_showing() {
     let head = rig.names["mHead"];
     let turn = Quat::from_rotation_z(0.4);
     // Pose... straight away
-    let fresh = held::session(rig, base.clone(), None, Some(showing(rig, &base)), Rights::Free).unwrap();
+    let fresh = held::session(rig, base.clone(), None, Some(showing(rig, &base)), Rights::Free, Mat4::IDENTITY).unwrap();
     assert_writes_only(rig, &fresh, None);
     // Hold this pose, a restart, then Pose...
-    let mut again = held::session(rig, base.clone(), Some(&stored(rig, &fresh)), None, Rights::Free).unwrap();
+    let mut again = held::session(rig, base.clone(), Some(&stored(rig, &fresh)), None, Rights::Free, Mat4::IDENTITY).unwrap();
     assert_writes_only(rig, &again, None);
     assert!(!Arc::make_mut(&mut again.pose).release_changed(rig), "Also save BVH");
     // the user's own change is written, before and after it is stored
     let edited = posed(rig, &base, showing(rig, &base), head, turn);
     assert_writes_only(rig, &edited, Some((head, turn)));
-    let back = held::session(rig, base.clone(), Some(&stored(rig, &edited)), None, Rights::Free).unwrap();
+    let back = held::session(rig, base.clone(), Some(&stored(rig, &edited)), None, Rights::Free, Mat4::IDENTITY).unwrap();
     assert_writes_only(rig, &back, Some((head, turn)));
     // a pose kept with nothing said of where its joints came from
     let mut bare = stored(rig, &edited);
     bare.joints.iter_mut().for_each(|j| j.from = None);
     assert_writes_only(
         rig,
-        &held::session(rig, base.clone(), Some(&bare), None, Rights::Free).unwrap(),
+        &held::session(rig, base.clone(), Some(&bare), None, Rights::Free, Mat4::IDENTITY).unwrap(),
         None,
     );
 }
@@ -4854,12 +4854,85 @@ fn a_saved_standin_pose_applies_its_changes_on_another_pose() {
     let mut other = showing(rig, &base);
     other.rotations[knee] = Quat::from_rotation_y(0.9);
     other.origin[knee] = other.rotations[knee];
-    let mut destination = held::session(rig, base.clone(), None, Some(other.clone()), Rights::Free).unwrap();
+    let mut destination = held::session(rig, base.clone(), None, Some(other.clone()), Rights::Free, Mat4::IDENTITY).unwrap();
     assert!(document.apply(rig, &mut destination, document::LoadMode::All, Mat4::IDENTITY));
     let mut wanted = other;
     wanted.rotations[head] = (wanted.rotations[head] * turn).normalize();
     assert_same_pose(rig, &destination.pose, &wanted);
     assert!(destination.history(false), "one step back");
+}
+
+/// Where the joints of `session` are drawn on a stand-in standing at `model`.
+fn drawn_at(rig: &Rig, session: &data::Session, model: Mat4) -> Vec<Vec3> {
+    session.pose.matrices(rig, model).iter().map(|m| (model * *m).w_axis.truncate()).collect()
+}
+
+#[test]
+fn a_standins_locked_hands_and_feet_are_kept_with_its_pose() {
+    let lib = AvatarLibrary::load();
+    let rig = &lib.rig;
+    let base = shaped(rig);
+    let limbs = ["mAnkleLeft", "mAnkleRight", "mWristLeft"].map(|n| rig.names[n]);
+    let pelvis = rig.pelvis;
+    let open = |held: &crate::world::standins::held::HeldPose, model: Mat4| {
+        held::session(rig, base.clone(), Some(held), None, Rights::Free, model).unwrap()
+    };
+    let keep = |session: &data::Session, model: Mat4| {
+        let text = serde_json::to_string(&held::keep(rig, session, model).unwrap()).unwrap();
+        serde_json::from_str::<crate::world::standins::held::HeldPose>(&text).unwrap()
+    };
+    // lock them where the stand-in stands
+    let here = Mat4::from_translation(Vec3::new(10.0, 20.0, 30.0));
+    let mut session = held::session(rig, base.clone(), None, Some(showing(rig, &base)), Rights::Free, here).unwrap();
+    let world = session.pose.matrices(rig, here);
+    let pose = Arc::make_mut(&mut session.pose);
+    pose.locks.extend(limbs.map(|b| (b, here * world[b])));
+    let kept = keep(&session, here);
+    assert_eq!(kept.joints.iter().filter(|j| j.locked).count(), 3);
+    // a restart, the stand-in now elsewhere and turned
+    let there = Mat4::from_rotation_translation(Quat::from_rotation_z(2.0), Vec3::new(200.0, 40.0, 25.0));
+    let mut again = open(&kept, there);
+    assert_eq!(again.pose.locks.len(), 3);
+    assert!(again.base.locks.is_empty());
+    let before = drawn_at(rig, &again, there);
+    // drag the hips down: the limbs stay where they were
+    let pose = Arc::make_mut(&mut again.pose);
+    let at = pose.positions[pelvis];
+    assert!(pose.move_joint(rig, pelvis, at - Vec3::new(0.0, 0.0, 0.08), false));
+    let after = drawn_at(rig, &again, there);
+    assert!(after[pelvis].distance(before[pelvis]) > 0.07);
+    for bone in limbs {
+        let off = after[bone].distance(before[bone]);
+        assert!(off < 0.01, "{}: {off}", rig.canonical_names[bone]);
+    }
+    // kept and opened over and over, the pose stays put
+    let first = keep(&again, there);
+    let mut held = first.clone();
+    for _ in 0..10 {
+        held = keep(&open(&held, there), there);
+    }
+    let last = drawn_at(rig, &open(&held, there), there);
+    for (bone, place) in last.iter().enumerate() {
+        assert!(place.distance(after[bone]) < 0.01, "{} drifted", rig.canonical_names[bone]);
+    }
+    let changed = |h: &crate::world::standins::held::HeldPose| h.joints.iter().filter(|j| j.from.is_some()).count();
+    assert_eq!(changed(&held), changed(&first), "no joint counts as the user's by being solved");
+    // moved with the window open: the locks go along, in the undo steps too
+    again.checkpoint();
+    again.move_locks(here * there.inverse());
+    let moved = drawn_at(rig, &again, here);
+    for bone in limbs {
+        let off = moved[bone].distance((here * there.inverse()).transform_point3(after[bone]));
+        assert!(off < 0.01, "{off}");
+    }
+    assert!(again.history(false));
+    let lock = again.pose.locks[&limbs[0]].w_axis.truncate();
+    assert!(lock.distance((here * there.inverse()).transform_point3(before[limbs[0]])) < 0.01);
+    // unlocked: no flag is left, and nothing of it is written
+    Arc::make_mut(&mut again.pose).locks.clear();
+    let free = held::keep(rig, &again, here).unwrap();
+    assert!(free.joints.iter().all(|j| !j.locked));
+    assert!(!serde_json::to_string(&free).unwrap().contains("locked"));
 }
 
 #[test]
@@ -4873,7 +4946,7 @@ fn a_flat_skeleton_axis_does_not_lose_a_held_pose() {
     flat.scale[rig.names["mHead"]].x = 0.0;
     let flat = Arc::new(flat);
     assert!(held::drawn(rig, &kept, &flat).is_some());
-    let back = held::session(rig, flat, Some(&kept), None, Rights::Free).unwrap();
+    let back = held::session(rig, flat, Some(&kept), None, Rights::Free, Mat4::IDENTITY).unwrap();
     assert!(back.pose.valid(rig) && back.base.valid(rig));
 }
 
@@ -5092,8 +5165,17 @@ fn a_held_animation_saved_on_one_standin_loads_on_another() {
         panic!("saved");
     };
 
-    let mut other = held::session(&rig, base.clone(), None, held::shown(&world, ids[1]), Rights::Free).unwrap();
+    let mut other = held::session(&rig, base.clone(), None, held::shown(&world, ids[1]), Rights::Free, Mat4::IDENTITY).unwrap();
     assert!(save.document.apply(&rig, &mut other, document::LoadMode::All, Mat4::IDENTITY));
+    // and as the user does it: through the file, and B's own Load
+    let text = serde_json::to_vec(&save.document).unwrap();
+    let document: document::Document = serde_json::from_slice(&text).unwrap();
+    assert!(document.valid(&rig));
+    let loaded = storage::Loaded::Pose(document, document::LoadMode::All);
+    let kept = held::loaded_onto(&world, ids[1], loaded, base.clone()).expect("loaded onto B");
+    assert_eq!(kept.rights, Rights::Free);
+    let on_b = held::drawn(&rig, &kept, &base).expect("drawn");
+    assert!(on_b.rotations[elbow].dot(turns[elbow]).abs() > 0.99999);
     // as A's picture captures: a capture does not give the skeleton's own
     // numbers back on every joint
     let of_a = held::shown(&world, ids[0]).expect("drawn");
@@ -5236,7 +5318,7 @@ fn a_held_poses_rights_survive_duplicate_login_and_hand_changes() {
     // changed by hand
     let rig = world.avatar_lib.rig.clone();
     let held = world.standin_held(&id).expect("held");
-    let mut session = held::session(&rig, base.clone(), Some(&held), None, Rights::Free).expect("opened");
+    let mut session = held::session(&rig, base.clone(), Some(&held), None, Rights::Free, Mat4::IDENTITY).expect("opened");
     let elbow = rig.names["mElbowRight"];
     let pose = Arc::make_mut(&mut session.pose);
     pose.rotations[elbow] = (pose.rotations[elbow] * Quat::from_rotation_z(0.3)).normalize();

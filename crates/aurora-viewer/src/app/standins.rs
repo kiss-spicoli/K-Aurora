@@ -59,6 +59,7 @@ enum MenuAction {
     LoadPose,
     HoldPose,
     ClearPose,
+    ResetPose,
     Delete,
 }
 
@@ -667,6 +668,10 @@ impl App {
                 }
                 Ok(())
             }
+            MenuAction::ResetPose => {
+                self.standin_reset_pose(number);
+                Ok(())
+            }
             MenuAction::Delete => self.delete_standin(number),
         };
         if let Err(r) = result {
@@ -688,6 +693,22 @@ impl App {
         self.ik_editor.select_pose_subject(&self.world, id);
         let window = self.ik_editor.poser_window(&self.settings.poser);
         crate::ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);
+    }
+
+    /// Every joint back to the start, and only then the history of what the
+    /// stand-in showed: its pose and the poser's undo steps.
+    fn standin_reset_pose(&mut self, number: u32) {
+        let Some(id) = self.world.standin_id(number) else {
+            return;
+        };
+        if !self.world.reset_standin_pose(&id) {
+            self.standin_say(aurora_i18n::tr!("standin-pose-not-reset"));
+            return;
+        }
+        self.scene.forget_motions(id);
+        self.ik_editor.forget_pose_session(id);
+        self.inventory_ui.plays.retain(|play| play.standin != Some(id));
+        self.standin_say(aurora_i18n::tr!("standin-pose-reset"));
     }
 
     /// Freeze what the stand-in shows now.
@@ -718,6 +739,10 @@ impl App {
     /// A local play of an animation preview: the adopted stand-in plays it.
     pub(super) fn standin_play(&mut self, asset: Uuid) -> Option<Uuid> {
         let id = self.world.standin_id(self.world.adopted_standin()?)?;
+        // said before it shows: once shown, only Reset pose undoes it
+        if let Some(warning) = crate::ik_edit::poser::held_play_warning(&self.world, asset) {
+            self.standin_say(warning);
+        }
         if !self.world.standin_act(asset, true) {
             return None;
         }
@@ -836,6 +861,9 @@ impl App {
             }
             if menu::item_if(ui, p, "x", aurora_i18n::tr!("standin-menu-clear-pose"), held) {
                 chosen = Some(MenuAction::ClearPose);
+            }
+            if menu::item_if(ui, p, "arrow-back-up", aurora_i18n::tr!("standin-menu-reset-pose"), here) {
+                chosen = Some(MenuAction::ResetPose);
             }
             menu::separator(ui, p);
             if menu::item(ui, p, "trash-filled", aurora_i18n::tr!("standin-menu-delete")) {
@@ -1113,9 +1141,9 @@ impl App {
     }
 
     /// Once a frame, after the movement.
-    /// Scripted runs keep nothing, but for the two that test keeping.
+    /// Scripted runs keep nothing, but for those that test keeping.
     fn standin_persists(&self) -> bool {
-        !self.demo || matches!(Self::demo_mode().as_deref(), None | Some("save" | "restore"))
+        !self.demo || matches!(Self::demo_mode().as_deref(), None | Some("save" | "restore" | "locks" | "locks-restore"))
     }
 
     /// Once in the world, bring in what was kept for this account and grid.
@@ -1331,6 +1359,124 @@ impl App {
         log::info!("demo standins: {verdict} ({} failures)", self.standins.demo.failures);
     }
 
+    /// `AURORA_DEMO_STANDINS=locks`: on stand-in 1 a hand and a foot are
+    /// locked, the other hand and foot and the hips dragged, and the locks
+    /// kept on disk; stand-in 2 is posed, reset and compared with one made
+    /// as it is reset. `=locks-restore` in a second run drags the hips of what
+    /// was kept.
+    fn standin_demo_locks(&mut self, first: bool) {
+        const HIPS: &str = "mPelvis";
+        const LOCKED: [&str; 3] = ["mWristLeft", "mAnkleLeft", "mAnkleRight"];
+        const WATCH: [&str; 4] = ["mWristLeft", "mAnkleLeft", "mAnkleRight", HIPS];
+        if self.frame_count < 600 || !self.world.standins_loaded() {
+            return;
+        }
+        let Some(start) = self.standins.demo.start else {
+            self.standin_demo_clips();
+            if first {
+                for (number, ..) in self.world.standin_list() {
+                    let _ = self.world.remove_standin(number);
+                }
+                if (0..3).filter(|_| self.world.new_standin(false).is_ok()).count() < 3 {
+                    return;
+                }
+            }
+            self.standins.demo.start = Some(self.frame_count);
+            return;
+        };
+        let numbers: Vec<u32> = self.world.standin_list().iter().map(|s| s.0).collect();
+        let ids: Vec<Uuid> = numbers.iter().filter_map(|&n| self.world.standin_id(n)).collect();
+        if ids.len() < 3 {
+            if self.frame_count == start + 1 {
+                self.demo_check(false, "three stand-ins are here");
+            }
+            return;
+        }
+        let step = self.frame_count - start;
+        let mut done = false;
+        match (first, step) {
+            (true, 90) => self.standin_open_poser(numbers[0]),
+            (true, 180) => {
+                let hips = -Vec3::Z * 0.1;
+                let before = self.ik_editor.demo_standin_pose(&self.world, ids[0], &LOCKED[..2], &[], &WATCH);
+                let after = self.ik_editor.demo_standin_pose(
+                    &self.world,
+                    ids[0],
+                    &[],
+                    &[("mWristRight", Vec3::new(0.05, 0.0, 0.1)), ("mAnkleRight", Vec3::Z * 0.08)],
+                    &WATCH,
+                );
+                let locked = self.ik_editor.demo_standin_pose(&self.world, ids[0], &LOCKED[2..], &[(HIPS, hips)], &WATCH);
+                let ok = before.zip(after).zip(locked).is_some_and(|((before, after), locked)| {
+                    let stayed = (0..2).all(|i| before[i].distance(locked[i]) < 0.02);
+                    let foot = after[2].distance(before[2]) > 0.02 && after[2].distance(locked[2]) < 0.02;
+                    stayed && foot && locked[3].distance(after[3]) > 0.05
+                });
+                self.demo_check(ok, "hand, foot and hips dragged; the locked joints stay");
+            }
+            (true, 240) => {
+                let held = self.world.standin_held(&ids[0]);
+                let locked = held.map_or(0, |h| h.joints.iter().filter(|j| j.locked).count());
+                self.demo_check(locked == 3, &format!("kept with {locked} locked joints"));
+                self.standin_save();
+                self.standin_open_poser(numbers[1]);
+            }
+            (true, 330) => {
+                let posed = self.ik_editor.demo_standin_pose(
+                    &self.world,
+                    ids[1],
+                    &[],
+                    &[("mWristRight", Vec3::new(0.05, 0.0, 0.2)), (HIPS, -Vec3::Z * 0.2)],
+                    &[],
+                );
+                self.demo_check(posed.is_some(), "stand-in 2 posed");
+            }
+            (true, 390) => {
+                // made in the same frame, so both ease into the stand together
+                self.standin_menu_do(numbers[1], MenuAction::ResetPose);
+                let made = self.world.new_standin(false).is_ok();
+                self.demo_check(made, "a fresh stand-in beside the reset");
+            }
+            (true, 520) => {
+                // the head and eyes turn by where each one stands: the eyes are
+                // left out, and the rest stays within hundredths, where a pose
+                // left on is off by tenths
+                let names = &self.world.avatar_lib.rig.canonical_names;
+                let poses = &self.world.avatar_poses;
+                let off = ids.get(3).and_then(|fresh| poses.get(&ids[1]).zip(poses.get(fresh))).map(|(a, b)| {
+                    a.iter()
+                        .zip(b)
+                        .zip(names)
+                        .filter(|(_, name)| !name.contains("Eye"))
+                        .flat_map(|((a, b), _)| a.to_cols_array().into_iter().zip(b.to_cols_array()))
+                        .fold(0.0f32, |worst, (a, b)| worst.max((a - b).abs()))
+                });
+                let clean = self.world.standin_held(&ids[1]).is_none() && self.world.standin_sources(&ids[1]).is_empty();
+                self.demo_check(
+                    clean && off.is_some_and(|d| d < 0.05),
+                    &format!("reset: as a new one stands (off {off:?})"),
+                );
+                done = true;
+            }
+            (false, 90) => self.standin_open_poser(numbers[0]),
+            (false, 180) => {
+                let before = self.ik_editor.demo_standin_pose(&self.world, ids[0], &[], &[], &WATCH);
+                let after = self.ik_editor.demo_standin_pose(&self.world, ids[0], &[], &[(HIPS, -Vec3::Z * 0.05)], &WATCH);
+                let ok = before.zip(after).is_some_and(|(before, after)| {
+                    (0..3).all(|i| before[i].distance(after[i]) < 0.02) && after[3].distance(before[3]) > 0.02
+                });
+                self.demo_check(ok, "after a restart the locked joints still hold");
+                done = true;
+            }
+            _ => {}
+        }
+        if done {
+            let failures = self.standins.demo.failures;
+            let verdict = if failures == 0 { "PASS" } else { "FAIL" };
+            log::info!("demo standins: {verdict} ({failures} failures)");
+        }
+    }
+
     /// `AURORA_DEMO_STANDINS=walk`: five are made, one is adopted, walked,
     /// seen to leave us where we are and to send nothing, then released.
     /// `=stress`: eight, adopted and released in turn for 1200 frames, then
@@ -1342,6 +1488,10 @@ impl App {
         let Some(mode) = Self::demo_mode() else {
             return;
         };
+        if mode == "locks" || mode == "locks-restore" {
+            self.standin_demo_locks(mode == "locks");
+            return;
+        }
         if mode == "save" || mode == "restore" {
             self.standin_demo_store(mode == "save");
             return;

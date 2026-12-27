@@ -43,6 +43,7 @@ pub(super) fn keep(rig: &Rig, session: &data::Session, model: Mat4) -> Option<He
                 || pose.scales[bone].distance_squared(from.scales[bone]) > 1e-10;
             HeldJoint {
                 name: name.clone(),
+                locked: session.pose.locks.contains_key(&bone),
                 rotation: rotation.to_array(),
                 offset: offset(&pose, bone).to_array(),
                 scale: ratio(&pose, bone).to_array(),
@@ -98,6 +99,19 @@ pub(crate) fn refusal(rights: &Rights) -> Option<String> {
         Rights::Free => None,
         Rights::Refused(name) => Some(aurora_i18n::tr!("standin-pose-no-rights", name = name.as_str()).to_string()),
         Rights::Unknown => Some(aurora_i18n::tr!("standin-pose-unknown-rights").to_string()),
+    }
+}
+
+/// What to say when a stand-in is about to play `asset`, one of its rights
+/// bound: afterwards its poses are not saved. None when nothing changes.
+pub(crate) fn play_warning(world: &World, asset: Uuid) -> Option<String> {
+    if crate::world::standins::built_in(asset) {
+        return None;
+    }
+    match animation_rights(world, asset) {
+        Rights::Free => None,
+        Rights::Refused(name) => Some(aurora_i18n::tr!("standin-play-no-rights", name = name.as_str()).to_string()),
+        Rights::Unknown => Some(aurora_i18n::tr!("standin-play-unknown-rights").to_string()),
     }
 }
 
@@ -182,13 +196,15 @@ pub(super) fn shown(world: &World, id: Uuid) -> Option<SubjectPose> {
 }
 
 /// The poser's session on a stand-in: on what it holds, else on what it shows
-/// (`shown`), with the rights `of_shown`.
+/// (`shown`), with the rights `of_shown`. The joints it holds locked are locked
+/// again where the pose puts them on a stand-in drawn at `model`.
 pub(super) fn session(
     rig: &Rig,
     base: Arc<SkeletonBase>,
     held: Option<&HeldPose>,
     shown: Option<SubjectPose>,
     of_shown: Rights,
+    model: Mat4,
 ) -> Option<data::Session> {
     let (pose, from) = match held {
         Some(held) => restore(rig, held, &base)?,
@@ -202,6 +218,17 @@ pub(super) fn session(
     session.base = Arc::new(from);
     session.rest = base;
     session.rest_initialized = true;
+    let locked: Vec<usize> = held
+        .iter()
+        .flat_map(|h| &h.joints)
+        .filter(|j| j.locked)
+        .filter_map(|j| rig.names.get(&j.name).copied())
+        .collect();
+    if !locked.is_empty() {
+        let pose = Arc::make_mut(&mut session.pose);
+        let world = rig.world_with(&pose.rotations, Vec3::ZERO, &pose.positions, &pose.scales);
+        pose.locks.extend(locked.into_iter().map(|bone| (bone, model * world[bone])));
+    }
     Some(session)
 }
 
@@ -246,7 +273,7 @@ impl StandInPoses {
     /// What `id` shows now, to hold. None while it is not drawn.
     pub fn hold(world: &World, id: Uuid, base: Arc<SkeletonBase>) -> Option<HeldPose> {
         let rig = &world.avatar_lib.rig;
-        let session = session(rig, base, None, shown(world, id), rights(world, id))?;
+        let session = session(rig, base, None, shown(world, id), rights(world, id), Mat4::IDENTITY)?;
         keep(rig, &session, Mat4::IDENTITY)
     }
 
@@ -305,7 +332,7 @@ pub(super) fn loaded_onto(world: &World, id: Uuid, loaded: storage::Loaded, base
     if now.is_none() && !world.standin_settled(&id) {
         return None;
     }
-    let mut session = session(rig, base, now.as_deref(), shown(world, id), rights(world, id))?;
+    let mut session = session(rig, base, now.as_deref(), shown(world, id), rights(world, id), model)?;
     apply_loaded(rig, &mut session, loaded, model)?;
     keep(rig, &session, model)
 }

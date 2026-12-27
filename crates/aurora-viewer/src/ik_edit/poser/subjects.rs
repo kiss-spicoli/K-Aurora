@@ -215,10 +215,20 @@ impl Editor {
             {
                 let shown = held::shown(world, subject);
                 let rights = held::shown_rights(world, subject);
-                if let Some(session) = held::session(&world.avatar_lib.rig, base, held.as_deref(), shown, rights) {
+                let model = Frame::subject(world, subject).map(|f| f.model);
+                // a lock is a place: with no place for the stand-in, wait
+                let placed = model.is_some() || !held.as_ref().is_some_and(|h| h.joints.iter().any(|j| j.locked));
+                let at = model.unwrap_or(Mat4::IDENTITY);
+                if placed
+                    && let Some(session) = held::session(&world.avatar_lib.rig, base, held.as_deref(), shown, rights, at)
+                {
                     // selecting alone gives it nothing to hold
                     self.poser.holding.insert(subject, Some(session.pose.clone()));
                     self.poser.sessions.insert(subject, session);
+                    match model {
+                        Some(model) => self.poser.anchored.insert(subject, model),
+                        None => self.poser.anchored.remove(&subject),
+                    };
                 }
             }
         } else if !self.poser.sessions.contains_key(&subject)
@@ -243,6 +253,7 @@ impl Editor {
                 }
             }
         }
+        self.carry_locks(world);
         self.give_held(world);
         self.poser
             .sessions
@@ -250,6 +261,69 @@ impl Editor {
             .filter(|(id, s)| s.enabled && s.pose.valid(&world.avatar_lib.rig) && !world.standin_moving(id))
             .map(|(id, s)| (*id, s.pose.clone()))
             .collect()
+    }
+    /// `AURORA_DEMO_STANDINS=locks`: what the pin button and a drag do, on the
+    /// session of the stand-in `id`: `lock` the joints named, then move each
+    /// of `drag` by its offset. Where `watch` stand in the world afterwards;
+    /// None while no session is open on it.
+    pub(crate) fn demo_standin_pose(
+        &mut self,
+        world: &World,
+        id: Uuid,
+        lock: &[&str],
+        drag: &[(&str, Vec3)],
+        watch: &[&str],
+    ) -> Option<Vec<Vec3>> {
+        let rig = &world.avatar_lib.rig;
+        let frame = Frame::subject(world, id)?;
+        let session = self.poser.sessions.get_mut(&id)?;
+        if !lock.is_empty() || !drag.is_empty() {
+            session.checkpoint();
+            let pose = Arc::make_mut(&mut session.pose);
+            let drawn = pose.matrices(rig, frame.model);
+            for name in lock {
+                let bone = *rig.names.get(*name)?;
+                pose.locks.insert(bone, frame.model * drawn[bone]);
+            }
+            for (name, by) in drag {
+                let bone = *rig.names.get(*name)?;
+                let at = pose.matrices(rig, frame.model)[bone].w_axis.truncate();
+                pose.move_joint(rig, bone, at + *by, false);
+            }
+        }
+        let drawn = session.pose.matrices(rig, frame.model);
+        watch
+            .iter()
+            .map(|name| Some((frame.model * drawn[*rig.names.get(*name)?]).w_axis.truncate()))
+            .collect()
+    }
+    /// The locks of a stand-in that moved, turned or was teleported since
+    /// they were placed go with it: that is no edit.
+    fn carry_locks(&mut self, world: &World) {
+        for (id, session) in &mut self.poser.sessions {
+            if !world.is_standin(id) {
+                continue;
+            }
+            let Some(model) = Frame::subject(world, *id).map(|f| f.model) else {
+                continue;
+            };
+            let Some(was) = self.poser.anchored.insert(*id, model) else {
+                continue;
+            };
+            if was == model {
+                continue;
+            }
+            let unchanged = self
+                .poser
+                .holding
+                .get(id)
+                .and_then(Option::as_ref)
+                .is_some_and(|p| Arc::ptr_eq(p, &session.pose));
+            session.move_locks(model * was.inverse());
+            if unchanged {
+                self.poser.holding.insert(*id, Some(session.pose.clone()));
+            }
+        }
     }
     /// What the stand-ins posed here are to hold: from the first change on,
     /// as it changes; nothing once posing is stopped for one.
@@ -275,8 +349,12 @@ impl Editor {
                 *given = Some(session.pose.clone());
                 continue;
             }
-            let model = Frame::subject(world, *id).map_or(Mat4::IDENTITY, |f| f.model);
-            if let Some(kept) = held::keep(rig, session, model) {
+            let model = Frame::subject(world, *id).map(|f| f.model);
+            // without its place the locks cannot be solved: kept later
+            if model.is_none() && !session.pose.locks.is_empty() {
+                continue;
+            }
+            if let Some(kept) = held::keep(rig, session, model.unwrap_or(Mat4::IDENTITY)) {
                 *given = Some(session.pose.clone());
                 self.poser.held_out.push((*id, Some(kept)));
             }

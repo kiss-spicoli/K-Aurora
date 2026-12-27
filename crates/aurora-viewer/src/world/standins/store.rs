@@ -5,9 +5,10 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// 2: each entry names its outfit. 3: each may hold a pose. A build that knows
-/// only an earlier version leaves the file as it is.
-pub const VERSION: u32 = 3;
+/// 2: each entry names its outfit. 3: each may hold a pose. 4: a held joint may
+/// be locked. A build that knows only an earlier version leaves the file as it
+/// is.
+pub const VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
@@ -148,10 +149,10 @@ mod tests {
         let older = r#"{"version":2,"last_number":7,"standins":[]}"#;
         save(&file, older).expect("written");
         assert!(matches!(load(&file), Loaded::Ok(s) if s.last_number == 7));
-        save(&file, r#"{"version":3,"last_number":8,"standins":[]}"#).expect("written");
+        save(&file, r#"{"version":4,"last_number":8,"standins":[]}"#).expect("written");
         assert!(matches!(load(&file), Loaded::Ok(s) if s.last_number == 8));
         assert_eq!(std::fs::read_to_string(file.with_extension("v2")).expect("kept"), older);
-        assert!(!file.with_extension("v3").exists());
+        assert!(!file.with_extension("v4").exists());
         // not taken for another grid's file
         assert!(others(&folder, "agni").is_empty());
         let _ = std::fs::remove_dir_all(folder);

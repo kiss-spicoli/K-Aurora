@@ -54,6 +54,11 @@ pub struct HeldJoint {
     /// captured, and an export writes nothing of it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<HeldFrom>,
+    /// Locked in-world (the poser's pin): the joint holds its place while the
+    /// rest of the body is posed. Kept as a flag: the place is where the
+    /// pose puts the joint, wherever the stand-in then stands.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub locked: bool,
 }
 
 /// A posed joint as the stand-in showed it when it was captured.

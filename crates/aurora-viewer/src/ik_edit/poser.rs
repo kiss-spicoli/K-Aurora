@@ -46,6 +46,7 @@ mod world_hints;
 pub use compact::COMPACT_SIZE;
 pub(crate) use data::Pose as SubjectPose;
 pub(crate) use held::StandInPoses;
+pub(crate) use held::play_warning as held_play_warning;
 pub(crate) use held::refusal as held_refusal;
 #[cfg(test)]
 mod tests;
@@ -212,6 +213,8 @@ pub(super) struct State {
     /// The sessions on stand-ins, with the pose last given to each (at first,
     /// the pose it opened on, so that selecting alone holds nothing).
     holding: HashMap<Uuid, Option<Arc<SubjectPose>>>,
+    /// Where each stand-in posed here stood when its locks were last placed.
+    anchored: HashMap<Uuid, Mat4>,
     /// What the stand-ins are to hold, for the app (None: nothing any more).
     held_out: Vec<(Uuid, Option<crate::world::standins::held::HeldPose>)>,
     subject_names: HashMap<Uuid, String>,

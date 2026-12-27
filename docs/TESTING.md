@@ -4863,7 +4863,7 @@ To check with these scenarios:
 | `AURORA_DEMO_BLENDER_PORT=<1024..65535>` | Private loopback port for the Blender demo; use the same `--port` in the native bridge script to avoid already-open Blender clients |
 | `AURORA_DEMO_ANIMESH_TRIS=<n>` | Triangles added to the demo's rigged mesh |
 | `AURORA_DEMO_IK_EDIT=<mode>` | Local pose and animation editor (IK Edit, Poser, native animation creation) |
-| `AURORA_DEMO_STANDINS=walk\|stress\|save\|restore` | Local stand-ins: made, adopted, walked and released, each step checked and logged (see Details) |
+| `AURORA_DEMO_STANDINS=walk\|stress\|save\|restore\|locks\|locks-restore` | Local stand-ins: made, adopted, walked and released, each step checked and logged (see Details) |
 | `AURORA_DEMO_COUPLE=1\|leave\|clip\|hover\|mirror` | The animation editor's couple mode with a partner who accepts (see Details) |
 | `AURORA_DEMO_CLOUD=1` | Avatar loading clouds |
 | `AURORA_DEMO_CLASSIC=1` | Classic avatars: shapes and bakes with alpha |
@@ -5046,6 +5046,11 @@ That ignored test creates and removes its own isolated profile.
   stand-ins, names one, hides one and keeps them; the second checks they are
   found again. The file is in the demo's own settings folder. `walk` and
   `stress` keep nothing.
+- **`AURORA_DEMO_STANDINS=locks`, then `=locks-restore`**: a hand and a foot of
+  a stand-in are locked and the other hand, foot and the hips dragged; the
+  locks are kept on disk. A second stand-in is posed, put back with Reset pose
+  and compared with one made as it is reset (the eyes aside). The second run drags the
+  hips of what was kept. Each log ends with `demo standins: PASS` or `FAIL`.
 - **`AURORA_DEMO_STANDINS=walk|stress`**: from frame 600, stand-ins are
   made through the same calls as `/standin`. `walk` makes five, adopts the
   first, walks it for 120 frames, checks that our avatar did not move, that

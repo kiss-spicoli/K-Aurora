@@ -376,6 +376,22 @@ impl Session {
         }
         self.rest = rest;
     }
+    /// Carry every lock along: the stand-in posed here now stands elsewhere
+    /// (`by` takes a place on the old spot to the same place on the new one),
+    /// and its locked joints go with it, in the undo steps too.
+    pub fn move_locks(&mut self, by: Mat4) {
+        for pose in [&mut self.base, &mut self.pose]
+            .into_iter()
+            .chain(self.undo.iter_mut())
+            .chain(self.redo.iter_mut())
+        {
+            if !pose.locks.is_empty() {
+                for lock in Arc::make_mut(pose).locks.values_mut() {
+                    *lock = by * *lock;
+                }
+            }
+        }
+    }
     pub fn checkpoint(&mut self) {
         if self.undo.len() == 64 {
             self.undo.remove(0);
