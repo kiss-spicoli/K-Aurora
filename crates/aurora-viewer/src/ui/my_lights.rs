@@ -23,7 +23,7 @@ use crate::scene::spot_images::IMAGES;
 use crate::theme::Palette;
 use crate::world::World;
 use crate::world::inventory::actions;
-use crate::world::my_lights::{self, MAX_FIXED_OFFSET, MAX_INTENSITY, MIN_INTENSITY, MyLight, Placement, SpotImageNow};
+use crate::world::my_lights::{self, MAX_FIXED_OFFSET, MAX_INTENSITY, MIN_INTENSITY, MyLight, Placement, SpotImageNow, Whereabouts};
 use egui::{RichText, Vec2};
 use glam::Vec3;
 use uuid::Uuid;
@@ -131,16 +131,23 @@ pub struct MyLightsUi {
 /// in a region loaded under another name or grid.
 fn away_region(world: &World, light: &MyLight) -> Option<String> {
     match &light.placement {
-        Placement::Follow { .. } => None,
-        Placement::Fixed { region_name, grid, .. } => {
-            let current_grid = world.main_region.and_then(|r| world.grid_of(r)).unwrap_or_default();
-            let loaded = world
-                .regions
-                .values()
-                .any(|r| my_lights::home_loaded(region_name, grid, Some(&r.name), &current_grid));
-            (!loaded).then(|| region_name.clone())
+        Placement::Fixed { region_name, .. } if world.my_light_whereabouts(light) == Whereabouts::Away => {
+            Some(world.my_light_region(region_name))
         }
+        _ => None,
     }
+}
+
+/// Deletes the lights that are `gone`, here or away, and none whose place is
+/// not known yet.
+fn clear(world: &mut World, gone: Whereabouts) {
+    let lights = &world.my_lights.lights.lights;
+    let kept: std::collections::HashSet<Uuid> = lights
+        .iter()
+        .filter(|l| world.my_light_whereabouts(l) != gone)
+        .map(|l| l.id)
+        .collect();
+    world.my_lights.lights.lights.retain(|l| kept.contains(&l.id));
 }
 
 /// A list row's label: what the light is, then its name ("Worn Spot: Key").
@@ -604,6 +611,14 @@ impl MyLightsUi {
             .selected
             .and_then(|id| world.my_lights.lights.lights.iter().find(|l| l.id == id))
             .is_some_and(|l| away_region(world, l).is_none());
+        let home_shown = self
+            .selected
+            .and_then(|id| world.my_lights.lights.lights.iter().find(|l| l.id == id))
+            .and_then(|l| match &l.placement {
+                Placement::Fixed { region_name, .. } => Some(world.my_light_region(region_name)),
+                Placement::Follow { .. } => None,
+            })
+            .unwrap_or_default();
         let image = self
             .selected
             .and_then(|id| world.my_lights.lights.lights.iter().find(|l| l.id == id))
@@ -690,7 +705,7 @@ impl MyLightsUi {
         };
         let mut switch = None;
         widgets::collapsing(ui, p, "my_lights_placement", placement_title, true, |ui| {
-            switch = placement(ui, p, light, here.as_ref(), camera);
+            switch = placement(ui, p, light, here.as_ref(), &home_shown, camera);
         });
         if switch.is_some() {
             self.switch = switch;
@@ -800,20 +815,14 @@ impl MyLightsUi {
                 }
             }
             Confirm::ClearHere | Confirm::ClearAway => {
-                let away: Vec<bool> = world
-                    .my_lights
-                    .lights
-                    .lights
-                    .iter()
-                    .map(|l| away_region(world, l).is_some())
-                    .collect();
-                let keep_away = what == Confirm::ClearHere;
-                let mut flags = away.into_iter();
-                world
-                    .my_lights
-                    .lights
-                    .lights
-                    .retain(|_| flags.next().is_some_and(|a| a == keep_away));
+                clear(
+                    world,
+                    if what == Confirm::ClearHere {
+                        Whereabouts::Here
+                    } else {
+                        Whereabouts::Away
+                    },
+                );
                 if self
                     .selected
                     .is_some_and(|id| !world.my_lights.lights.lights.iter().any(|l| l.id == id))
@@ -826,13 +835,15 @@ impl MyLightsUi {
 }
 
 /// The light's placement: following a joint of our avatar, or fixed in the
-/// region (`here`: its handle, name, grid and corner). Only the chosen
-/// mode's rows show.
+/// region (`here`: its handle, name, grid and corner), the name of a fixed
+/// light's own as it may be shown (`home_shown`). Only the chosen mode's
+/// rows show.
 fn placement(
     ui: &mut egui::Ui,
     p: &Palette,
     light: &mut MyLight,
     here: Option<&(u64, String, String, Option<(u32, u32)>)>,
+    home_shown: &str,
     camera: &CameraSpot,
 ) -> Option<world::Switch> {
     let slider = super::environment::slider;
@@ -892,8 +903,8 @@ fn placement(
             );
             slider(ui, p, aurora_i18n::tr!("my-lights-azimuth"), azimuth, 0.0..=359.9);
         }
-        Placement::Fixed { region_name, .. } => {
-            ui.label(RichText::new(aurora_i18n::tr!("my-lights-fixed-in", region = region_name.clone())).color(p.muted));
+        Placement::Fixed { .. } => {
+            ui.label(RichText::new(aurora_i18n::tr!("my-lights-fixed-in", region = home_shown.to_owned())).color(p.muted));
             let mut to = None;
             ui.horizontal_wrapped(|ui| {
                 let size = Vec2::new(0.0, 24.0);

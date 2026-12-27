@@ -180,7 +180,7 @@ impl Backup {
             };
             let files: BTreeMap<String, String> = ACCOUNT_FILES
                 .iter()
-                .filter_map(|name| Some(((*name).to_owned(), read_text(&entry.path().join(name))?)))
+                .filter_map(|name| Some(((*name).to_owned(), shareable(name, read_text(&entry.path().join(name))?)?)))
                 .collect();
             if !files.is_empty() {
                 self.accounts.insert(id, files);
@@ -296,6 +296,16 @@ impl Backup {
             written += 1;
         }
         Ok(written)
+    }
+}
+
+/// An account's file as a backup may hold it, which is carried around and
+/// shared: My Lights without the asset ids of their textures.
+fn shareable(name: &str, text: String) -> Option<String> {
+    if name == crate::world::my_lights::FILE {
+        crate::world::my_lights::for_backup(&text)
+    } else {
+        Some(text)
     }
 }
 

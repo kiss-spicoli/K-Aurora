@@ -1483,6 +1483,17 @@ impl Camera {
         self.set_camera_pos_and_focus(point + dir * 3.0, point, object, s);
     }
 
+    /// [`Camera::zoom_to`] a point, with whichever camera shows the view: the
+    /// free camera flies there itself, as nothing else moves what it shows.
+    pub fn look_from_near(&mut self, point: Vec3, agent: &mut AgentState, s: &CameraSettings) {
+        let back = -self.forward();
+        let Some(free) = &mut self.free else {
+            return self.zoom_to(point, None, agent, s);
+        };
+        let dir = (free.position - point).normalize_or(back);
+        *free = FreeCamera::from_view(point + dir * 3.0, point);
+    }
+
     /// Zoom on a media face (LLViewerMediaFocus::setCameraZoom with the
     /// medium zoom of LLPanelPrimMediaControls, zoom_in_only): the camera
     /// goes along the face's normal to the distance that frames the prim,
@@ -5676,6 +5687,14 @@ mod tests {
         *cam.free_mut().expect("free") = FreeCamera::from_view(shot, Vec3::new(128.0, 128.0, 26.0));
         cam.update(&mut w, &s, &frame(1.0 / 60.0));
         assert!(cam.position.distance(shot) < 0.05, "the free camera draws the last shot");
+        let light = Vec3::new(100.0, 90.0, 30.0);
+        cam.look_from_near(light, &mut w.agent, &s);
+        cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        assert!(
+            cam.free().is_some() && (cam.position.distance(light) - 3.0).abs() < 0.05,
+            "it flies to the light"
+        );
+        assert!(cam.forward().dot((light - cam.position).normalize()) > 0.999, "and looks at it");
         cam.handle_reset_view(&mut w.agent, &s);
         settle(&mut cam, &mut w, &s);
         assert!(cam.free().is_none(), "Escape ends the free camera");

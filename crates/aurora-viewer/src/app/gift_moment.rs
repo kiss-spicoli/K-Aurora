@@ -206,11 +206,7 @@ impl App {
                 Some(_) => (toward * -1.2, 1.0, LIGHT * 0.4),
                 None => (toward * -1.2, 1.4, LIGHT),
             };
-            // the frame's list is full: its last light, the least of them, goes
-            lights.truncate(crate::scene::lights::MAX_LIGHTS - 1);
-            for shadow in &mut shadows {
-                *shadow = shadow.take_if(|s| (s.light as usize) < lights.len());
-            }
+            crate::scene::lights::make_room(&mut lights, &mut shadows);
             lights.push(PointLight {
                 position: at + toward + Vec3::Z * height,
                 radius: LIGHT_RADIUS,

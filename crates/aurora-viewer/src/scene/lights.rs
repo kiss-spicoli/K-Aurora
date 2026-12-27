@@ -239,6 +239,26 @@ fn select_with_mine(lights: &mut Vec<Candidate>, mine: &mut Vec<Candidate>, max:
     lights.splice(0..0, mine.drain(..));
 }
 
+/// Room for one light more in a frame's full list: the least of the
+/// world's lights goes, the last of them in the list; one of My Lights or a
+/// studio light only when nothing else is left. The shadow maps follow their
+/// lights, whose places move up.
+pub(crate) fn make_room(lights: &mut Vec<PointLight>, shadows: &mut [Option<SpotShadow>]) {
+    while lights.len() >= MAX_LIGHTS {
+        let of_the_world = |light: &PointLight| light.source_id < MINE_SOURCE_ID && !is_placed(light);
+        let gone = lights.iter().rposition(of_the_world).unwrap_or(lights.len() - 1);
+        lights.remove(gone);
+        for slot in shadows.iter_mut() {
+            *slot = slot.take_if(|s| s.light as usize != gone);
+            if let Some(shadow) = slot
+                && shadow.light as usize > gone
+            {
+                shadow.light -= 1;
+            }
+        }
+    }
+}
+
 /// Whether `key` is a studio light's.
 fn placed_key(key: LightKey) -> bool {
     matches!(key, LightKey::Placed(_))
@@ -992,6 +1012,37 @@ mod tests {
     /// cast no shadow asks for no map.
     #[test]
     fn studio_lights_then_my_lights_then_the_worlds() {
+        // the light of a moment takes the place of a lamp of the world
+        let list = |marks: &[u32]| -> Vec<PointLight> {
+            let view = camera(Vec3::ZERO, Vec3::X);
+            let light = |mark: &u32| PointLight {
+                source_id: *mark,
+                ..candidate(&view, 0, Vec3::X, 1.0).light
+            };
+            marks.iter().map(light).collect()
+        };
+        let mut marks: Vec<u32> = (1..=MAX_LIGHTS as u32).collect();
+        marks[MAX_LIGHTS - 1] = MINE_SOURCE_ID;
+        marks[MAX_LIGHTS - 2] = MINE_SOURCE_ID + 1;
+        let shadow = |light: usize| {
+            Some(SpotShadow {
+                light: light as u32,
+                fade: 1.0,
+            })
+        };
+        let mut shadows = [shadow(0), shadow(MAX_LIGHTS - 3), shadow(MAX_LIGHTS - 1)];
+        let mut lights = list(&marks);
+        make_room(&mut lights, &mut shadows);
+        marks.remove(MAX_LIGHTS - 3);
+        assert_eq!(lights.iter().map(|l| l.source_id).collect::<Vec<_>>(), marks);
+        assert_eq!(shadows.map(|s| s.map(|s| s.light)), [Some(0), None, Some(MAX_LIGHTS as u32 - 2)]);
+        // room already: nothing goes; none but mine: one of them has to
+        make_room(&mut lights, &mut shadows);
+        assert_eq!(lights.len(), MAX_LIGHTS - 1);
+        let mut mine = list(&[MINE_SOURCE_ID; MAX_LIGHTS]);
+        make_room(&mut mine, &mut []);
+        assert_eq!(mine.len(), MAX_LIGHTS - 1);
+
         let view = camera(Vec3::new(128.0, 128.0, 25.0), Vec3::X);
         let studio = placed(&view, 2, 1);
         let mut spot = candidate(&view, 0, view.eye + Vec3::X * 5.0, 5.0);

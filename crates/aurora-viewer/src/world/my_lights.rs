@@ -224,7 +224,82 @@ impl Reflected {
     }
 }
 
+/// Where a light is, seen from here now (`World::my_light_whereabouts`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Whereabouts {
+    /// Worn, or fixed in a region that is loaded.
+    Here,
+    /// Fixed in a region that is not loaded, or on another grid.
+    Away,
+    /// Not known yet: a region that just arrived has no name or grid for a
+    /// moment.
+    Unknown,
+}
+
 impl super::World {
+    /// `light` is here or away. A light in a region whose name or grid is
+    /// still to come is neither: nothing that clears the lights of a place
+    /// may take it.
+    pub fn my_light_whereabouts(&self, light: &MyLight) -> Whereabouts {
+        let Placement::Fixed {
+            region, region_name, grid, ..
+        } = &light.placement
+        else {
+            return Whereabouts::Here;
+        };
+        // (offline, in the demo, no grid is ever known)
+        let arriving = self.home_grid.is_some();
+        let nameless = |r: &super::Region| r.name.is_empty();
+        if arriving && (self.main_region.is_none() || self.regions.get(region).is_some_and(nameless)) {
+            return Whereabouts::Unknown;
+        }
+        if !self.regions.values().any(|r| r.name == *region_name) {
+            return Whereabouts::Away;
+        }
+        match self.main_region.and_then(|r| self.grid_of(r)) {
+            Some(current) if grid.eq_ignore_ascii_case(&current) => Whereabouts::Here,
+            None if arriving => Whereabouts::Unknown,
+            None if grid.is_empty() => Whereabouts::Here,
+            _ => Whereabouts::Away,
+        }
+    }
+
+    /// Lights fixed before their region said its name or its grid take them
+    /// once it has: without them they would sleep for good.
+    pub fn settle_my_lights_homes(&mut self) {
+        let grid_now = self.main_region.and_then(|r| self.grid_of(r));
+        for light in &mut self.my_lights.lights.lights {
+            let Placement::Fixed {
+                region, region_name, grid, ..
+            } = &mut light.placement
+            else {
+                continue;
+            };
+            let Some(home) = self.regions.get(region).filter(|r| !r.name.is_empty()) else {
+                continue;
+            };
+            if region_name.is_empty() {
+                region_name.clone_from(&home.name);
+            }
+            if grid.is_empty()
+                && *region_name == home.name
+                && let Some(now) = &grid_now
+            {
+                grid.clone_from(now);
+            }
+        }
+    }
+
+    /// The name of a light's region as it may be shown: RLVa's `@showloc`
+    /// hides those of the regions around.
+    pub fn my_light_region(&self, region_name: &str) -> String {
+        if self.rlva_private_region(region_name) {
+            aurora_i18n::tr!("rlva-hidden-region").to_owned()
+        } else {
+            region_name.to_owned()
+        }
+    }
+
     /// RLVa holds the scene's light (@setenv, @setsphere): no light of this
     /// viewer alone, which would light an imposed darkness.
     pub fn scene_light_held(&self) -> bool {
@@ -486,6 +561,10 @@ pub struct Store {
     /// The inventory (its generation) last searched for the items of lights
     /// saved with a texture's id (`World::adopt_my_lights_items`).
     adopted: Option<u64>,
+    /// The file is there and could not be read: its lights come here once it
+    /// can be, and nothing is written over it before.
+    unread: Option<crossbeam_channel::Receiver<MyLights>>,
+    path: std::path::PathBuf,
     writer: Option<crossbeam_channel::Sender<MyLights>>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
@@ -493,9 +572,22 @@ pub struct Store {
 impl Drop for Store {
     fn drop(&mut self) {
         // the last change is written before the thread ends
+        self.save_changes();
         self.writer.take();
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
+        }
+        // read at the very last: the lights of this session join the file's
+        if self.unread.is_some() && !self.session {
+            if self.take_read() {
+                if self.lights != self.saved
+                    && let Err(error) = write(&self.path, &self.lights)
+                {
+                    log::warn!("My Lights not saved at exit: {error}");
+                }
+            } else if !self.lights.lights.is_empty() {
+                log::warn!("My Lights not saved: their file could not be read all session");
+            }
         }
     }
 }
@@ -503,41 +595,76 @@ impl Drop for Store {
 /// How long the writer waits for the changes to settle before it writes.
 const SAVE_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 
+/// The lights of the file at `path`, none without one; an error is a file
+/// that is there and cannot be read now.
+fn read(path: &std::path::Path) -> std::io::Result<MyLights> {
+    use crate::atomic_file::Published;
+    let bytes = match crate::atomic_file::read_published(path) {
+        Published::Bytes(bytes) => bytes,
+        Published::Absent => return Ok(MyLights::default()),
+        Published::Refused(error) => return Err(error),
+    };
+    let value = serde_json::from_slice(&bytes).inspect_err(|error| log::warn!("My Lights are not readable JSON: {error}"));
+    let stored = value.ok().and_then(from_stored);
+    if stored.as_ref().is_none_or(crate::tolerant::Read::repaired) {
+        crate::tolerant::backup(path);
+    }
+    Ok(stored.map(|stored| stored.value).unwrap_or_default())
+}
+
+/// A file that was refused, read again until it is, waiting longer each
+/// time, and once more when its owner is gone.
+fn read_again(path: &std::path::Path, owner: &crossbeam_channel::Receiver<MyLights>, found: &crossbeam_channel::Sender<MyLights>) {
+    let mut backoff = crate::save_retry::Backoff::default();
+    loop {
+        let wait = backoff.failed(std::time::Instant::now());
+        // (nothing is sent before the file is read)
+        let closing = owner.recv_timeout(wait) == Err(crossbeam_channel::RecvTimeoutError::Disconnected);
+        match read(path) {
+            Ok(lights) => {
+                log::info!("My Lights read after all");
+                let _ = found.send(lights);
+                return;
+            }
+            Err(error) => log::warn!("Cannot read My Lights yet: {error}"),
+        }
+        if closing {
+            return;
+        }
+    }
+}
+
+fn write(path: &std::path::Path, lights: &MyLights) -> std::io::Result<()> {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    crate::atomic_file::write(path, &serde_json::to_vec_pretty(lights)?)
+}
+
 impl Store {
-    /// Read the account's lights (a small file); an unreadable one is kept
-    /// aside (`tolerant::backup`) and the lights start empty.
+    /// Read the account's lights (a small file); one that is not JSON is
+    /// kept aside (`tolerant::backup`) and the lights start empty, and so is
+    /// one with a value this build does not know, which alone is left out.
+    /// A file that is refused is read again, by the writer's thread.
     pub fn load(path: &std::path::Path) -> Self {
-        let lights = match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).and_then(from_stored).unwrap_or_else(|error| {
-                log::warn!("Cannot read My Lights: {error}");
-                crate::tolerant::backup(path);
-                MyLights::default()
-            }),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => MyLights::default(),
+        let (lights, refused) = match read(path) {
+            Ok(lights) => (lights, false),
             Err(error) => {
-                log::warn!("Cannot read My Lights: {error}");
-                MyLights::default()
+                log::warn!("Cannot read My Lights ({error}); tried again");
+                (MyLights::default(), true)
             }
         };
         let (writer, writes) = crossbeam_channel::unbounded::<MyLights>();
-        let path = path.to_owned();
+        let (found, unread) = crossbeam_channel::bounded::<MyLights>(1);
+        let file = path.to_owned();
         let worker = std::thread::Builder::new().name("aurora-my-lights".into()).spawn(move || {
-            while let Ok(mut lights) = writes.recv() {
-                std::thread::sleep(SAVE_SETTLE);
-                while let Ok(newer) = writes.try_recv() {
-                    lights = newer;
-                }
-                let save = || -> Result<(), Box<dyn std::error::Error>> {
-                    if let Some(parent) = path.parent() {
-                        std::fs::create_dir_all(parent)?;
-                    }
-                    crate::atomic_file::write(&path, &serde_json::to_vec_pretty(&lights)?)?;
-                    Ok(())
-                };
-                if let Err(error) = save() {
-                    log::warn!("Cannot save My Lights: {error}");
-                }
+            if refused {
+                read_again(&file, &writes, &found);
             }
+            crate::save_retry::write_latest("My Lights", &writes, |lights| {
+                std::thread::sleep(SAVE_SETTLE);
+                write(&file, lights)
+            });
         });
         let (writer, worker) = match worker {
             Ok(worker) => (Some(writer), Some(worker)),
@@ -551,9 +678,25 @@ impl Store {
             lights,
             session: false,
             adopted: None,
+            unread: refused.then_some(unread),
+            path: path.to_owned(),
             writer,
             worker,
         }
+    }
+
+    /// The lights of a file refused at first, once it was read: those made
+    /// meanwhile join them. False while there is nothing yet.
+    fn take_read(&mut self) -> bool {
+        let Some(found) = self.unread.as_ref().and_then(|unread| unread.try_recv().ok()) else {
+            return false;
+        };
+        self.unread = None;
+        self.saved = found.clone();
+        let made = std::mem::replace(&mut self.lights, found).lights;
+        self.lights.lights.extend(made);
+        self.adopted = None;
+        true
     }
 
     /// Lights for the session only (a demo scenario): neither they nor
@@ -571,7 +714,7 @@ impl Store {
 
     /// Hands a change to the writer; called once a frame.
     pub fn save_changes(&mut self) {
-        if self.session || self.lights == self.saved {
+        if self.session || self.unread.is_some() && !self.take_read() || self.lights == self.saved {
             return;
         }
         self.saved = self.lights.clone();
@@ -794,8 +937,9 @@ pub fn fov_from(along: f32, across: f32) -> f32 {
 
 /// The lights of a stored file. A file written before intensity and boost
 /// became one value keeps its brightness: each light's boost (1..4) is
-/// folded into its intensity (0..1) and dropped.
-pub fn from_stored(mut value: serde_json::Value) -> serde_json::Result<MyLights> {
+/// folded into its intensity (0..1) and dropped. A value this build does not
+/// know costs that value only (`tolerant`).
+pub fn from_stored(mut value: serde_json::Value) -> Option<crate::tolerant::Read<MyLights>> {
     if let Some(lights) = value.get_mut("lights").and_then(serde_json::Value::as_array_mut) {
         for light in lights.iter_mut().filter_map(serde_json::Value::as_object_mut) {
             let Some(boost) = light.remove("boost") else {
@@ -811,7 +955,31 @@ pub fn from_stored(mut value: serde_json::Value) -> serde_json::Result<MyLights>
             light.insert("intensity".to_owned(), serde_json::Value::from(intensity * boost));
         }
     }
-    serde_json::from_value(value)
+    crate::tolerant::from_value(value, FILE)
+}
+
+/// The account's file as a settings backup may hold it: a backup is carried
+/// around and shared, so the asset ids of the textures stay out (AGENTS.md,
+/// "Asset ids"). A spot finds its texture again by its item; one that has
+/// none takes the default circle. Nothing when the file is not JSON.
+pub fn for_backup(text: &str) -> Option<String> {
+    let mut value: serde_json::Value = serde_json::from_str(text).ok()?;
+    let lights = value.get_mut("lights").and_then(serde_json::Value::as_array_mut);
+    for light in lights.into_iter().flatten() {
+        for name in ["spot", "kept_spot"] {
+            let Some(spot) = light.get_mut(name).and_then(serde_json::Value::as_object_mut) else {
+                continue;
+            };
+            let ours = |texture: &serde_json::Value| {
+                let id = texture.as_str().and_then(|id| Uuid::parse_str(id).ok());
+                texture.is_null() || id.is_some_and(|id| crate::scene::spot_images::is_spot_image(&id))
+            };
+            if spot.get("texture").is_some_and(|texture| !ours(texture)) {
+                spot.remove("texture");
+            }
+        }
+    }
+    serde_json::to_string_pretty(&value).ok()
 }
 
 /// The frame light's linear colour, premultiplied by its intensity: the
@@ -1070,6 +1238,187 @@ pub(crate) mod tests {
         item.show_item(Uuid::from_u128(0x11), id);
         let json = serde_json::to_string(&item).expect("serialize");
         assert_eq!(serde_json::from_str::<Spot>(&json).expect("deserialize"), item);
+    }
+
+    /// An own folder with an account's file of one light, "Key".
+    fn stored() -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("aurora-my-lights-{}", Uuid::new_v4()));
+        let path = dir.join(FILE);
+        write(&path, &set_of(&["Key"])).expect("a file");
+        (dir, path)
+    }
+
+    /// The offline demo's region, with us in it.
+    fn here() -> World {
+        let mut world = world();
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        world
+    }
+
+    fn set_of(names: &[&str]) -> MyLights {
+        let light = |name: &&str| MyLight {
+            name: (*name).to_owned(),
+            ..MyLight::default()
+        };
+        MyLights {
+            lights: names.iter().map(light).collect(),
+            ..MyLights::default()
+        }
+    }
+
+    fn names(path: &std::path::Path) -> Vec<String> {
+        let bytes = std::fs::read(path).expect("the file");
+        let set: MyLights = serde_json::from_slice(&bytes).expect("lights");
+        set.lights.into_iter().map(|l| l.name).collect()
+    }
+
+    /// A virus scanner or a backup holds the file at login: it is not taken
+    /// for an empty one, and what is made meanwhile joins its lights.
+    #[cfg(windows)]
+    #[test]
+    fn a_file_held_at_login_keeps_its_lights() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let (dir, path) = stored();
+        let held = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path).expect("held");
+        let mut store = Store::load(&path);
+        store.lights.lights.extend(set_of(&["Rim"]).lights);
+        store.save_changes();
+        drop(held);
+        drop(store);
+        assert_eq!(names(&path), ["Key", "Rim"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Of a newer build's file, only what is not understood is left out, and
+    /// the file is kept aside.
+    #[test]
+    fn a_value_not_known_costs_no_other_light() {
+        let (dir, path) = stored();
+        let text = r#"{"only_mine": "sometimes", "lights": [
+            {"name": "Key", "placement": {"kind": "orbit", "speed": 2}},
+            {"name": "Rim", "radius": 7.0},
+            {"name": "Fill", "color": "warm", "falloff": 2.0}]}"#;
+        std::fs::write(&path, text).expect("written");
+        let store = Store::load(&path);
+        let read: Vec<_> = store.lights.lights.iter().map(|l| (l.name.as_str(), l.radius, l.falloff)).collect();
+        assert_eq!(read, [("Key", 5.0, 1.0), ("Rim", 7.0, 1.0), ("Fill", 5.0, 2.0)]);
+        let aside = std::fs::read_to_string(crate::tolerant::backup_path(&path)).expect("kept aside");
+        assert_eq!(aside, text);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A refused save stays owed, and is written at the latest when the
+    /// viewer closes or the account logs out.
+    #[test]
+    fn a_refused_save_is_made_at_the_end() {
+        let dir = std::env::temp_dir().join(format!("aurora-my-lights-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let account = dir.join("account");
+        let path = account.join(FILE);
+        let mut store = Store::load(&path);
+        // a file stands where the account's folder should be
+        std::fs::write(&account, "in the way").expect("written");
+        store.lights = set_of(&["Key"]);
+        store.save_changes();
+        std::thread::sleep(SAVE_SETTLE * 3);
+        std::fs::remove_file(&account).expect("removed");
+        drop(store);
+        assert_eq!(names(&path), ["Key"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// In the first moments of a region its grid is not known: a light fixed
+    /// there then is awake for good, and one saved there is never "away".
+    #[test]
+    fn a_light_fixed_before_the_grid_is_known_stays_and_is_not_away() {
+        let mut world = here();
+        let main = world.main_region.expect("a region");
+        let origin = world.main_origin().expect("its place");
+        let name = world.regions[&main].name.clone();
+        world.home_grid = Some("agni".to_owned());
+        world.regions.get_mut(&main).expect("the region").lsl_syntax_id = None;
+        let fixed = |name: &str, grid: &str| MyLight {
+            placement: fixed_at(main, name, grid, origin, Vec3::ONE),
+            ..MyLight::default()
+        };
+        world.my_lights.lights.lights = vec![
+            fixed(&name, ""),
+            fixed(&name, "Agni"),
+            fixed("Elsewhere", "agni"),
+            fixed(&name, "aditi"),
+        ];
+        let places = |world: &World| -> Vec<Whereabouts> {
+            world
+                .my_lights
+                .lights
+                .lights
+                .iter()
+                .map(|l| world.my_light_whereabouts(l))
+                .collect()
+        };
+        world.settle_my_lights_homes();
+        use Whereabouts::{Away, Here, Unknown};
+        assert_eq!(places(&world), [Unknown, Unknown, Away, Unknown]);
+        world.regions.get_mut(&main).expect("the region").lsl_syntax_id = Some(Uuid::from_u128(3));
+        world.settle_my_lights_homes();
+        assert_eq!(places(&world), [Here, Here, Away, Away]);
+        let awake: Vec<bool> = world.my_lights.lights.lights.iter().map(|l| world.my_light_awake(l)).collect();
+        assert_eq!(awake, [true, true, false, false]);
+        // between two regions nothing is known at all
+        world.main_region = None;
+        assert_eq!(places(&world), [Unknown; 4]);
+    }
+
+    #[test]
+    fn showloc_hides_the_region_of_a_light_here() {
+        let mut world = here();
+        let main = world.main_region.expect("a region");
+        let name = world.regions[&main].name.clone();
+        assert_eq!(world.my_light_region(&name), name);
+        hold_scene_light(&mut world, "@showloc=n");
+        assert_eq!(world.my_light_region(&name), aurora_i18n::tr!("rlva-hidden-region"));
+        assert_eq!(world.my_light_region("Far Away"), "Far Away");
+    }
+
+    /// A backup may be given away: no asset id of a texture is in it, and
+    /// each spot has its item still.
+    #[test]
+    fn a_backup_holds_no_texture_of_the_lights() {
+        let (asset, item, old) = (Uuid::from_u128(0xa55e7), Uuid::from_u128(0x17e3), Uuid::from_u128(0x01d));
+        let mut spot = Spot::default();
+        spot.show_item(item, asset);
+        let mut set = set_of(&["Key", "Rim", "Fill"]);
+        set.lights[0].spot = Some(spot.clone());
+        set.lights[1].kept_spot = Some(spot);
+        set.lights[2].spot = old_light(0x01d).spot;
+        let text = for_backup(&serde_json::to_string(&set).expect("serialize")).expect("a backup");
+        assert!(!text.contains(&asset.to_string()) && !text.contains(&old.to_string()), "{text}");
+        let back = from_stored(serde_json::from_str(&text).expect("JSON")).expect("lights");
+        assert!(!back.repaired());
+        let spots: Vec<_> = back
+            .value
+            .lights
+            .iter()
+            .map(|l| l.spot.as_ref().or(l.kept_spot.as_ref()).expect("a spot"))
+            .collect();
+        assert_eq!([0, 1, 2].map(|n| spots[n].texture_item), [Some(item), Some(item), None]);
+        assert_eq!(spots[2].texture, Some(crate::scene::spot_images::DEFAULT));
+        // a built-in image and plain white stay as they are
+        let mut plain = set_of(&["Key", "Rim"]);
+        plain.lights[0].spot = Some(Spot::default());
+        plain.lights[1].spot = Some(Spot {
+            texture: None,
+            ..Spot::default()
+        });
+        let text = for_backup(&serde_json::to_string(&plain).expect("serialize")).expect("a backup");
+        assert_eq!(
+            from_stored(serde_json::from_str(&text).expect("JSON")).expect("lights").value,
+            plain
+        );
+        assert_eq!(for_backup("not JSON"), None);
     }
 
     fn close(a: Vec3, b: Vec3) -> bool {
@@ -1430,7 +1779,7 @@ pub(crate) mod tests {
             {"name": "Out of range", "intensity": 3.0, "boost": 9.0},
             {"name": "Plain", "intensity": 0.7},
         ]});
-        let lights = from_stored(json).expect("deserialize").lights;
+        let lights = from_stored(json).expect("deserialize").value.lights;
         let intensities: Vec<f32> = lights.iter().map(|l| l.intensity).collect();
         assert_eq!(intensities, [2.0, 2.0, 4.0, 0.7]);
         // a file written now reads back the same
@@ -1439,8 +1788,7 @@ pub(crate) mod tests {
             ..MyLights::default()
         };
         let again = from_stored(serde_json::to_value(&now).expect("serialize")).expect("deserialize");
-        assert_eq!(again, now);
-        assert!(from_stored(serde_json::json!({"lights": "none"})).is_err());
+        assert_eq!((again.value, again.dropped.len()), (now, 0));
     }
 
     #[test]

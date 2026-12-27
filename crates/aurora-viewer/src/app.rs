@@ -6913,6 +6913,17 @@ impl App {
         if pressed && input == Input::key(winit::keyboard::KeyCode::Escape) && self.director_escape() {
             return;
         }
+        // My Lights' handles or question end with it, as drawn, and nothing
+        // else: the camera stays. (The full-frame photo views have an order
+        // of their own, `photo_escape`.)
+        if pressed
+            && input == Input::key(winit::keyboard::KeyCode::Escape)
+            && !self.viewfinder_on()
+            && !self.photo_full_frame()
+            && self.my_lights_ui.holds_escape(&self.egui_ctx)
+        {
+            return;
+        }
         if (self.avatar_studio.active || self.studio_transition.busy())
             && !self.viewfinder_on()
             && pressed

@@ -11,6 +11,7 @@ impl App {
     /// saved with a texture's id, and the reflections drawn again once the
     /// lights go out, as for the studio lights (`placed_update`).
     pub(super) fn my_lights_update(&mut self) {
+        self.world.settle_my_lights_homes();
         self.world.adopt_my_lights_items();
         let now = self.world.my_lights_reflected();
         if std::mem::replace(&mut self.my_lights_ui.reflected, now).stale(now) {
@@ -40,14 +41,14 @@ impl App {
         // every light, lit or not: one switched off keeps a beacon
         let poses = self.scene.my_light_poses(&self.world, now, true);
         // Look at: the camera goes to the light, as the context menu's Zoom
-        // goes to an object (Camera::zoom_to)
+        // goes to an object, the free camera too while it flies
         if let Some(id) = self.my_lights_ui.take_look_at()
             && let Some(pose) = poses
                 .iter()
                 .find(|pose| self.world.my_lights.lights.lights.get(pose.index).is_some_and(|l| l.id == id))
         {
             self.camera
-                .zoom_to(pose.position, None, &mut self.world.agent, &self.settings.camera);
+                .look_from_near(pose.position, &mut self.world.agent, &self.settings.camera);
         }
         // (nor while RLVa holds the scene's light: nothing of them shines)
         if !draw || self.world.scene_light_held() {
