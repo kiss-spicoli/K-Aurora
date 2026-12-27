@@ -1,7 +1,10 @@
-//! "From the scene" (Aurora's own): where Mid and Far start, found from the
-//! distances the camera sees at a grid of points over the picture. The grid's
-//! depth comes from the renderer (`aurora_render::DepthGrid`); here the two
-//! distances are taken from it and kept calm while things move.
+//! "From the scene" (Aurora's own): where Mid and Far start. Mid begins at the
+//! subject (the point in focus, else our avatar, else what stands at the middle
+//! of the picture); Far is found from the distances the camera sees behind it,
+//! at a grid of points over the picture. Where no subject is near, the scene
+//! gives both. The grid's depth comes from the renderer
+//! (`aurora_render::DepthGrid`); here the two distances are taken from it and
+//! kept calm while things move.
 
 use std::collections::VecDeque;
 
@@ -27,8 +30,25 @@ const EASE: f32 = 0.45;
 const EASE_FASTEST: f32 = std::f32::consts::LN_2;
 /// A camera that moved this far in one frame has jumped: nothing to keep calm.
 const JUMP: f32 = 10.0;
-/// The sky counts as this many times the farthest thing seen.
-const SKY_BEYOND: f32 = 1.6;
+/// A subject farther than this is part of a landscape: the scene decides Mid.
+const LANDSCAPE: f32 = 20.0;
+/// From `LANDSCAPE` to this many times it, the subject's distances give way to
+/// the scene's.
+const HANDOVER: f32 = 1.25;
+/// Mid's soft change is over this many metres before the subject.
+const LEAD: f32 = 0.5;
+/// The soft change reaches from the edge divided by this to the edge times it
+/// (`aurora_render::DistanceBands::EDGE_BLEND_RATIO`).
+const SOFT: f32 = 1.25;
+/// What is this many times farther than the subject is behind it.
+const BEHIND: f32 = 1.3;
+/// Each stretch of distance, this factor long, counts once however many
+/// points see it: a wide floor or a large wall pulls no harder than a figure.
+const STRETCH: f32 = 1.3;
+/// A grouping stays until a new one has less than this share of its spread.
+const KEEP: f64 = 0.9;
+/// A Mid given by a known subject follows it beyond this factor.
+const FOLLOW: f32 = 1.02;
 
 /// The grid size that stands for a saved number of points.
 pub fn snap_points(points: u32) -> u32 {
@@ -85,14 +105,61 @@ fn reading(solid: Option<f32>, water: Option<f32>) -> Reading {
     }
 }
 
-/// Where Mid and Far start for these readings; None where the scene has no
-/// say (few things, all at one distance, only water) and the draw distance's
-/// rule `rule` stands.
-pub fn split(readings: &[Reading], draw_distance: f32, rule: (f32, f32)) -> Option<(f32, f32)> {
+/// Distances as logarithms, sorted, each stretch of them weighing one.
+struct Weighed {
+    values: Vec<f32>,
+    /// Running sums of weight, weight x value and weight x value squared.
+    sums: Vec<[f64; 3]>,
+}
+
+impl Weighed {
+    fn new(values: Vec<f32>) -> Self {
+        let stretch = |v: f32| (v / STRETCH.ln()).floor() as i32;
+        let mut sums = vec![[0.0_f64; 3]];
+        for v in &values {
+            let count = values.iter().filter(|o| stretch(**o) == stretch(*v)).count();
+            let (w, v) = (1.0 / count as f64, f64::from(*v));
+            let [m, s, q] = sums[sums.len() - 1];
+            sums.push([m + w, s + w * v, q + w * v * v]);
+        }
+        Weighed { values, sums }
+    }
+
+    fn part(&self, from: usize, to: usize) -> [f64; 3] {
+        std::array::from_fn(|k| self.sums[to][k] - self.sums[from][k])
+    }
+
+    fn spread(&self, from: usize, to: usize) -> f64 {
+        let [m, s, q] = self.part(from, to);
+        q - s * s / m
+    }
+
+    fn middle(&self, from: usize, to: usize) -> f32 {
+        let [m, s, _] = self.part(from, to);
+        (s / m) as f32
+    }
+
+    fn border(&self, at: usize) -> f32 {
+        ((self.values[at - 1] + self.values[at]) * 0.5).exp()
+    }
+
+    /// How many values lie at or before `edge` metres.
+    fn before(&self, edge: f32) -> usize {
+        self.values.iter().filter(|v| **v <= edge.ln()).count()
+    }
+}
+
+fn log_metres(r: &Reading, draw_distance: f32) -> f32 {
+    r.metres().clamp(0.1, draw_distance.max(1.0)).ln()
+}
+
+/// Where Mid and Far start by the scene alone; None where it has no say (few
+/// things, all at one distance, only water) and the draw distance's rule
+/// `rule` stands. The sky is no group of its own. `kept` is the split in force.
+pub fn split(readings: &[Reading], draw_distance: f32, rule: (f32, f32), kept: Option<(f32, f32)>) -> Option<(f32, f32)> {
     let n = readings.len();
-    let cap = draw_distance.max(1.0);
-    let log = |d: f32| d.clamp(0.1, cap).ln();
-    let mut hits: Vec<f32> = readings.iter().filter(|r| **r != Reading::Sky).map(|r| log(r.metres())).collect();
+    let mut hits: Vec<f32> =
+        readings.iter().filter(|r| **r != Reading::Sky).map(|r| log_metres(r, draw_distance)).collect();
     if hits.len() * 4 < n || !readings.iter().any(|r| matches!(r, Reading::Solid(_))) {
         return None;
     }
@@ -101,47 +168,111 @@ pub fn split(readings: &[Reading], draw_distance: f32, rule: (f32, f32)) -> Opti
     if hits[hits.len() - 1 - trim] - hits[trim] < MIN_EDGE_SPACING.ln() {
         return None;
     }
-    let sky = hits[hits.len() - 1] + SKY_BEYOND.ln();
-    let mut values = hits;
-    values.resize(n, sky);
 
     // the split into three neighbouring groups with the least spread within them
+    let n = hits.len();
     let least = n.div_ceil(20).max(2);
     if n < 3 * least {
         return None;
     }
-    let mut sums = vec![(0.0_f64, 0.0_f64)];
-    for v in &values {
-        let (s, q) = sums[sums.len() - 1];
-        sums.push((s + f64::from(*v), q + f64::from(*v) * f64::from(*v)));
-    }
-    let spread = |from: usize, to: usize| {
-        let (s, q) = (sums[to].0 - sums[from].0, sums[to].1 - sums[from].1);
-        q - s * s / (to - from) as f64
-    };
+    let w = Weighed::new(hits);
+    let cost = |i: usize, j: usize| w.spread(0, i) + w.spread(i, j) + w.spread(j, n);
     let mut best = (f64::INFINITY, least, 2 * least);
     for i in least..=n - 2 * least {
         for j in i + least..=n - least {
-            let cost = spread(0, i) + spread(i, j) + spread(j, n);
-            if cost < best.0 {
-                best = (cost, i, j);
+            let c = cost(i, j);
+            if c < best.0 {
+                best = (c, i, j);
             }
         }
     }
-    let (_, i, j) = best;
-    let middle = |from: usize, to: usize| ((sums[to].0 - sums[from].0) / (to - from) as f64) as f32;
-    let border = |at: usize| ((values[at - 1] + values[at]) * 0.5).exp();
-    // (a hair under the factor: the sky alone stands exactly that far out)
+    let (new_cost, mut i, mut j) = best;
+    if let Some(kept) = kept {
+        // the grouping in force, its borders where the things are now
+        let (a, b) = (w.before(kept.0), w.before(kept.1));
+        if a >= least && b >= a + least && n >= b + least && new_cost > cost(a, b) * KEEP {
+            (i, j) = (a, b);
+        }
+    }
+    // (a hair under the factor: what stands exactly that far out counts)
     let apart = |a: f32, b: f32| b - a >= MIN_EDGE_SPACING.ln() - 0.001;
-    let (near, mid, far) = (middle(0, i), middle(i, j), middle(j, n));
+    let (near, mid, far) = (w.middle(0, i), w.middle(i, j), w.middle(j, n));
     let (inner, outer) = match (apart(near, mid), apart(mid, far)) {
-        (true, true) => (border(i), border(j)),
+        (true, true) => (w.border(i), w.border(j)),
         // two groups: Mid starts before the one that stands apart
-        (false, true) => (border(j), rule.1),
-        (true, false) => (border(i), rule.1),
+        (false, true) => (w.border(j), rule.1),
+        (true, false) => (w.border(i), rule.1),
         (false, false) => return None,
     };
     Some(within_sliders(inner, outer))
+}
+
+/// Where Far starts among what lies behind a subject `subject` metres away:
+/// between its two groups; None where there is too little behind it.
+fn far_behind(readings: &[Reading], subject: f32, draw_distance: f32, kept: Option<f32>) -> Option<f32> {
+    let past = (subject * BEHIND).ln();
+    let mut hits: Vec<f32> = readings
+        .iter()
+        .filter(|r| **r != Reading::Sky)
+        .map(|r| log_metres(r, draw_distance))
+        .filter(|v| *v > past)
+        .collect();
+    hits.sort_by(f32::total_cmp);
+    let n = hits.len();
+    if n < 2 || hits[n - 1] - hits[0] < MIN_EDGE_SPACING.ln() {
+        return None;
+    }
+    let w = Weighed::new(hits);
+    let cost = |i: usize| w.spread(0, i) + w.spread(i, n);
+    let best = (1..n).min_by(|a, b| cost(*a).total_cmp(&cost(*b)))?;
+    if let Some(kept) = kept {
+        let old = w.before(kept);
+        if old > 0 && old < n && cost(best) > cost(old) * KEEP {
+            return Some(w.border(old));
+        }
+    }
+    Some(w.border(best))
+}
+
+/// What the middle of the picture shows, metres away: the middle one of the
+/// grid's middle points, sky and water left out.
+fn middle_of_picture(readings: &[Reading]) -> Option<f32> {
+    let side = readings.len().isqrt();
+    let middle = side / 3..side - side / 3;
+    let mut seen: Vec<f32> = readings
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| middle.contains(&(i % side.max(1))) && middle.contains(&(i / side.max(1))))
+        .filter_map(|(_, r)| match r {
+            Reading::Solid(d) => Some(*d),
+            _ => None,
+        })
+        .collect();
+    seen.sort_by(f32::total_cmp);
+    seen.get(seen.len() / 2).copied()
+}
+
+/// Where the subject's distance came from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Who {
+    /// The point in focus.
+    Focus,
+    /// Our avatar, in the picture.
+    Avatar,
+    /// What stands at the middle of the picture.
+    Middle,
+}
+
+/// The distances for a subject `subject` metres away (`far` already found
+/// behind it), giving way to the scene's `scene` past `LANDSCAPE`.
+fn around_subject(subject: f32, far: Option<f32>, scene: (f32, f32), rule: (f32, f32)) -> (f32, f32) {
+    let inner = ((subject - LEAD) / SOFT).max(*INNER_RANGE.start());
+    // Far's soft change starts behind the subject
+    let outer = far.unwrap_or(rule.1).max(SOFT * (subject + LEAD)).max(inner * MIN_EDGE_SPACING);
+    let near = within_sliders(inner, outer);
+    let share = ((subject - LANDSCAPE) / (LANDSCAPE * (HANDOVER - 1.0))).clamp(0.0, 1.0);
+    let blend = |a: f32, b: f32| (a.ln() + (b.ln() - a.ln()) * share).exp();
+    within_sliders(blend(near.0, scene.0), blend(near.1, scene.1))
 }
 
 /// The two distances within the sliders' ranges, Far kept past Mid.
@@ -176,6 +307,10 @@ pub struct Finder {
     /// Seconds until the next reading is asked for.
     wait: f32,
     snap: bool,
+    /// The scene's split in force, and Far's behind the subject.
+    kept_scene: Option<(f32, f32)>,
+    kept_far: Option<f32>,
+    subject: Option<(Who, f32)>,
 }
 
 impl Finder {
@@ -189,12 +324,18 @@ impl Finder {
         &self.last
     }
 
+    /// The subject of the last reading.
+    pub fn subject(&self) -> Option<(Who, f32)> {
+        self.subject
+    }
+
     /// Once a frame: eases the distances, and says how many points a side to
     /// read this frame (0: none). `held` (a photo, a film, the loading screen)
     /// leaves everything where it is.
     pub fn step(&mut self, camera: Vec3, dt: f32, points: u32, held: bool) -> u32 {
         if self.camera.replace(camera).is_some_and(|c| c.distance(camera) > JUMP) {
             self.history.clear();
+            (self.kept_scene, self.kept_far) = (None, None);
             self.snap = true;
             self.wait = 0.0;
         }
@@ -222,8 +363,9 @@ impl Finder {
     }
 
     /// Takes a reading made from `from`; one from before a jump of the camera
-    /// is left.
-    pub fn take(&mut self, readings: Vec<Reading>, from: Vec3, draw_distance: f32, rule: (f32, f32)) {
+    /// is left. `known` is the subject the viewer knows of (the point in
+    /// focus or our avatar, in the picture) and its distance.
+    pub fn take(&mut self, readings: Vec<Reading>, known: Option<(Who, f32)>, from: Vec3, draw_distance: f32, rule: (f32, f32)) {
         if self.camera.is_some_and(|c| c.distance(from) > JUMP) {
             return;
         }
@@ -245,11 +387,26 @@ impl Finder {
             })
             .collect();
         self.last = readings;
-        let found = split(&middles, draw_distance, rule);
-        self.accept(found.unwrap_or(within_sliders(rule.0, rule.1)), found.is_some());
+        self.subject = known.or_else(|| middle_of_picture(&middles).map(|d| (Who::Middle, d)));
+        let scene = split(&middles, draw_distance, rule, self.kept_scene);
+        self.kept_scene = scene;
+        match self.subject {
+            Some((who, subject)) if subject <= LANDSCAPE * HANDOVER => {
+                self.kept_far = far_behind(&middles, subject, draw_distance, self.kept_far);
+                let proposal = around_subject(subject, self.kept_far, scene.unwrap_or(within_sliders(rule.0, rule.1)), rule);
+                self.accept(proposal, true, who != Who::Middle && subject <= LANDSCAPE);
+            }
+            subject => {
+                self.kept_far = None;
+                // the draw distance's Mid never lies behind the subject
+                let inner = subject.map_or(rule.0, |(_, d)| rule.0.min((d - LEAD) / SOFT));
+                self.accept(scene.unwrap_or(within_sliders(inner, rule.1)), scene.is_some(), false);
+            }
+        }
     }
 
-    fn accept(&mut self, proposal: (f32, f32), from_scene: bool) {
+    /// `follow`: the proposal's Mid is a known subject's, taken as it comes.
+    fn accept(&mut self, proposal: (f32, f32), from_scene: bool, follow: bool) {
         let snap = std::mem::take(&mut self.snap);
         let Some((target, target_from_scene)) = self.target.filter(|_| !snap) else {
             self.target = Some((proposal, from_scene));
@@ -267,6 +424,11 @@ impl Finder {
             return;
         }
         self.other_kind = 0;
+        let mut target = target;
+        if follow && (proposal.0 / target.0).ln().abs() > FOLLOW.ln() {
+            target.0 = proposal.0;
+            self.target = Some((target, from_scene));
+        }
         if !differs(proposal, target) {
             self.pending = false;
         } else if self.pending {
@@ -283,6 +445,8 @@ mod tests {
     use super::*;
 
     const RULE: (f32, f32) = (5.12, 25.6);
+    /// A subject far enough that the scene alone decides.
+    const AFAR: Option<(Who, f32)> = Some((Who::Avatar, 100.0));
 
     fn solid(groups: &[(usize, f32)]) -> Vec<Reading> {
         groups
@@ -294,51 +458,51 @@ mod tests {
     #[test]
     fn three_depths_are_parted_between_them() {
         for count in [3, 12, 85] {
-            let (inner, outer) = split(&solid(&[(count, 2.0), (count, 10.0), (count, 60.0)]), 256.0, RULE).expect("found");
+            let (inner, outer) = split(&solid(&[(count, 2.0), (count, 10.0), (count, 60.0)]), 256.0, RULE, None).expect("found");
             assert!((inner - (2.0f32 * 10.0).sqrt()).abs() < 0.05, "{inner}");
             assert!((outer - (10.0f32 * 60.0).sqrt()).abs() < 0.3, "{outer}");
         }
     }
 
     #[test]
-    fn the_sky_counts_to_far() {
-        let mut r = solid(&[(8, 2.0), (8, 8.0)]);
-        r.extend(std::iter::repeat_n(Reading::Sky, 9));
-        let (inner, outer) = split(&r, 256.0, RULE).expect("found");
-        assert!(inner > 2.0 && inner < 8.0 && outer > 8.0, "{inner} {outer}");
+    fn the_sky_is_no_group_of_its_own() {
+        let two = solid(&[(8, 2.0), (8, 8.0)]);
+        let mut with_sky = two.clone();
+        with_sky.extend(std::iter::repeat_n(Reading::Sky, 9));
+        assert_eq!(split(&with_sky, 256.0, RULE, None), split(&two, 256.0, RULE, None));
     }
 
     #[test]
     fn two_depths_give_mid_between_them_and_far_by_the_rule() {
-        let (inner, outer) = split(&solid(&[(12, 2.0), (13, 9.0)]), 256.0, RULE).expect("found");
+        let (inner, outer) = split(&solid(&[(12, 2.0), (13, 9.0)]), 256.0, RULE, None).expect("found");
         assert!(inner > 2.0 && inner < 9.0, "{inner}");
         assert!((outer - RULE.1).abs() < 0.01, "{outer}");
     }
 
     #[test]
     fn a_wall_the_sky_and_open_sea_leave_the_rule() {
-        assert_eq!(split(&solid(&[(25, 3.0)]), 256.0, RULE), None);
-        assert_eq!(split(&[Reading::Sky; 25], 256.0, RULE), None);
+        assert_eq!(split(&solid(&[(25, 3.0)]), 256.0, RULE, None), None);
+        assert_eq!(split(&[Reading::Sky; 25], 256.0, RULE, None), None);
         let sea: Vec<Reading> = (1..=25).map(|i| Reading::Water(i as f32 * 4.0)).collect();
-        assert_eq!(split(&sea, 256.0, RULE), None);
+        assert_eq!(split(&sea, 256.0, RULE, None), None);
         let mut few = solid(&[(2, 3.0), (2, 30.0)]);
         few.resize(25, Reading::Sky);
-        assert_eq!(split(&few, 256.0, RULE), None);
+        assert_eq!(split(&few, 256.0, RULE, None), None);
     }
 
     #[test]
     fn one_stray_point_does_not_move_the_distances() {
         let base = solid(&[(8, 2.0), (8, 10.0), (9, 60.0)]);
-        let before = split(&base, 256.0, RULE).expect("found");
+        let before = split(&base, 256.0, RULE, None).expect("found");
         let mut stray = base.clone();
         stray[0] = Reading::Solid(200.0);
-        let after = split(&stray, 256.0, RULE).expect("found");
+        let after = split(&stray, 256.0, RULE, None).expect("found");
         assert!(!differs(before, after), "{before:?} {after:?}");
     }
 
     #[test]
     fn what_was_read_stays_within_the_sliders() {
-        let (inner, outer) = split(&solid(&[(9, 0.01), (8, 300.0), (8, 4000.0)]), 4096.0, RULE).expect("found");
+        let (inner, outer) = split(&solid(&[(9, 0.01), (8, 300.0), (8, 4000.0)]), 4096.0, RULE, None).expect("found");
         assert!(INNER_RANGE.contains(&inner) && OUTER_RANGE.contains(&outer) && outer >= inner * MIN_EDGE_SPACING - 0.001);
     }
 
@@ -355,7 +519,7 @@ mod tests {
 
     fn fed(finder: &mut Finder, readings: &[Reading], times: usize) {
         for _ in 0..times {
-            finder.take(readings.to_vec(), Vec3::ZERO, 256.0, RULE);
+            finder.take(readings.to_vec(), AFAR, Vec3::ZERO, 256.0, RULE);
             for _ in 0..6 {
                 finder.step(Vec3::ZERO, 1.0 / 30.0, 25, false);
             }
@@ -396,9 +560,9 @@ mod tests {
         let there = Vec3::new(100.0, 0.0, 0.0);
         assert_eq!(f.step(there, 0.03, 25, false), 5);
         let other = solid(&[(8, 4.0), (8, 20.0), (9, 120.0)]);
-        f.take(other.clone(), Vec3::ZERO, 256.0, RULE);
+        f.take(other.clone(), AFAR, Vec3::ZERO, 256.0, RULE);
         assert_eq!(f.edges(), start);
-        f.take(other, there, 256.0, RULE);
+        f.take(other, AFAR, there, 256.0, RULE);
         assert!((f.edges().expect("read").0 - 80.0f32.sqrt()).abs() < 0.2);
     }
 
@@ -408,6 +572,73 @@ mod tests {
         let asked = (0..60).filter(|_| f.step(Vec3::ZERO, 1.0 / 30.0, 256, false) == 16).count();
         assert!((9..=11).contains(&asked), "{asked}");
         assert!((0..60).all(|_| f.step(Vec3::ZERO, 1.0 / 30.0, 9, true) == 0));
+    }
+
+    /// The soft change of Mid is over before the subject, and Far's starts
+    /// behind it.
+    fn holds_the_subject(edges: (f32, f32), subject: f32) -> bool {
+        edges.0 * SOFT <= subject && edges.1 / SOFT >= subject
+    }
+
+    #[test]
+    fn mid_begins_at_the_subject_and_far_behind_it() {
+        let mut f = Finder::default();
+        let scene = solid(&[(8, 1.6), (8, 12.0), (9, 60.0)]);
+        for _ in 0..3 {
+            f.take(scene.clone(), Some((Who::Avatar, 4.0)), Vec3::ZERO, 256.0, RULE);
+        }
+        let edges = f.edges().expect("read");
+        assert!(((edges.0 * SOFT) - 3.5).abs() < 0.01, "{edges:?}");
+        assert!((edges.1 - (12.0f32 * 60.0).sqrt()).abs() < 0.3, "{edges:?}");
+    }
+
+    #[test]
+    fn the_middle_of_the_picture_is_the_subject_without_a_known_one() {
+        let mut r = vec![Reading::Water(3.0); 25];
+        for i in [6, 7, 8, 11, 12, 13, 16, 17] {
+            r[i] = Reading::Solid(6.0);
+        }
+        assert_eq!(middle_of_picture(&r), Some(6.0));
+        assert_eq!(middle_of_picture(&[Reading::Sky; 9]), None);
+    }
+
+    #[test]
+    fn a_walk_past_the_landscape_limit_does_not_jump() {
+        let mut f = Finder::default();
+        let scene = solid(&[(8, 30.0), (8, 90.0), (9, 200.0)]);
+        let mut last: Option<(f32, f32)> = None;
+        // 15 to 25 m at 1 m/s, five readings a second, thirty frames
+        for step in 0..=60 {
+            let subject = (15.0 + 0.2 * step as f32).min(25.0);
+            f.take(scene.clone(), Some((Who::Avatar, subject)), Vec3::ZERO, 256.0, RULE);
+            for _ in 0..6 {
+                f.step(Vec3::ZERO, 1.0 / 30.0, 25, false);
+            }
+            let now = f.edges().expect("read");
+            if subject <= LANDSCAPE {
+                assert!(holds_the_subject(now, subject), "{subject} {now:?}");
+            }
+            if let Some(before) = last {
+                assert!((now.0 / before.0).max(before.0 / now.0) <= 1.16, "{subject} {before:?} {now:?}");
+            }
+            last = Some(now);
+        }
+    }
+
+    #[test]
+    fn a_nearing_subject_takes_mid_with_it_at_once() {
+        let mut f = Finder::default();
+        let scene = solid(&[(8, 2.0), (8, 20.0), (9, 60.0)]);
+        for (subject, readings) in [(10.0, 3), (9.0, 15)] {
+            for _ in 0..readings {
+                f.take(scene.clone(), Some((Who::Focus, subject)), Vec3::ZERO, 256.0, RULE);
+                for _ in 0..6 {
+                    f.step(Vec3::ZERO, 1.0 / 30.0, 25, false);
+                }
+            }
+        }
+        let now = f.edges().expect("read");
+        assert!(holds_the_subject(now, 8.7), "{now:?}");
     }
 
     #[test]

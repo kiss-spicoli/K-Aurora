@@ -38,6 +38,9 @@ pub enum Command {
     /// Colour the distance bands, or not (never saved, so `set` cannot).
     BandsShow(bool),
     BandsGet,
+    /// `bands focus x_m= y_m= z_m=` or `off`: the point in focus the bands
+    /// take as their subject (the demo's camera has none of its own).
+    BandsFocus(Option<Vec3>),
     Get(Query),
     Capture(PathBuf),
     Quit,
@@ -184,7 +187,11 @@ fn parse(line: &str) -> Result<Command, String> {
             "show on" => Ok(Command::BandsShow(true)),
             "show off" => Ok(Command::BandsShow(false)),
             "get" => Ok(Command::BandsGet),
-            _ => Err("bands show on|off, bands get".to_owned()),
+            "focus off" => Ok(Command::BandsFocus(None)),
+            _ => match first_word(rest) {
+                ("focus", tail) => named(tail, ["x_m", "y_m", "z_m"]).map(|[x, y, z]| Command::BandsFocus(Some(Vec3::new(x, y, z)))),
+                _ => Err("bands show on|off, bands get, bands focus ...".to_owned()),
+            },
         },
         "get" => parse_get(rest).map(Command::Get),
         "capture" if !rest.is_empty() => Ok(Command::Capture(rest.into())),

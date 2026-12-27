@@ -66,6 +66,12 @@ impl DepthGrid {
         ((2 * x + 1) * self.width / (2 * side), (2 * y + 1) * self.height / (2 * side))
     }
 
+    /// Whether a world position lies within the picture (hidden or not).
+    pub fn sees(&self, position: Vec3) -> bool {
+        let clip = self.inv_view_proj.inverse() * position.extend(1.0);
+        clip.w > 0.0 && clip.x.abs() <= clip.w && clip.y.abs() <= clip.w
+    }
+
     /// World position of the surface at point `i`; None for the sky.
     pub fn point(&self, i: usize) -> Option<Vec3> {
         let (x, y) = self.pixel(i);

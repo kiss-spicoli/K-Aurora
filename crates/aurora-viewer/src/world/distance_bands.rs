@@ -79,8 +79,8 @@ impl Default for DistanceBands {
             enabled: false,
             show: false,
             manual_edges: false,
-            from_scene: false,
-            points: 25,
+            from_scene: true,
+            points: 256,
             inner: 2.5,
             outer: 12.5,
             near_exposure: 0.0,
@@ -384,7 +384,7 @@ mod tests {
 
     #[test]
     fn the_scene_counts_only_in_its_own_way() {
-        let mut bands = DistanceBands::default();
+        let mut bands = DistanceBands { from_scene: false, ..DistanceBands::default() };
         let found = Some((4.0, 30.0));
         assert_eq!(bands.edges(256.0, found), DistanceBands::rule_edges(256.0));
         bands.from_scene = true;
@@ -392,8 +392,8 @@ mod tests {
         assert_eq!(bands.edges(256.0, None), DistanceBands::rule_edges(256.0));
         bands.manual_edges = true;
         assert_eq!(bands.edges(256.0, found), (2.5, 12.5));
-        // an older file reads the way it had
+        // a file without the choice takes the scene
         let read: DistanceBands = serde_json::from_str(r#"{"enabled":true}"#).expect("read");
-        assert!(!read.from_scene && read.points == 25);
+        assert!(read.from_scene && read.points == 256);
     }
 }
