@@ -233,11 +233,11 @@ impl App {
                 let shown = widgets::overlay(ui, p, egui::Margin::symmetric(10, 6), |ui| {
                     let version = crate::looks::REFERENCE_VERSION;
                     let title = aurora_i18n::tr!("reference-sign", version = version);
-                    ui.add(egui::Label::new(egui::RichText::new(title).size(12.0).color(p.ink)).selectable(false));
+                    ui.add(egui::Label::new(egui::RichText::new(title).size(12.0).color(p.ink)).selectable(false).extend());
                     if !changed.is_empty() {
                         let what = names(&changed);
                         let line = aurora_i18n::tr!("reference-sign-changed", what = what);
-                        ui.add(egui::Label::new(egui::RichText::new(line).size(12.0).color(p.muted)).selectable(false));
+                        ui.add(egui::Label::new(egui::RichText::new(line).size(12.0).color(p.muted)).selectable(false).extend());
                     }
                 });
                 if opens {
