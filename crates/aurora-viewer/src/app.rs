@@ -1353,6 +1353,10 @@ pub struct App {
     demo_bands: Option<crate::world::distance_bands::DistanceBands>,
     /// Distance bands' edges found from the scene, while that way is chosen.
     band_finder: crate::world::distance_bands::auto::Finder,
+    /// The demo moved the camera: its aim is no point in focus, only what
+    /// `bands focus` set is.
+    demo_aimed: bool,
+    demo_band_focus: Option<Vec3>,
     map_tiles: ui::map_tiles::MapTiles,
     /// Far terrain while it is on (app/far_terrain.rs).
     far_terrain: Option<Box<crate::far_terrain::FarTerrain>>,
@@ -3003,6 +3007,8 @@ impl App {
             region_tracker_ui: Default::default(),
             demo_bands: crate::world::distance_bands::demo_bands(),
             band_finder: Default::default(),
+            demo_aimed: false,
+            demo_band_focus: None,
             map_tiles: ui::map_tiles::MapTiles::new(),
             far_terrain: None,
             far_limits: None,
@@ -7221,6 +7227,24 @@ impl App {
             // held actions are read every frame
             _ => {}
         }
+    }
+
+    /// The subject Distance Bands' Mid begins at, when the viewer knows one:
+    /// the point in focus, else our avatar, where the grid's picture shows it.
+    fn band_subject(&self, grid: &aurora_render::DepthGrid) -> Option<(crate::world::distance_bands::auto::Who, f32)> {
+        use crate::world::distance_bands::auto::Who;
+        if self.camera.mouselook() {
+            return None;
+        }
+        let focus = if self.demo_aimed { self.demo_band_focus } else { self.camera.focus_point() };
+        if let Some(point) = focus.filter(|p| grid.sees(*p)) {
+            return Some((Who::Focus, point.distance(grid.camera)));
+        }
+        let body = self.world.agent.position;
+        [body, body + Vec3::Z * 0.8]
+            .into_iter()
+            .any(|p| grid.sees(p))
+            .then(|| (Who::Avatar, body.distance(grid.camera)))
     }
 
     /// Diagnostic depth-only picking: where a ray enters and leaves our
@@ -15884,7 +15908,8 @@ impl App {
                 let draw_distance = self.settings.own_draw_distance();
                 let readings = crate::world::distance_bands::auto::readings(&grid, Some(self.world.main_water_height()));
                 let rule = crate::world::distance_bands::DistanceBands::rule_edges(draw_distance);
-                self.band_finder.take(readings, grid.camera, draw_distance, rule);
+                let subject = self.band_subject(&grid);
+                self.band_finder.take(readings, subject, grid.camera, draw_distance, rule);
             }
             self.band_finder.step(render_eye, dt, bands.points, held)
         } else {
