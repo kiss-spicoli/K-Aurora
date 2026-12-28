@@ -102,7 +102,7 @@ impl App {
             let was_mouselook = self.camera.mouselook();
             self.stop_autopilot(true);
             self.camera.change_to_default(&mut self.world.agent, &self.settings.camera);
-            self.camera.end_free(&self.settings.camera);
+            self.camera.free_to_flycam(&self.settings.camera);
             self.snapshots.ui.free.on = false;
             self.photo_free_camera();
             self.camera.start_flycam(&self.settings.camera, gamepad && was_mouselook);

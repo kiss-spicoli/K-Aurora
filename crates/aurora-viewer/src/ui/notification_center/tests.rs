@@ -68,6 +68,23 @@ fn a_card_unrolls_then_folds_into_the_bell() {
 
 /// The region restart's card (show_toast="false") waits under the bell
 /// without unrolling, and the bell counts it at once.
+/// `World::notify_to_history`: seen for its time, then gone, never counted.
+#[test]
+fn a_passing_notice_unrolls_and_is_not_kept() {
+    let mut list = Notifications::default();
+    let mut c = CenterUi::default();
+    update(&list, &mut c, at(0.0), 10.0);
+    let id = info(&mut list, "Scenes");
+    list.list.iter_mut().for_each(|n| n.transient = true);
+    update(&list, &mut c, at(1.0), 10.0);
+    assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), [id]);
+    for t in 0..200 {
+        update(&list, &mut c, at(1.0 + f64::from(t) * 0.1), 10.0);
+    }
+    assert!(c.peek.is_empty());
+    assert_eq!(bell_count(&list, &c), 0);
+}
+
 #[test]
 fn a_quiet_card_never_unrolls() {
     let mut list = Notifications::default();

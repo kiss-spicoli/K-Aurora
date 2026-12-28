@@ -18872,6 +18872,7 @@ scenes-restore = Restaurer
 scenes-draw-distance = Enregistrée avec une distance d'affichage de { $saved } m. La vôtre, { $own } m, ne change pas.
 scenes-restore-elsewhere = Cette Scène se trouve à { $region }. Allez-y, puis restaurez-la.
 scenes-restore-held = Impossible de restaurer une Scène tant que la caméra est restreinte.
+scenes-restore-headset = Impossible de restaurer une Scène dans le casque VR.
 scenes-restore-hidden = Impossible de restaurer une Scène tant que le lieu est masqué.
 scenes-name = Nom de la scène
 scenes-with-avatar = Enregistrer aussi la place de mon avatar

@@ -1251,6 +1251,7 @@ pub struct App {
     scenes_ui: ui::scenes::ScenesUi,
     /// AURORA_DEMO_SCENES: the lens and the draw distance to put back.
     demo_own_view: Option<(f32, f32)>,
+    demo_own_photo: Option<crate::settings::PhotoWindowStyle>,
     scene_store: crate::scenes::Store,
     debug_settings_demo_done: bool,
     /// Phototools (the toolbar's `phototools`).
@@ -2872,6 +2873,7 @@ impl App {
             camera_position_ui: Default::default(),
             scenes_ui: Default::default(),
             demo_own_view: None,
+            demo_own_photo: None,
             scene_store: Default::default(),
             debug_settings_demo_done: false,
             phototools_ui: Default::default(),

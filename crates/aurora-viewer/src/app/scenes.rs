@@ -107,6 +107,11 @@ impl App {
         if self.world.rlva.camera_view_held() {
             return Err(tr!("scenes-restore-held").to_owned());
         }
+        // its views have a rig of their own (`apply_vr_mode`), and a view that
+        // jumps or tilts by itself is bad for whoever wears it
+        if self.vr_mode.is_some() {
+            return Err(tr!("scenes-restore-headset").to_owned());
+        }
         let spec = &scene.camera_specification;
         let at = &spec.camera_location;
         // the connected regions of that name, each with its grid if known
@@ -489,8 +494,8 @@ impl App {
     /// AURORA_DEMO_SCENES=restore, a launch after =1: "Demo view" is read
     /// from its file and restored under another draw distance setting and
     /// from the front of the avatar; then the camera is turned about it, goes
-    /// back by Escape and by walking, and the photo mode's free camera and
-    /// mouselook are moved there too.
+    /// back by Escape and by walking, and is moved there from mouselook and in
+    /// the photo mode, on the free camera and off it.
     fn scenes_restore_demo(&mut self, size: (u32, u32)) {
         // a setting that differs from the Scene's, in memory only
         const OWN: f32 = 200.0;
@@ -520,6 +525,11 @@ impl App {
             640 => {
                 self.demo_own_view = Some((self.settings.camera.fov, self.settings.draw_distance));
                 self.settings.draw_distance = OWN;
+                // (the full-screen viewfinder hides every window)
+                self.demo_own_photo = Some(std::mem::replace(
+                    &mut self.settings.photo_window,
+                    crate::settings::PhotoWindowStyle::Panel,
+                ));
                 // so that restoring moves and turns the camera, not only
                 // its lens
                 self.switch_camera_view(crate::camera::CameraPreset::Front);
@@ -559,17 +569,41 @@ impl App {
                 self.panels.snapshot = true;
                 self.snapshots.ui.free.on = true;
             }
+            // so that restoring moves the free camera
+            1600 => {
+                if let Some(free) = self.camera.free_mut() {
+                    free.position += Vec3::new(3.0, 6.0, 4.0);
+                    free.yaw += 1.5;
+                }
+            }
             1660 => {
                 self.log_demo_view("photo mode, free", size);
                 restore(self);
             }
-            1780 => self.log_demo_view("restored in photo mode", size),
-            1800 => self.panels.snapshot = false,
-            1900 => {
-                self.log_demo_view("photo mode closed", size);
+            1780 => {
+                self.log_demo_view("restored in photo mode", size);
+                key(self, ArrowUp, true);
+            }
+            1800 => key(self, ArrowUp, false),
+            1840 => {
+                self.log_demo_view("free camera flown on", size);
+                self.snapshots.ui.free.on = false;
+            }
+            1960 => {
+                self.log_demo_view("free camera ended", size);
+                restore(self);
+            }
+            2080 => {
+                self.log_demo_view("restored in photo mode, not free", size);
+                self.panels.snapshot = false;
+            }
+            2110 => key(self, Escape, true),
+            2111 => key(self, Escape, false),
+            2220 => {
+                self.log_demo_view("photo mode closed, after Escape", size);
                 self.scenes_demo_view_back();
             }
-            1910 => {
+            2230 => {
                 log::info!("demo scenes: quitting");
                 self.confirm_exit(crate::ui::exit::Action::Quit);
             }
@@ -583,6 +617,9 @@ impl App {
         if let Some((fov, draw_distance)) = self.demo_own_view.take() {
             self.settings.camera.fov = fov;
             self.settings.draw_distance = draw_distance;
+        }
+        if let Some(style) = self.demo_own_photo.take() {
+            self.settings.photo_window = style;
         }
     }
 

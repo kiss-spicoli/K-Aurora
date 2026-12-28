@@ -18857,6 +18857,7 @@ scenes-restore = Restore
 scenes-draw-distance = Saved with a draw distance of { $saved } m. Yours, { $own } m, stays.
 scenes-restore-elsewhere = This Scene is in { $region }. Go there, then restore it.
 scenes-restore-held = A Scene cannot be restored while the camera is restricted.
+scenes-restore-headset = A Scene cannot be restored in the VR headset.
 scenes-restore-hidden = A Scene cannot be restored while the location is hidden.
 scenes-name = Scene name
 scenes-with-avatar = Save my avatar's place too

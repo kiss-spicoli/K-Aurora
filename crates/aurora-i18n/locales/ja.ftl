@@ -18544,6 +18544,7 @@ scenes-restore = 復元
 scenes-draw-distance = 保存時の描画距離は { $saved }ｍです。現在の設定（{ $own }ｍ）は変わりません。
 scenes-restore-elsewhere = このシーンは { $region } にあります。そこへ移動してから復元してください。
 scenes-restore-held = カメラが制限されている間はシーンを復元できません。
+scenes-restore-headset = ＶＲヘッドセットの使用中はシーンを復元できません。
 scenes-restore-hidden = 場所が非表示の間はシーンを復元できません。
 scenes-name = シーン名
 scenes-with-avatar = アバターの位置も保存する
