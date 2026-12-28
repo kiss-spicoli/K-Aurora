@@ -33,7 +33,11 @@ fn floats(c: [u8; 4]) -> [f32; 3] {
     [f32::from(c[0]) / 255.0, f32::from(c[1]) / 255.0, f32::from(c[2]) / 255.0]
 }
 
-/// The distance tabs, the edges' tuning and the values that work by distance.
+/// The room between "All" and the three distances, in points.
+const ALL_GAP: f32 = 10.0;
+
+/// The distance tabs, the edges' tuning (with a distance chosen only) and the
+/// values that work by distance.
 /// `tab`: 0 All, then Foreground, Midground, Background. `sky`: "All"'s
 /// ambient and sun colour; `scale`: their swatches' (the sky's).
 #[allow(clippy::too_many_arguments)]
@@ -58,12 +62,12 @@ pub fn section(
             name.push_str(" \u{2022}");
         }
     }
-    let options: Vec<(&str, bool)> = names.iter().map(|n| (n.as_str(), false)).collect();
-    ui.push_id("distance_tabs", |ui| widgets::segmented(ui, p, tab, &options))
-        .response
-        .on_hover_text(aurora_i18n::tr!("distance-bands-about"));
-    tuning(ui, p, bands, draw_distance, found);
+    tabs(ui, p, tab, &names);
     widgets::divider(ui, p);
+    if *tab != 0 {
+        tuning(ui, p, bands, draw_distance, found);
+        ui.add_space(4.0);
+    }
     match tab.checked_sub(1) {
         None => {
             colors(ui, p, &mut sky.ambient, &mut sky.sunlight, scale);
@@ -109,6 +113,26 @@ pub fn section(
             }
         }
     }
+}
+
+/// "All" and, apart from it, the three distances: two tracks, one of them lit.
+fn tabs(ui: &mut egui::Ui, p: &Palette, tab: &mut usize, names: &[String; 4]) {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        // (past the end of a track: none of its segments is lit)
+        let mut all = if *tab == 0 { 0 } else { usize::MAX };
+        if widgets::segmented(ui, p, &mut all, &[(names[0].as_str(), false)]) {
+            *tab = 0;
+        }
+        ui.add_space(ALL_GAP);
+        let mut band = tab.checked_sub(1).unwrap_or(usize::MAX);
+        let options: Vec<(&str, bool)> = names[1..].iter().map(|n| (n.as_str(), false)).collect();
+        if widgets::segmented(ui, p, &mut band, &options) {
+            *tab = band + 1;
+        }
+    })
+    .response
+    .on_hover_text(aurora_i18n::tr!("distance-bands-about"));
 }
 
 fn tuning(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance: f32, found: Option<(f32, f32)>) {
@@ -225,5 +249,39 @@ mod tests {
         }
         assert_eq!(bands, before);
         assert_eq!(sky, was);
+    }
+
+    #[test]
+    fn the_edges_and_their_colours_show_with_a_distance_only() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<String>) {
+            match shape {
+                egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut bands = DistanceBands {
+            show: true,
+            ..DistanceBands::default()
+        };
+        let mut sky = SkyFrame::default();
+        for mut tab in [1, 0, 2, 3] {
+            let at = tab;
+            let output = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
+                section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None);
+            }));
+            let mut drawn = Vec::new();
+            output.shapes.iter().for_each(|s| texts(&s.shape, &mut drawn));
+            for label in [aurora_i18n::tr!("distance-bands-from"), aurora_i18n::tr!("distance-bands-show")] {
+                assert_eq!(drawn.iter().any(|t| t == label), at != 0, "tab {at}: {label}");
+            }
+            assert_eq!(tab, at);
+            let selector = crate::ui::environment::EnvironmentUi::with_distance_tab(tab);
+            assert_eq!(selector.distance_tint_drawn(), at != 0);
+            // the switch keeps its state while it is out of sight
+            assert!(bands.show);
+        }
     }
 }
