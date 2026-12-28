@@ -113,8 +113,10 @@ pub struct Viewfinder {
     covered: Option<(String, Option<(String, bool)>)>,
     /// The shutter button is held by the mouse.
     mouse_down: bool,
-    /// The dock's columns this frame (`columns_on`).
+    /// The dock's columns this frame, and the room between two of its buttons
+    /// (`dock_on`).
     columns: usize,
+    dock_gap: f32,
     /// AE-L: the automatic exposure held.
     pub ae_lock: bool,
     /// The self-timer runs: when the photo goes (egui's clock).
@@ -737,7 +739,7 @@ impl Viewfinder {
         let before = s.clone();
         let light_before = panel.light;
         let screen = ctx.content_rect();
-        self.columns = columns_on(screen, f.inventory);
+        (self.columns, self.dock_gap) = dock_on(screen, f.inventory);
         let display = s.viewfinder.display;
         let full = display == Display::Full;
         let shows = display != Display::Hidden;
@@ -1821,7 +1823,7 @@ impl Viewfinder {
             .fixed_pos(Pos2::new(screen.right() - 20.0, screen.center().y))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.spacing_mut().item_spacing.y = DOCK_GAP;
+                    ui.spacing_mut().item_spacing.y = self.dock_gap;
                     self.dock_shot(ui, p, s, panel, f, out);
                     if one {
                         ui.add_space(SHUTTER_ROOM);
@@ -1841,7 +1843,7 @@ impl Viewfinder {
             .fixed_pos(Pos2::new(screen.right() - 20.0 - SHUTTER_SIDE - DOCK_GAP, top))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.spacing_mut().item_spacing.y = DOCK_GAP;
+                    ui.spacing_mut().item_spacing.y = self.dock_gap;
                     self.dock_scene(ui, p, s, panel, f, out);
                 });
             });
@@ -2511,6 +2513,8 @@ enum Face<'a> {
 pub(crate) const DOCK_SIDE: f32 = 44.0;
 /// Between two of the dock's buttons.
 const DOCK_GAP: f32 = 10.0;
+/// The same where that keeps the dock in one column on a short window.
+const DOCK_GAP_CLOSE: f32 = 6.0;
 /// The shutter's button, and the room above and under it.
 const SHUTTER_SIDE: f32 = 66.0;
 const SHUTTER_ROOM: f32 = 6.0;
@@ -2518,11 +2522,15 @@ const SHUTTER_ROOM: f32 = 6.0;
 /// sharp zone's text, at the dock's side.
 const DOCK_CLEAR: f32 = 58.0;
 
-/// The dock's columns, for `buttons` in `room` points of height: a second
-/// one, left of the shutter's, when one is too tall (a 1080p screen at 125 %).
-fn dock_columns(room: f32, buttons: usize) -> usize {
-    let height = buttons as f32 * (DOCK_SIDE + DOCK_GAP) + SHUTTER_SIDE + 2.0 * SHUTTER_ROOM;
-    if height <= room { 1 } else { 2 }
+/// The dock's columns, and the room between two buttons, for `buttons` in
+/// `room` points of height: closer together when one column is too tall, then
+/// a second one, left of the shutter's (a 1080p screen at 125 %).
+fn dock_columns(room: f32, buttons: usize) -> (usize, f32) {
+    let fits = |gap: f32| buttons as f32 * (DOCK_SIDE + gap) + SHUTTER_SIDE + 2.0 * SHUTTER_ROOM <= room;
+    match [DOCK_GAP, DOCK_GAP_CLOSE].into_iter().find(|gap| fits(*gap)) {
+        Some(gap) => (1, gap),
+        None => (2, DOCK_GAP),
+    }
 }
 
 /// Left of the dock: where its panels open and the windows over the picture
@@ -2543,9 +2551,9 @@ fn histogram_place(screen: Rect, columns: usize) -> Rect {
     Rect::from_min_size(Pos2::new(dock_left(screen, columns) - size.x, screen.top() + 52.0), size)
 }
 
-/// The dock's columns on this `screen`: thirteen buttons, and the inventory's
+/// `dock_columns` on this `screen`: thirteen buttons, and the inventory's
 /// with Edit's, which are absent together (the outfit's square photo mode).
-fn columns_on(screen: Rect, inventory: DockTool) -> usize {
+fn dock_on(screen: Rect, inventory: DockTool) -> (usize, f32) {
     let buttons = if inventory == DockTool::Absent { 13 } else { 15 };
     dock_columns(screen.height() - 2.0 * DOCK_CLEAR, buttons)
 }
@@ -2554,7 +2562,7 @@ fn columns_on(screen: Rect, inventory: DockTool) -> usize {
 /// the whole `screen` but the dock, whose shutter stays in reach. A window
 /// against the right edge moves clear of it, and comes back with the room.
 pub(crate) fn windows_room(screen: Rect, inventory: DockTool) -> Rect {
-    let right = dock_left(screen, columns_on(screen, inventory));
+    let right = dock_left(screen, dock_on(screen, inventory).0);
     Rect::from_min_max(screen.min, Pos2::new(right, screen.bottom()))
 }
 
@@ -2958,17 +2966,20 @@ mod dock_tests {
 
     #[test]
     fn the_dock_folds_in_two_when_the_window_is_too_short() {
-        // a column of 13 is 780 points tall, of 15, 888
-        assert_eq!(dock_columns(888.0, 15), 1);
-        assert_eq!(dock_columns(887.0, 15), 2);
-        assert_eq!(dock_columns(780.0, 13), 1);
-        assert_eq!(dock_columns(779.0, 13), 2);
-        let on = |height: f32, inventory| columns_on(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, height)), inventory);
-        assert_eq!(on(1004.0, DockTool::Closed), 1);
-        assert_eq!(on(1003.0, DockTool::Closed), 2);
+        // a column of 13 is 780 points tall, of 15, 888; closer together,
+        // 728 and 828
+        assert_eq!(dock_columns(888.0, 15), (1, 10.0));
+        assert_eq!(dock_columns(887.0, 15), (1, 6.0));
+        assert_eq!(dock_columns(828.0, 15), (1, 6.0));
+        assert_eq!(dock_columns(827.0, 15), (2, 10.0));
+        assert_eq!(dock_columns(780.0, 13), (1, 10.0));
+        assert_eq!(dock_columns(728.0, 13), (1, 6.0));
+        assert_eq!(dock_columns(727.0, 13), (2, 10.0));
+        let on = |height: f32, inventory| dock_on(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, height)), inventory).0;
+        assert_eq!(on(944.0, DockTool::Closed), 1);
+        assert_eq!(on(943.0, DockTool::Closed), 2);
         assert_eq!(on(864.0, DockTool::Closed), 2, "a 1080p screen at 125 %");
-        assert_eq!(on(896.0, DockTool::Absent), 1);
-        assert_eq!(on(895.0, DockTool::Absent), 2);
+        assert_eq!(on(864.0, DockTool::Absent), 1);
     }
 
     /// The Inventory button with @showinv: seen, greyed, and it does nothing.
