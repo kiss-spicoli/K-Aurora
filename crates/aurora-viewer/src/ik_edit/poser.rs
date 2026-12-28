@@ -466,6 +466,14 @@ impl Editor {
     pub(super) fn poser_edited(&self, bone: usize) -> bool {
         self.poser.active && self.poser.sessions.get(&self.poser.subject).is_some_and(|s| s.edited(bone))
     }
+    pub(super) fn poser_locked(&self, bone: usize) -> bool {
+        self.poser.active
+            && self
+                .poser
+                .sessions
+                .get(&self.poser.subject)
+                .is_some_and(|s| s.pose.locks.contains_key(&bone))
+    }
     pub fn poser_dof(&self) -> bool {
         self.poser.active && self.poser.dof
     }

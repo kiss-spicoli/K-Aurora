@@ -759,7 +759,6 @@ impl Editor {
                 }
             });
         });
-        ui.add_space(4.0);
         // wrapped: a hint too long for the row made the whole panel wider than
         // the window, and the number boxes ran out of it
         ui.horizontal_wrapped(|ui| {
@@ -889,6 +888,19 @@ impl Editor {
         if edited {
             self.apply_joint_value(rig, frame, bone, value);
         }
+        // what the pin is for, and what is pinned (Aurora's own words for
+        // its own lock). Under the fields: it never takes one of them out of a
+        // small window
+        let pinned: Vec<String> = self.poser.sessions.get(&self.poser.subject).map_or_else(Vec::new, |s| {
+            s.pose.locks.keys().map(|b| bones::label(&rig.canonical_names[*b])).collect()
+        });
+        let line = if pinned.is_empty() {
+            aurora_i18n::tr!("poser-pin-hint").to_string()
+        } else {
+            aurora_i18n::tr!("poser-pin-held", joints = pinned.join(", ")).to_string()
+        };
+        ui.add_space(8.0);
+        ui.add(egui::Label::new(egui::RichText::new(line).size(12.0).color(p.muted)).wrap());
         ui.add_space(14.0);
         bones::caption(ui, p, aurora_i18n::text("poser-whole-pose"));
         ui.horizontal_wrapped(|ui| {

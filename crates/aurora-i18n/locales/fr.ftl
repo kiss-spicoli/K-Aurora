@@ -15165,6 +15165,8 @@ poser-mirror = Copier en miroir de l’autre côté
 poser-flip = Inverser
 poser-symmetry-lr = Gauche → droite
 poser-symmetry-rl = Droite → gauche
+poser-pin-hint = Épinglez un pied ou une main : il reste en place quand vous déplacez le bassin.
+poser-pin-held = Épinglés : { $joints }. Ils restent en place quand vous déplacez le bassin.
 poser-world-lock = Bloquer / libérer dans le monde
 poser-together = { $count ->
     [one] + { $count } articulation suit celle-ci

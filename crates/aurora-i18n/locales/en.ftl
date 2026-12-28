@@ -15151,6 +15151,8 @@ poser-mirror = Mirror to the other side
 poser-flip = Flip
 poser-symmetry-lr = Left → right
 poser-symmetry-rl = Right → left
+poser-pin-hint = Pin a foot or hand and it stays put while you move the pelvis.
+poser-pin-held = Pinned: { $joints }. These stay put while you move the pelvis.
 poser-world-lock = Lock / unlock in-world
 poser-together = { $count ->
     [one] + { $count } joint moves with it

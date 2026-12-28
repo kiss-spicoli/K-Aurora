@@ -615,7 +615,9 @@ impl Editor {
             .map(|value| ui.painter().layout_job(readout(p, self.poser.transform, value)));
         let values_w = values.as_ref().map_or(0.0, |g| g.size().x + 10.0);
         let edited = self.poser_edited(bone);
-        let name_left = row.left() + 26.0 + if edited { 11.0 } else { 0.0 };
+        let locked = self.poser_locked(bone);
+        let dot = if edited { 11.0 } else { 0.0 };
+        let name_left = row.left() + 26.0 + dot + if locked { 15.0 } else { 0.0 };
         let title_w = ui
             .painter()
             .layout_no_wrap(title.clone(), font.clone(), p.ink)
@@ -643,6 +645,16 @@ impl Editor {
         if edited {
             ui.painter()
                 .circle_filled(egui::pos2(row.left() + 29.0, row.center().y), 3.0, p.violet_light);
+        }
+        // and a pinned one the pin, as the button that pins it
+        if locked {
+            let at = egui::pos2(row.left() + 32.0 + dot, row.center().y);
+            crate::ui::viewfinder::icon(
+                ui.painter(),
+                "pin-filled",
+                egui::Rect::from_center_size(at, egui::Vec2::splat(12.0)),
+                p.teal,
+            );
         }
         widgets::paint_elided(ui, &title, egui::pos2(name_left, row.center().y), title_w, font, p.ink);
         let (tag, detail) = if self.poser.joint_open {
