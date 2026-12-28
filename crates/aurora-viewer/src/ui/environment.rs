@@ -507,6 +507,20 @@ impl EnvironmentUi {
         })
     }
 
+    /// A selector with "Personal lighting" on the distance tab `tab`.
+    pub fn with_distance_tab(tab: usize) -> Self {
+        Self {
+            distance_tab: tab,
+            ..Self::default()
+        }
+    }
+
+    /// Whether "Show the distances" colours the view: not with "All" chosen,
+    /// where its switch is out of sight. The switch keeps its state.
+    pub fn distance_tint_drawn(&self) -> bool {
+        self.distance_tab != 0
+    }
+
     /// Drops "Reset"'s open question: the window that asked it is closed.
     pub fn forget_reset_question(&mut self) {
         self.confirm_reset = false;
@@ -563,7 +577,10 @@ impl EnvironmentUi {
                         found,
                     );
                     widgets::divider(ui, p);
-                    section(ui, p, aurora_i18n::tr!("distance-bands-whole-view"));
+                    // (with "All" the whole window is the whole view)
+                    if self.distance_tab != 0 {
+                        section(ui, p, aurora_i18n::tr!("distance-bands-whole-view"));
+                    }
                     egui::Grid::new("personal_lighting_colors")
                         .num_columns(4)
                         .spacing(Vec2::new(8.0, 4.0))

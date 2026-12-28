@@ -3075,7 +3075,7 @@ impl App {
             region_gate: Default::default(),
             region_ui: Default::default(),
             group_profile_ui: Default::default(),
-            env_ui: Default::default(),
+            env_ui: ui::environment::EnvironmentUi::with_distance_tab(crate::world::distance_bands::demo_tab()),
             env_scan: false,
             look_env: None,
             lighting_unsaved: false,
@@ -16195,7 +16195,7 @@ impl App {
                         );
                     }
                     let mut bands = frame;
-                    bands.show &= self.director.recording.is_none();
+                    bands.show &= self.director.recording.is_none() && self.env_ui.distance_tint_drawn();
                     bands
                 }),
             depth_grid,

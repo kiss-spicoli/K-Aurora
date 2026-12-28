@@ -5852,6 +5852,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MY_LIGHTS=1\|only\|off\|negative\|negfloor\|fogspot\|negfogspot\|fogoff\|key\|rim\|floor\|floor-old\|floor-nocopy\|goes-out\|plaza\|plaza-off` | My Lights around our avatar at dusk: a key spot, a rim light, a fixed floor spot, or one of them alone (see Details) |
 | `AURORA_DEMO_MY_LIGHTS_WINDOW=1\|beacons\|edit\|edit-minimized` | With `AURORA_DEMO_MY_LIGHTS`: the My Lights window open on the first light (`beacons`: with Show beacons on; `edit`: with its handles; `edit-minimized`: then minimized) |
 | `AURORA_DEMO_BANDS=1\|show\|window\|half` | Distance bands on for the session: a warm, brighter Mid and a dim blue Far, or Mid and Far at half their light (see Details) |
+| `AURORA_DEMO_BANDS_TAB=<0..3>` | The distance tab "Personal lighting" starts on: All, Foreground, Midground, Background ("Show the distances" colours nothing on All) |
 | `AURORA_DEMO_BANDS_RAYS=<-2..2>` | With `AURORA_DEMO_BANDS`: the sun and moon rays' own brightness, in stops (see Details) |
 | `AURORA_DEMO_SKY=<gamma>[,<haze>[,<ambient>[,<probe ambiance>[,<sun colour>]]]]\|midday` | EEP sky with this gamma, classic unless it has a probe ambiance; or the library Midday |
 | `AURORA_DEMO_WATER_EEP=<fresnel offset>,<fresnel scale>,<blur>,<normal scale>[,<fog r,g,b>[,<fog density>]]` | Water of the `AURORA_DEMO_SKY` day with these values, out-of-range ones included |

@@ -347,6 +347,20 @@ pub fn demo_mode() -> String {
     std::env::var("AURORA_DEMO_BANDS").map(|m| m.trim().to_owned()).unwrap_or_default()
 }
 
+/// The distance tab "Personal lighting" starts on: `AURORA_DEMO_BANDS_TAB=0..3`
+/// (All, Foreground, Midground, Background); unset, Foreground with
+/// `AURORA_DEMO_BANDS=show`, whose colours "All" would not draw, else All.
+pub fn demo_tab() -> usize {
+    if std::env::var_os("AURORA_DEMO").is_none() {
+        return 0;
+    }
+    std::env::var("AURORA_DEMO_BANDS_TAB")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|tab| *tab <= 3)
+        .unwrap_or_else(|| usize::from(demo_mode() == "show"))
+}
+
 /// The demo's bands (`DistanceBands::demo`) with `AURORA_DEMO_BANDS_RAYS=<stops>`
 /// as the rays' own brightness, when it is set.
 pub fn demo_bands() -> Option<DistanceBands> {

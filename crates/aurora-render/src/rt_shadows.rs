@@ -11403,11 +11403,12 @@ fn rule(v: vec4<f32>) -> f32 {{
         let reflect = norm(include_str!("shaders/rt_reflect.wgsl"));
         assert!(reflect.contains("let open = sky_reach(params.lit, gi_sky_share(r)) * occlusion;"));
         assert!(reflect.contains("let ambient = ambient_at(params.lit, hit, s.normal);"));
-        assert!(reflect.contains("ambient.rgb * open, open, around);"));
+        assert!(reflect.contains("ambient.rgb * open * gain, open, around);"));
         // the lamps' light once: the larger of the probes' and the traced,
         // by the view's own rule and switch
         assert!(reflect.contains("if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {"));
-        assert!(reflect.contains("around = larger_of(lit, around, base) - lit;"));
+        assert!(reflect.contains("around = larger_of(probe_lit, around, base) - probe_lit;"));
+        assert!(reflect.contains("let probe_lit = ambient.lit * open;"));
         let probes = norm(RT_PROBES)
             .replace("dot(base, LUMA)", "grey_of(base)")
             .replace("dot(p * sent, LUMA)", "grey_of(p * sent)")
