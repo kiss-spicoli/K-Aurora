@@ -46,7 +46,7 @@ pub fn section(
     draw_distance: f32,
     found: Option<(f32, f32)>,
 ) {
-    let mut names = vec![
+    let mut names = [
         aurora_i18n::tr!("common-all").to_string(),
         aurora_i18n::tr!("distance-bands-near").to_string(),
         aurora_i18n::tr!("distance-bands-mid").to_string(),
