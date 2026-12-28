@@ -6,7 +6,8 @@
 //! description is sealed with the same key, and not written at all when no
 //! key could be kept. Aurora's own.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -14,6 +15,7 @@ use aurora_assets::sealed::{Key, is_sealed};
 use uuid::Uuid;
 
 use super::Outfit;
+use super::store::Saved;
 
 const FILE: &str = "outfit.json";
 
@@ -47,23 +49,50 @@ pub struct Keeper {
     written: HashSet<Uuid>,
     /// (outfit, texture) pairs whose whole file has been copied.
     baked: HashSet<(Uuid, Uuid)>,
-    /// The key and whether it is kept, when not the installation's.
-    seal: Option<(Key, bool)>,
+    /// Outfits on disk that did not open: named still, never written over.
+    locked: HashSet<Uuid>,
+    /// The outfit on disk the list last named for each stand-in.
+    named: HashMap<u32, Uuid>,
+    /// The key, whether it is kept, and another that may open a file, when
+    /// not the installation's.
+    seal: Option<(Key, bool, Option<Key>)>,
 }
 
 impl Keeper {
     #[cfg(test)]
     pub fn with(key: Key, kept: bool) -> Self {
         Self {
-            seal: Some((key, kept)),
+            seal: Some((key, kept, None)),
             ..Self::default()
         }
     }
 
-    fn seal(&self) -> (Key, bool) {
-        self.seal
-            .clone()
-            .unwrap_or_else(|| (crate::cache::key().clone(), crate::cache::key_kept()))
+    #[cfg(test)]
+    pub fn also_trying(mut self, other: Key) -> Self {
+        if let Some(seal) = &mut self.seal {
+            seal.2 = Some(other);
+        }
+        self
+    }
+
+    fn seal(&self) -> (Key, bool, Option<Key>) {
+        self.seal.clone().unwrap_or_else(|| {
+            let key = crate::cache::key().clone();
+            (key, crate::cache::key_kept(), crate::cache_key::other())
+        })
+    }
+
+    /// The list as it may be written: it names only outfits that are on disk.
+    /// One that could not be written leaves the stand-in with the one it had.
+    pub fn name(&mut self, list: &mut Saved) {
+        for standin in &mut list.standins {
+            let Some(id) = standin.outfit else { continue };
+            if self.written.contains(&id) || self.locked.contains(&id) {
+                self.named.insert(standin.number, id);
+            } else {
+                standin.outfit = self.named.get(&standin.number).copied();
+            }
+        }
     }
 
     /// Write the outfits not yet on disk, and copy the bakes the cache has
@@ -73,7 +102,7 @@ impl Keeper {
         for outfit in outfits {
             let dir = folder.join(outfit.id.to_string());
             if !self.written.contains(&outfit.id) {
-                let (key, kept) = self.seal();
+                let (key, kept, _) = self.seal();
                 if !kept {
                     all = false;
                     continue;
@@ -97,10 +126,11 @@ impl Keeper {
         all
     }
 
-    /// Remove the folders of outfits no stand-in wears any more. Only those
-    /// written or read this login: one that did not read stays for a human.
-    pub fn forget(&mut self, folder: &Path, worn: &[Arc<Outfit>]) {
-        let worn: HashSet<Uuid> = worn.iter().map(|o| o.id).collect();
+    /// Remove the folders of outfits the written `list` no longer names. Only
+    /// those written or read this login: one that did not read stays for a
+    /// human.
+    pub fn forget(&mut self, folder: &Path, list: &Saved) {
+        let worn: HashSet<Uuid> = list.standins.iter().filter_map(|s| s.outfit).collect();
         self.written.retain(|id| {
             if worn.contains(id) {
                 return true;
@@ -123,21 +153,36 @@ impl Keeper {
         let file = dir.join(FILE);
         let bytes = std::fs::read(&file).map_err(|e| {
             log::warn!("outfit of a stand-in not read: {e}");
-            match e.kind() {
-                std::io::ErrorKind::NotFound => Unread::Lost,
-                _ => Unread::Locked,
+            if e.kind() == std::io::ErrorKind::NotFound {
+                return Unread::Lost;
             }
+            self.locked.insert(id);
+            Unread::Locked
         })?;
-        let (key, kept) = self.seal();
-        let sealed = is_sealed(&bytes);
-        let plain = if sealed {
-            key.open(bytes).map_err(|e| {
-                log::warn!("outfit of a stand-in does not open: {e}");
-                Unread::Locked
-            })?
-        } else {
+        let (key, kept, other) = self.seal();
+        // (whether the file is to be sealed with the key, after it is read)
+        let mut reseal = !is_sealed(&bytes);
+        let plain = if reseal {
             bytes
+        } else {
+            match key.open(bytes.clone()) {
+                Ok(plain) => plain,
+                // sealed while the other place of the key was in use
+                Err(e) => match other.and_then(|other| other.open(bytes).ok()) {
+                    Some(plain) => {
+                        reseal = true;
+                        plain
+                    }
+                    None => {
+                        log::warn!("outfit of a stand-in does not open: {e}");
+                        self.locked.insert(id);
+                        return Err(Unread::Locked);
+                    }
+                },
+            }
         };
+        // never sealed while an older build would still follow the list
+        let may_seal = || kept && super::store::make_current(&folder.with_extension("json"));
         let outfit = serde_json::from_slice::<Outfit>(&plain)
             .map_err(|e| e.to_string())
             .and_then(|outfit| match outfit.id == id && outfit.parts.is_sound() {
@@ -148,14 +193,17 @@ impl Keeper {
             Ok(outfit) => outfit,
             Err(e) => {
                 log::warn!("outfit of a stand-in set aside: {e}");
-                if std::fs::rename(&file, file.with_extension("bad")).is_ok() && kept {
+                if std::fs::rename(&file, file.with_extension("bad")).is_ok() && may_seal() {
                     seal_file(&file.with_extension("bad"), &key);
                 }
                 return Err(Unread::Lost);
             }
         };
-        if !sealed && kept {
-            seal_file(&file, &key);
+        if reseal
+            && may_seal()
+            && let Err(e) = write_sealed(&file, &plain, &key)
+        {
+            log::warn!("outfit of a stand-in not sealed: {e}");
         }
         for texture in outfit.bakes.iter().flatten() {
             restore_bake(cache, &dir, texture);
@@ -171,33 +219,32 @@ fn write(dir: &Path, outfit: &Outfit, key: &Key) -> std::io::Result<()> {
     write_sealed(&dir.join(FILE), &text, key)
 }
 
-/// Sealed beside, read back, then renamed over: the file under its name is
-/// the old one or one known to open.
+/// Sealed, read back, then published over the old file, on the disk before
+/// it replaces it.
 fn write_sealed(path: &Path, plain: &[u8], key: &Key) -> std::io::Result<()> {
-    let temp = path.with_extension("sealing");
-    let made = key.seal(plain).and_then(|sealed| {
-        std::fs::write(&temp, sealed)?;
-        if key.open(std::fs::read(&temp)?)? != plain {
-            return Err(std::io::Error::other("what was sealed does not read back"));
-        }
-        std::fs::rename(&temp, path)
-    });
-    if made.is_err() {
-        let _ = std::fs::remove_file(&temp);
+    let sealed = key.seal(plain)?;
+    if key.open(sealed.clone())? != plain {
+        return Err(std::io::Error::other("what was sealed does not read back"));
     }
-    made
+    crate::atomic_file::write(path, &sealed)
+}
+
+/// Whether the file starts as a sealed one, without reading the rest.
+fn sealed_already(path: &Path) -> std::io::Result<bool> {
+    let mut head = Vec::new();
+    std::fs::File::open(path)?.take(256).read_to_end(&mut head)?;
+    Ok(is_sealed(&head))
 }
 
 /// Seal a plain file in place; one already sealed, or none, is left.
 fn seal_file(path: &Path, key: &Key) {
-    let sealed = match std::fs::read(path) {
-        Ok(bytes) if !is_sealed(&bytes) => write_sealed(path, &bytes, key),
-        Ok(_) => Ok(()),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(e) => Err(e),
-    };
-    if let Err(e) = sealed {
-        log::warn!("outfit of a stand-in not sealed: {e}");
+    let sealed = sealed_already(path).and_then(|done| match done {
+        true => Ok(()),
+        false => write_sealed(path, &std::fs::read(path)?, key),
+    });
+    match sealed {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => log::warn!("outfit of a stand-in not sealed: {e}"),
+        _ => {}
     }
 }
 

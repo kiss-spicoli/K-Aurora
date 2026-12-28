@@ -1296,6 +1296,7 @@ impl App {
             self.standin_say(aurora_i18n::tr!("standin-outfit-unsaved"));
         }
         let mut kept = self.world.saved_standins();
+        self.standins.outfits.name(&mut kept);
         kept.grid = self.standin_grid().1;
         // compared before it is written out: that costs milliseconds with
         // many held poses, every second
@@ -1305,9 +1306,9 @@ impl App {
             };
             match store::save(&path, &text) {
                 Ok(()) => {
-                    self.standins.saved = Some(kept);
                     // only once the file no longer names them
-                    self.standins.outfits.forget(&folder, &worn);
+                    self.standins.outfits.forget(&folder, &kept);
+                    self.standins.saved = Some(kept);
                 }
                 Err(e) => log::warn!("stand-ins not saved: {e}"),
             }

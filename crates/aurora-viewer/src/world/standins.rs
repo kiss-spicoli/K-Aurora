@@ -708,10 +708,11 @@ impl World {
         if outfit.is_none() && !self.own_outfit_whole() {
             return Err(Refusal::OutfitLoading);
         }
-        let held = self.standins.list[index].held.clone();
+        let (held, locked) = (self.standins.list[index].held.clone(), self.standins.list[index].locked);
         let new = self.insert_standin(slot, copy, follows, false, outfit)?;
         if let Some(copy) = self.standins.list.last_mut() {
             copy.held = held;
+            copy.locked = locked;
         }
         if let Some(name) = name {
             // "Rose-2", "Rose-3"…, cut so that the whole stays a name
@@ -1910,10 +1911,10 @@ mod tests {
         // the folder goes with the last stand-in that wears it
         let dir = folder.join(outfit.id.to_string());
         next.remove_standin(n).expect("removed");
-        keeper.forget(&folder, &next.standin_outfits());
+        keeper.forget(&folder, &next.saved_standins());
         assert!(dir.exists(), "the twin still wears it");
         next.remove_standin(twin).expect("removed");
-        keeper.forget(&folder, &next.standin_outfits());
+        keeper.forget(&folder, &next.saved_standins());
         assert!(!dir.exists());
         let _ = std::fs::remove_dir_all(base);
     }
@@ -1940,7 +1941,7 @@ mod tests {
         assert_eq!(next.visual_params(&next.standin_id(n).expect("listed")), Some(&[9u8, 9][..]));
         // the damaged file stays for a human, whatever is removed
         next.remove_standin(n).expect("removed");
-        keeper.forget(&folder, &next.standin_outfits());
+        keeper.forget(&folder, &next.saved_standins());
         assert!(file.with_extension("bad").exists());
         let _ = std::fs::remove_dir_all(base);
     }
@@ -1994,7 +1995,8 @@ mod tests {
         let mut keeper = outfits::Keeper::with(key(1), true);
         let (accounts, _, file, id, _) = kept_on_disk(&mut keeper);
         assert!(!holds(&file, BAKE) && !holds(&file, id));
-        assert!(!file.with_extension("tmp").exists() && !file.with_extension("sealing").exists());
+        let beside = std::fs::read_dir(file.parent().expect("folder")).expect("read").count();
+        assert_eq!(beside, 1, "no temporary file left");
         let folder = file.parent().and_then(Path::parent).expect("folder");
         let read = outfits::Keeper::with(key(1), true).read(folder, &accounts.join("cache"), id);
         assert_eq!(read.expect("reads").bakes[8], Some(BAKE));
@@ -2027,7 +2029,7 @@ mod tests {
         assert_eq!(std::fs::read(&file).expect("there"), before);
         assert_eq!(version_of(&list), 4);
         let (other, _, unwritten, ..) = kept_on_disk(&mut outfits::Keeper::with(key(2), false));
-        assert!(!unwritten.exists() && !unwritten.with_extension("tmp").exists());
+        assert!(!unwritten.exists());
         let _ = std::fs::remove_dir_all(accounts);
         let _ = std::fs::remove_dir_all(other);
     }
@@ -2046,7 +2048,7 @@ mod tests {
         assert_eq!(next.saved_standins().standins[0].outfit, Some(id), "still named");
         assert!(next.standin_outfits().is_empty(), "what it has on meanwhile is not written");
         wrong.keep(folder, &cache, &next.standin_outfits());
-        wrong.forget(folder, &next.standin_outfits());
+        wrong.forget(folder, &next.saved_standins());
         assert_eq!(std::fs::read(&file).expect("there"), before);
         let mut right = outfits::Keeper::with(key(1), true);
         let mut later = world();
@@ -2072,23 +2074,28 @@ mod tests {
         let (bad, tmp) = (file.with_extension("bad"), file.with_extension("tmp"));
         std::fs::copy(&file, &bad).expect("copied");
         std::fs::copy(&file, &tmp).expect("copied");
-        // the sealing fails after the list is bumped: the file is left whole
-        let block = file.with_extension("sealing");
+        // the list cannot be bumped: nothing is sealed, by the pass or a read
+        let block = list.with_extension("tmp");
         std::fs::create_dir(&block).expect("in the way");
         let before = std::fs::read(&file).expect("there");
         outfits::seal_all(&accounts, &key(1), true);
-        assert_eq!(version_of(&list), store::VERSION);
+        let folder = file.parent().and_then(Path::parent).expect("folder");
+        assert!(
+            outfits::Keeper::with(key(1), true)
+                .read(folder, &accounts.join("cache"), id)
+                .is_ok()
+        );
         assert_eq!(std::fs::read(&file).expect("there"), before);
-        assert_eq!(std::fs::read(list.with_extension("v4")).expect("kept"), older);
         std::fs::remove_dir(&block).expect("cleared");
         outfits::seal_all(&accounts, &key(1), true);
+        assert_eq!(version_of(&list), store::VERSION);
+        assert_eq!(std::fs::read(list.with_extension("v4")).expect("kept"), older);
         for path in [&file, &bad, &tmp] {
             assert!(!holds(path, BAKE), "{path:?}");
         }
         let sealed = std::fs::read(&file).expect("there");
         outfits::seal_all(&accounts, &key(1), true);
         assert_eq!(std::fs::read(&file).expect("there"), sealed);
-        let folder = file.parent().and_then(Path::parent).expect("folder");
         assert!(
             outfits::Keeper::with(key(1), true)
                 .read(folder, &accounts.join("cache"), id)
@@ -2103,6 +2110,61 @@ mod tests {
         store::save(&list, r#"{"version":99}"#).expect("list");
         outfits::seal_all(&accounts, &key(1), true);
         assert!(holds(&file, BAKE));
+        let _ = std::fs::remove_dir_all(accounts);
+    }
+
+    #[test]
+    fn one_sealed_under_the_other_place_of_the_key_opens_and_takes_this_one() {
+        let (accounts, _, file, id, _) = kept_on_disk(&mut outfits::Keeper::with(key(1), true));
+        let (folder, cache) = (file.parent().and_then(Path::parent).expect("folder"), accounts.join("cache"));
+        let mut keeper = outfits::Keeper::with(key(2), true).also_trying(key(1));
+        assert!(keeper.read(folder, &cache, id).is_ok());
+        assert!(outfits::Keeper::with(key(2), true).read(folder, &cache, id).is_ok());
+        let _ = std::fs::remove_dir_all(accounts);
+    }
+
+    #[test]
+    fn the_list_names_only_outfits_on_disk_and_their_folders_stay() {
+        let (accounts, _, file, id) = plain_on_disk();
+        let (folder, cache) = (file.parent().and_then(Path::parent).expect("folder"), accounts.join("cache"));
+        let mut keeper = outfits::Keeper::with(key(2), false);
+        let mut w = world();
+        let mut saved = w.saved_standins();
+        saved.standins = store::read(&accounts.join("account/standins/agni.json")).expect("list").standins;
+        let n = saved.standins[0].number;
+        assert!(w.restore_standins(saved, |id| keeper.read(folder, &cache, id)).is_empty());
+        w.update_standins(0.02);
+        let mut list = w.saved_standins();
+        keeper.name(&mut list);
+        // dressed anew with no kept key: the list goes on naming the old one
+        w.dress_standin_as_me(n).expect("dressed");
+        assert!(!keeper.keep(folder, &cache, &w.standin_outfits()));
+        let mut list = w.saved_standins();
+        keeper.name(&mut list);
+        assert_eq!(list.standins[0].outfit, Some(id));
+        keeper.forget(folder, &list);
+        assert!(file.exists());
+        let _ = std::fs::remove_dir_all(accounts);
+    }
+
+    #[test]
+    fn a_duplicate_of_one_that_does_not_open_shares_its_outfit_and_keeps_it() {
+        let (accounts, _, file, id, saved) = kept_on_disk(&mut outfits::Keeper::with(key(1), true));
+        let (folder, cache) = (file.parent().and_then(Path::parent).expect("folder"), accounts.join("cache"));
+        let n = saved.standins[0].number;
+        let mut wrong = outfits::Keeper::with(key(2), true);
+        let mut w = world();
+        w.restore_standins(saved, |id| wrong.read(folder, &cache, id));
+        w.update_standins(0.02);
+        let copy = w.duplicate_standin(n).expect("duplicated");
+        let list = w.saved_standins();
+        assert!(list.standins.iter().all(|s| s.outfit == Some(id)));
+        // one of the two goes: the other still names the folder
+        w.remove_standin(copy).expect("removed");
+        let mut right = outfits::Keeper::with(key(1), true);
+        assert!(right.read(folder, &cache, id).is_ok());
+        right.forget(folder, &w.saved_standins());
+        assert!(file.exists());
         let _ = std::fs::remove_dir_all(accounts);
     }
 

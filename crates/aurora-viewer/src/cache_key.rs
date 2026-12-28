@@ -30,6 +30,16 @@ const FILE: &str = "cache.key";
 /// removal from this computer (`uninstall.rs`).
 pub const STORE_ENTRY: (&str, &str) = (SERVICE, ACCOUNT);
 
+/// The key file's key when the loaded one is another (the credential
+/// store's): what was sealed while the store could not be read is under it.
+pub fn other() -> Option<Key> {
+    if cfg!(test) {
+        return None;
+    }
+    let file = std::fs::read(crate::settings::config_dir().join(FILE)).ok()?;
+    parse(&file).filter(|key| key != crate::cache::key())
+}
+
 pub fn load() -> Key {
     if cfg!(test) {
         KEPT.store(true, Ordering::Relaxed);
@@ -85,11 +95,19 @@ fn from_store() -> Option<Key> {
 }
 
 fn from_file(path: &Path) -> Option<Key> {
-    if let Ok(bytes) = std::fs::read(path) {
-        if let Some(key) = parse(&bytes) {
-            return Some(key);
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            if let Some(key) = parse(&bytes) {
+                return Some(key);
+            }
+            log::warn!("cache key: the key file is malformed, a new one replaces it");
         }
-        log::warn!("cache key: the key file is malformed, a new one replaces it");
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        // never written over for being busy: saved outfits are sealed with it
+        Err(e) => {
+            log::warn!("cache key: key file not read: {e}");
+            return None;
+        }
     }
     let key = Key::random()?;
     if let Err(e) = write_private(path, key.as_bytes()) {
@@ -127,6 +145,11 @@ mod tests {
         assert_eq!(from_file(&path).expect("kept"), first);
         std::fs::write(&path, b"short").expect("damage");
         assert_ne!(from_file(&path).expect("replaced"), first);
+        // there but unreadable (a folder under its name): left alone
+        std::fs::remove_file(&path).expect("removed");
+        std::fs::create_dir(&path).expect("in the way");
+        assert!(from_file(&path).is_none());
+        assert!(path.is_dir());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
