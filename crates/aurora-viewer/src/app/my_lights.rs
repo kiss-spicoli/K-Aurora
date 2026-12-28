@@ -21,11 +21,8 @@ impl App {
 
     /// Escape was pressed: whether My Lights' handles or question end with
     /// it, as drawn. They read it from this window's interface; a press in a
-    /// window popped out never reaches that, and is handed to them here.
-    pub(super) fn my_lights_escape(&mut self) -> bool {
-        if !self.my_lights_ui.holds_escape(&self.egui_ctx) {
-            return false;
-        }
+    /// window popped out never reaches that, and does what it is bound to.
+    pub(super) fn my_lights_escape(&self) -> bool {
         let heard = |event: &egui::Event| {
             matches!(
                 event,
@@ -36,14 +33,11 @@ impl App {
                 }
             )
         };
-        if !self
-            .gfx
-            .as_ref()
-            .is_some_and(|g| g.egui_state.egui_input().events.iter().any(heard))
-        {
-            self.my_lights_ui.escape_unheard(&self.egui_ctx);
-        }
-        true
+        self.my_lights_ui.holds_escape(&self.egui_ctx)
+            && self
+                .gfx
+                .as_ref()
+                .is_some_and(|g| g.egui_state.egui_input().events.iter().any(heard))
     }
 
     /// The lights in the world, after what the window or a beacon asked: a

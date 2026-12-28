@@ -1307,7 +1307,7 @@ pub(crate) mod tests {
     fn stored() -> (std::path::PathBuf, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("aurora-my-lights-{}", Uuid::new_v4()));
         let path = dir.join(FILE);
-        write(&path, &set_of(&["Key"])).expect("a file");
+        write(&path, &set_of(&["Key"]), &Aside::default()).expect("a file");
         (dir, path)
     }
 

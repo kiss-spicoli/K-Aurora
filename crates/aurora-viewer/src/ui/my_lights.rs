@@ -128,9 +128,6 @@ pub struct MyLightsUi {
     /// The egui pass of an Escape that something else of the photo mode took
     /// (`escape_taken`).
     escape_elsewhere: Option<u64>,
-    /// The pass it was pressed in without this window's interface hearing
-    /// it: in a window popped out of the viewer (`escape_unheard`).
-    escape_outside: Option<u64>,
 }
 
 /// Where a light is, for the list: here, away in a region not loaded, or
@@ -363,19 +360,6 @@ impl MyLightsUi {
     /// edit of a light too.
     pub fn escape_taken(&mut self, ctx: &egui::Context, elsewhere: bool) {
         self.escape_elsewhere = elsewhere.then(|| ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
-    }
-
-    /// Escape was pressed in a window outside the viewer's: what it ends
-    /// here (`holds_escape`) cannot read it.
-    pub fn escape_unheard(&mut self, ctx: &egui::Context) {
-        self.escape_outside = Some(ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT));
-        ctx.request_repaint_of(egui::ViewportId::ROOT);
-    }
-
-    /// Such a press, once.
-    fn escape_from_outside(&mut self, ctx: &egui::Context) -> bool {
-        let now = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
-        self.escape_outside.take().is_some_and(|pressed| now <= pressed + 1)
     }
 
     /// Escape was pressed, and nothing else took it.
@@ -828,8 +812,7 @@ impl MyLightsUi {
                 }
             });
         });
-        let outside = self.escape_from_outside(ctx);
-        if (modal.should_close() || outside) && answer.is_none() {
+        if modal.should_close() && answer.is_none() {
             answer = Some(false);
         }
         let Some(yes) = answer else {
@@ -1483,32 +1466,6 @@ mod tests {
         window.confirm = None;
         draw(&mut window, &mut world, &mut held);
         assert!(!held);
-    }
-
-    /// Escape pressed in a window popped out of the viewer is heard once,
-    /// and not by what is opened later.
-    #[test]
-    fn an_escape_from_outside_is_heard_once() {
-        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
-        let mut window = MyLightsUi::default();
-        let mut ctx = None;
-        frames.run(Vec::new(), |ui| ctx = Some(ui.ctx().clone()));
-        let ctx = ctx.expect("a context");
-        let mut heard = |window: &mut MyLightsUi| {
-            let mut heard = false;
-            frames.run(Vec::new(), |ui| heard = window.escape_from_outside(ui.ctx()));
-            heard
-        };
-        assert!(!heard(&mut window));
-        window.escape_unheard(&ctx);
-        assert!(heard(&mut window));
-        assert!(!heard(&mut window));
-        window.escape_unheard(&ctx);
-        let mut other = MyLightsUi::default();
-        for _ in 0..3 {
-            heard(&mut other);
-        }
-        assert!(!heard(&mut window), "too late");
     }
 
     /// One press of Escape does one thing: what closed a menu or a question
