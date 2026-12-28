@@ -6583,6 +6583,14 @@ impl Scene {
         g.posed_sphere = posed;
     }
 
+    /// Where an avatar is picked and what it is left out of the picture by:
+    /// the middle of its click capsule, its culling sphere.
+    pub(crate) fn avatar_bounds(&self, idx: usize) -> Option<(Vec3, Vec3, f32)> {
+        let g = self.gpu.get(idx).filter(|g| g.is_avatar)?;
+        let (center, radius) = g.sphere();
+        Some((g.center, center, radius))
+    }
+
     /// Sphere of an avatar's system body as posed by its current palette
     /// (joint boxes of the skinned vertices, as `animesh::posed_bounds`),
     /// for culling and occlusion; None before a sane pose exists.

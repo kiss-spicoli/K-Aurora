@@ -107,6 +107,7 @@ pub(super) struct StandInSession {
     click: Option<(f32, f32)>,
     /// The right click menu: whose, and where the click was (pixels).
     menu: Option<(u32, (f32, f32))>,
+    tags_at: Vec<(Uuid, Vec3)>,
     /// The name being typed for one, and whether the field was given the
     /// keyboard.
     rename: Option<(u32, String, bool)>,
@@ -638,6 +639,14 @@ impl App {
             })
             .collect();
         crate::ui::hud::standin_tags(ctx, p, projector, &tags);
+        // (for the demo: where the names are, in the world)
+        self.standins.tags_at = self
+            .world
+            .standin_tags()
+            .iter()
+            .zip(&tags)
+            .map(|(standin, tag)| (standin.1, tag.0))
+            .collect();
         let ppp = ctx.pixels_per_point();
         self.standins.screen = self
             .world
@@ -645,7 +654,10 @@ impl App {
             .into_iter()
             .filter_map(|(_, id, ..)| {
                 let index = self.world.objects.index_of_uuid(&id)?;
-                let position = crate::scene::Scene::object_transform(&self.world, index, now, 0)?.0;
+                let position = self
+                    .scene
+                    .joint_world(&self.world, &id, "mPelvis", now)
+                    .or_else(|| Some(crate::scene::Scene::object_transform(&self.world, index, now, 0)?.0))?;
                 let (point, _) = projector.project(position)?;
                 Some((id, (point.x * ppp, point.y * ppp)))
             })
@@ -1248,7 +1260,7 @@ impl App {
         !self.demo
             || matches!(
                 Self::demo_mode().as_deref(),
-                None | Some("save" | "restore" | "locks" | "locks-restore")
+                None | Some("save" | "restore" | "locks" | "locks-restore" | "offset" | "offset-restore")
             )
     }
 
@@ -1443,6 +1455,106 @@ impl App {
         let id = self.world.standin_id(number)?;
         let index = self.world.objects.index_of_uuid(&id)?;
         Some(self.world.objects.get(index)?.position)
+    }
+
+    /// `AURORA_DEMO_STANDINS=offset`: the Poser's avatar position moves a
+    /// stand-in's drawn body away from its place; its name, a right click and
+    /// what it is left out of the picture by go with it. `=offset-restore` in
+    /// a second run checks the same of the kept pose.
+    fn standin_demo_offset(&mut self, first: bool) {
+        if self.frame_count < 600 || !self.world.standins_loaded() {
+            return;
+        }
+        let Some(start) = self.standins.demo.start else {
+            self.standin_demo_clips();
+            if first {
+                for (number, ..) in self.world.standin_list() {
+                    let _ = self.world.remove_standin(number);
+                }
+                if self.world.new_standin(false).is_err() {
+                    return;
+                }
+            }
+            self.standins.demo.start = Some(self.frame_count);
+            return;
+        };
+        let Some(number) = self.world.standin_list().first().map(|s| s.0) else {
+            if self.frame_count == start + 1 {
+                self.demo_check(false, "a stand-in is here");
+            }
+            return;
+        };
+        let Some(id) = self.world.standin_id(number) else {
+            return;
+        };
+        let step = self.frame_count - start;
+        let mut done = false;
+        match (first, step) {
+            (true, 90) => self.standin_open_poser(number),
+            (true, 180) => {
+                let by = Vec3::new(1.5, 1.5, 0.6);
+                let moved = self
+                    .ik_editor
+                    .demo_standin_pose(&self.world, id, &[], &[("mPelvis", by)], &["mPelvis"]);
+                self.demo_check(moved.is_some(), "the whole avatar moved in the Poser");
+            }
+            (true, 260) => self.standin_demo_follows(id, "posed"),
+            (false, 200) => self.standin_demo_follows(id, "found again"),
+            (true, 265) | (false, 205) => {
+                self.standins.click = self.standins.screen.iter().find(|s| s.0 == id).map(|s| s.1);
+            }
+            (true, 280) | (false, 220) => {
+                let menu = self.standins.menu.map(|m| m.0);
+                self.demo_check(menu == Some(number), &format!("a right click on the drawn body opens its menu ({menu:?})"));
+                self.standins.menu = None;
+            }
+            // farther than a posed body may stand from its place and still
+            // have bounds of its own (4 m): looked at from here
+            (true, 300) => {
+                let by = Vec3::new(2.0, 2.0, 0.0);
+                self.ik_editor
+                    .demo_standin_pose(&self.world, id, &[], &[("mPelvis", by)], &["mPelvis"]);
+            }
+            (true, 380) => {
+                self.standin_demo_follows(id, "moved far");
+                // back into view for the second run
+                let by = Vec3::new(-2.0, -2.0, 0.0);
+                self.ik_editor
+                    .demo_standin_pose(&self.world, id, &[], &[("mPelvis", by)], &["mPelvis"]);
+            }
+            (true, 480) | (false, 300) => done = true,
+            _ => {}
+        }
+        if done {
+            let failures = self.standins.demo.failures;
+            log::info!("demo standins: {} ({failures} failures)", if failures == 0 { "PASS" } else { "FAIL" });
+        }
+    }
+
+    /// The name and the bounds of the stand-in are where its body is drawn.
+    fn standin_demo_follows(&mut self, id: Uuid, when: &str) {
+        let now = std::time::Instant::now();
+        let drawn = self.scene.joint_world(&self.world, &id, "mPelvis", now);
+        let index = self.world.objects.index_of_uuid(&id);
+        let place = index.and_then(|i| self.world.objects.get(i)).map(|o| o.position);
+        let (Some(drawn), Some(place), Some(index)) = (drawn, place, index) else {
+            self.demo_check(false, &format!("{when}: a body to look at"));
+            return;
+        };
+        let away = drawn.truncate().distance(place.truncate());
+        self.demo_check(away > 1.5, &format!("{when}: the body is drawn {away:.1} m from its place"));
+        let tag = self.standins.tags_at.iter().find(|s| s.0 == id).map(|s| s.1);
+        let off = tag.map(|at| (at.truncate().distance(drawn.truncate()), at.z - drawn.z));
+        self.demo_check(
+            off.is_some_and(|(level, up)| level < 0.25 && (0.6..1.6).contains(&up)),
+            &format!("{when}: its name is over the body (level, up: {off:?})"),
+        );
+        let bounds = self.scene.avatar_bounds(index);
+        let held = bounds.map(|(pick, sphere, radius)| (pick.distance(drawn), sphere.distance(drawn), radius));
+        self.demo_check(
+            held.is_some_and(|(pick, sphere, radius)| pick < 0.4 && sphere < 0.6 && radius > 0.3),
+            &format!("{when}: it is picked and culled where it is drawn (click, sphere, radius: {held:?})"),
+        );
     }
 
     /// `AURORA_DEMO_STANDINS=save`, then `=restore` in a second run: three are
@@ -1745,6 +1857,10 @@ impl App {
         let Some(mode) = Self::demo_mode() else {
             return;
         };
+        if mode == "offset" || mode == "offset-restore" {
+            self.standin_demo_offset(mode == "offset");
+            return;
+        }
         if mode == "locks" || mode == "locks-restore" {
             self.standin_demo_locks(mode == "locks");
             return;
