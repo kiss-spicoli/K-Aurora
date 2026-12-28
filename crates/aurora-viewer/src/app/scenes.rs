@@ -275,8 +275,12 @@ impl App {
                 }
                 (Request::Save { scene, .. }, Some(Refused::NameTaken(_))) => self.scenes_ui.replace = Some(scene),
                 (Request::Add { scene }, None) => self.scene_message(tr!("scenes-imported", name = scene.name.as_str())),
-                (_, Some(why)) => {
+                (request, Some(why)) => {
                     log::warn!("scenes: {why:?}");
+                    // no list to show: opening the window reads it again
+                    if matches!(request, Request::Load) {
+                        self.panels.scenes = false;
+                    }
                     let text = match why {
                         Refused::NameTaken(name) => tr!("scenes-name-taken", name = name),
                         Refused::Invalid(_) => tr!("scenes-refused-view").to_owned(),

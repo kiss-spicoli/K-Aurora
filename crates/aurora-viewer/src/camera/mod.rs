@@ -1813,6 +1813,10 @@ impl Camera {
             None => self.set_view(eye, at, agent, s),
         }
         self.roll = roll;
+        // seen once the Director's track gives the view back
+        if let Some((_, after)) = &mut self.track {
+            *after = roll;
+        }
     }
 
     /// On toggle-off the normal camera takes the exact view back, still
@@ -5749,6 +5753,14 @@ mod tests {
         settle(&mut cam, &mut w, &s);
         shows(&cam, "free camera");
         assert!(cam.free().is_some());
+
+        // under the Director's track: seen once that lets go
+        let (mut cam, mut w, s) = start(false);
+        cam.set_track_view(Some(track::Pose::from_angles(Vec3::ZERO, 0.0, 0.0, 0.5, 1.0)));
+        cam.go_to_view(eye, forward, roll, &mut w.agent, &s);
+        cam.set_track_view(None);
+        settle(&mut cam, &mut w, &s);
+        shows(&cam, "track");
 
         // so does the joystick's
         let (mut cam, mut w, s) = start(false);

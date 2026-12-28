@@ -4633,6 +4633,9 @@ impl App {
         self.panels.region_estate = false;
         self.sim_console_input = Default::default();
         self.panels.sim_console = false;
+        // a Scene's name being typed, and the question whether to replace one
+        self.scenes_ui = Default::default();
+        self.panels.scenes = false;
         // the build tools: a question (Abandon land, Divide…) and its land, a
         // colour being tried, and what was asked too late to be sent
         self.build.session_ended();

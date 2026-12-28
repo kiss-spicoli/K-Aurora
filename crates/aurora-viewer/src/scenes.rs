@@ -7,6 +7,7 @@
 //!
 //! Aurora's own: no reference viewer code is followed.
 
+use crate::atomic_file::Published;
 use crate::settings::GridChoice;
 use crossbeam_channel::{Receiver, Sender};
 use glam::Vec3;
@@ -31,6 +32,9 @@ const EXTENSION: &str = "json";
 /// The steepest pitch recorded, degrees: the free camera's limit.
 pub const PITCH_LIMIT: f64 = 88.8;
 pub const FOV_RANGE: std::ops::RangeInclusive<f64> = 5.0..=175.0;
+/// The longer side of a window to the shorter one, at most: three wide
+/// screens side by side are over 7.
+const WIDEST: u64 = 12;
 pub const DRAW_DISTANCE_RANGE: std::ops::RangeInclusive<f64> = 32.0..=1024.0;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -134,7 +138,7 @@ impl Scene {
             return Err(Invalid::FieldOfView);
         }
         let [w, h] = spec.frustum_aspect_ratio.map(u64::from);
-        if w == 0 || h == 0 || w > 4 * h || h > 4 * w {
+        if w == 0 || h == 0 || w > WIDEST * h || h > WIDEST * w {
             return Err(Invalid::Aspect);
         }
         if !DRAW_DISTANCE_RANGE.contains(&spec.frustum_draw_distance) {
@@ -322,7 +326,12 @@ fn read(path: &Path) -> Result<Scene, String> {
     if size > FILE_LIMIT {
         return Err(format!("{size} bytes"));
     }
-    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    // (an antivirus may hold a file just written)
+    let bytes = match crate::atomic_file::read_published(path) {
+        Published::Bytes(bytes) => bytes,
+        Published::Absent => return Err("absent".to_owned()),
+        Published::Refused(e) => return Err(e.to_string()),
+    };
     parse(&bytes).map_err(|why| format!("{why:?}"))
 }
 
@@ -585,10 +594,12 @@ impl Store {
     pub fn poll(&mut self) -> Option<Reply> {
         let mut reply = self.worker.as_ref()?.replies.try_recv().ok()?;
         // an answer about an account left says nothing of this one
-        if Some(&reply.dir) == self.dir.as_ref()
-            && let Some(entries) = reply.entries.take()
-        {
-            self.entries = entries;
+        if Some(&reply.dir) == self.dir.as_ref() {
+            match reply.entries.take() {
+                Some(entries) => self.entries = entries,
+                // not read: the next `follow` asks again
+                None => self.dir = None,
+            }
         }
         Some(reply)
     }
@@ -757,7 +768,7 @@ pub(crate) mod tests {
             (|s| s.camera_specification.camera_orientation.pitch = 89.0, Invalid::Orientation),
             (|s| s.camera_specification.camera_orientation.roll = 181.0, Invalid::Orientation),
             (|s| s.camera_specification.camera_field_of_view = 4.0, Invalid::FieldOfView),
-            (|s| s.camera_specification.frustum_aspect_ratio = [5, 1], Invalid::Aspect),
+            (|s| s.camera_specification.frustum_aspect_ratio = [13, 1], Invalid::Aspect),
             (|s| s.camera_specification.frustum_aspect_ratio = [0, 0], Invalid::Aspect),
             (|s| s.camera_specification.frustum_draw_distance = 2000.0, Invalid::DrawDistance),
         ];
@@ -878,6 +889,31 @@ pub(crate) mod tests {
         // straight down, the top of the picture to the north
         let o = orientation(Vec3::NEG_Z, Vec3::Y);
         assert!((o.yaw - 90.0).abs() < 0.01 && o.pitch == -PITCH_LIMIT, "{o:?}");
+    }
+
+    #[test]
+    fn a_folder_that_could_not_be_read_is_asked_for_again() {
+        let answer = |store: &mut Store| {
+            let start = std::time::Instant::now();
+            loop {
+                match store.poll() {
+                    Some(reply) => return reply.refused,
+                    None => std::thread::yield_now(),
+                }
+                assert!(start.elapsed().as_secs() < 20, "no answer");
+            }
+        };
+        let dir = Folder::new();
+        // a file where the folder should be
+        std::fs::write(&dir.0, b"").unwrap();
+        let mut store = Store::default();
+        store.follow(dir.0.clone()).unwrap();
+        assert!(matches!(answer(&mut store), Some(Refused::Io(_))));
+        std::fs::remove_file(&dir.0).unwrap();
+        save(&dir.0, &scene("a"), false).unwrap();
+        store.follow(dir.0.clone()).unwrap();
+        assert_eq!(answer(&mut store), None);
+        assert_eq!(store.entries().len(), 1);
     }
 
     #[test]
