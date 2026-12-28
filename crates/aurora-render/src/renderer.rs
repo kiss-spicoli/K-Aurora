@@ -15491,7 +15491,8 @@ impl Backend {
         }
         // and so does its screen-space one
         if let (Some(t), Some(clip_from_world)) = (&self.targets.gtao, self.prev_view_proj) {
-            self.gtao.keep_screen(t, &self.targets.scene_copy, clip_from_world, self.targets.scene_tinted.get());
+            self.gtao
+                .keep_screen(t, &self.targets.scene_copy, clip_from_world, self.targets.scene_tinted.get());
         }
         self.config.width = s.width;
         self.config.height = s.height;
@@ -23979,7 +23980,10 @@ impl Backend {
         // Far), times their own. Far's -2 stops left the glow under the
         // mask's threshold and the rays went (demo sunset, 2026-12-10).
         let (rays_gain, rays_sky) = match &f.bands {
-            Some(b) => (b.rays_gain.max(0.0), crate::sun_shafts::band_sky_source(b.far_gain, bands_shown, f.camera_pos.z < camera_water_level)),
+            Some(b) => (
+                b.rays_gain.max(0.0),
+                crate::sun_shafts::band_sky_source(b.far_gain, bands_shown, f.camera_pos.z < camera_water_level),
+            ),
             None => (1.0, (Vec3::ONE, Vec3::ZERO)),
         };
         let debug_view = f.debug_glow || f.debug.shadows || f.debug.ambient_occlusion;

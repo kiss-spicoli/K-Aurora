@@ -15,7 +15,11 @@ fn function(source: &str, name: &str) -> String {
 fn run(functions: &[&str], cases: &[String]) -> Option<Vec<[f32; 4]>> {
     let common = crate::common_wgsl().replace("\r\n", "\n");
     let body: String = functions.iter().map(|name| function(&common, name)).collect();
-    let arms: String = cases.iter().enumerate().map(|(i, case)| format!("case {i}u: {{ {case} }}\n")).collect();
+    let arms: String = cases
+        .iter()
+        .enumerate()
+        .map(|(i, case)| format!("case {i}u: {{ {case} }}\n"))
+        .collect();
     let count = cases.len();
     let source = format!(
         "struct Frame {{ band_origin: vec4<f32>, band_edges: vec4<f32>, band_near: vec4<f32>,
@@ -50,13 +54,23 @@ fn run(functions: &[&str], cases: &[String]) -> Option<Vec<[f32; 4]>> {
         cache: None,
     });
     let size = (count * 16) as u64;
-    let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: None, size, usage, mapped_at_creation: false });
+    let buffer = |usage| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
     let results = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
     let readback = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
     let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
         label: None,
         layout: &pipeline.get_bind_group_layout(0),
-        entries: &[wgpu::BindGroupEntry { binding: 0, resource: results.as_entire_binding() }],
+        entries: &[wgpu::BindGroupEntry {
+            binding: 0,
+            resource: results.as_entire_binding(),
+        }],
     });
     let mut encoder = device.create_command_encoder(&Default::default());
     {
@@ -129,7 +143,10 @@ fn wet_lamp_highlights_and_glass_glare_stay_out_of_the_bands() {
 #[test]
 fn a_missed_mirror_ray_brings_its_image_banded() {
     let rays = include_str!("shaders/rt_reflect.wgsl").replace("\r\n", "\n");
-    assert!(rays.contains("probe_bands = ProbeBands(params.camera, params.band_edges,"), "rt_reflect.wgsl");
+    assert!(
+        rays.contains("probe_bands = ProbeBands(params.camera, params.band_edges,"),
+        "rt_reflect.wgsl"
+    );
     let probes = include_str!("shaders/rt_probes.wgsl").replace("\r\n", "\n");
     assert!(probes.contains("refcol *= seen;"), "rt_probes.wgsl");
     assert!(probes.contains("sky *= probe_bands.far.rgb;"), "rt_probes.wgsl");
@@ -147,7 +164,10 @@ fn the_waters_sparkles_and_crests_take_the_band() {
     }
     // (band_glint gives the sun's glint and the sparkles the band: neither
     // is given it before)
-    assert!(env.contains("let punctual = glint_lit * shadow;\n"), "the glint takes the band once");
+    assert!(
+        env.contains("let punctual = glint_lit * shadow;\n"),
+        "the glint takes the band once"
+    );
 }
 
 // The sky's own light is Far's, the same under water and above it.
@@ -169,7 +189,10 @@ fn the_sky_takes_far() {
 fn under_water_the_sky_takes_the_band_before_the_fog() {
     let env = crate::env_wgsl().replace("\r\n", "\n");
     let sky = env.find("col = band_sky(col);").expect("the sky's band");
-    assert!(env[sky..].starts_with("col = band_sky(col);\n    if (camera_underwater()) {"), "before the fog");
+    assert!(
+        env[sky..].starts_with("col = band_sky(col);\n    if (camera_underwater()) {"),
+        "before the fog"
+    );
     assert!(env.contains("var color=band_sky(sky_full(incident));"), "the plain underside");
     assert!(env.contains("transmitted=band_sky(sky_full(direction));"), "the enhanced underside");
     let renderer = include_str!("renderer.rs").replace("\r\n", "\n");
@@ -193,7 +216,10 @@ fn the_tint_goes_by_the_picture_that_is_read() {
     assert_eq!(mode(2.0, false), 1.0);
     assert_eq!(mode(0.0, true), 0.0);
     let exposure = include_str!("shaders/exposure.wgsl").replace("\r\n", "\n");
-    assert!(exposure.contains("if (p.water.w < 0.0) {\n            return vec3<f32>(1.0);"), "the void under water");
+    assert!(
+        exposure.contains("if (p.water.w < 0.0) {\n            return vec3<f32>(1.0);"),
+        "the void under water"
+    );
 }
 
 // Show bands' tint is taken out of what is read back from the view: by the
@@ -204,8 +230,14 @@ fn show_bands_tint_is_taken_out_of_what_is_read_back() {
     let tint = "mix(vec3<f32>(1.0, 0.32, 0.01), vec3<f32>(0.03, 0.21, 1.0), w.y);";
     let common = crate::common_wgsl();
     assert!(common.contains(tint), "common.wgsl");
-    for (name, source) in [("gtao.wgsl", include_str!("shaders/gtao.wgsl")), ("rt_gi.wgsl", include_str!("shaders/rt_gi.wgsl"))] {
+    for (name, source) in [
+        ("gtao.wgsl", include_str!("shaders/gtao.wgsl")),
+        ("rt_gi.wgsl", include_str!("shaders/rt_gi.wgsl")),
+    ] {
         assert!(source.contains(tint), "{name}");
-        assert!(source.contains("own = max(light - tint * k, vec3<f32>(0.0)) / (1.0 - k);"), "{name}");
+        assert!(
+            source.contains("own = max(light - tint * k, vec3<f32>(0.0)) / (1.0 - k);"),
+            "{name}"
+        );
     }
 }

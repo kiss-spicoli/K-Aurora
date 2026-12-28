@@ -37,10 +37,10 @@ mod aurora_map;
 /// How dark it is for what the sky shows at night only (the northern
 /// lights, the light pillars).
 pub use aurora_map::night;
-pub mod bc7;
-mod blend_exact;
 #[cfg(test)]
 mod band_tests;
+pub mod bc7;
+mod blend_exact;
 #[cfg(test)]
 mod blend_exact_tests;
 #[cfg(test)]
