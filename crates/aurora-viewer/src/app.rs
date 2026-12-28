@@ -6976,7 +6976,7 @@ impl App {
             && input == Input::key(winit::keyboard::KeyCode::Escape)
             && !self.viewfinder_on()
             && !self.photo_full_frame()
-            && self.my_lights_ui.holds_escape(&self.egui_ctx)
+            && self.my_lights_escape()
         {
             return;
         }

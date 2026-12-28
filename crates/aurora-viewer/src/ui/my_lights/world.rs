@@ -473,7 +473,8 @@ impl MyLightsUi {
             return;
         };
         self.takes_escape(ctx);
-        let escape = self.escape_pressed(ctx);
+        // (one from outside answers a question first, as this window's would)
+        let escape = self.escape_pressed(ctx) || self.confirm.is_none() && self.escape_from_outside(ctx);
         let dragging = self.gizmo.dragging() || self.stretch.is_some();
         if escape {
             if dragging {

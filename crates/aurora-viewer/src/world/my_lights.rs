@@ -581,6 +581,8 @@ pub struct Store {
     /// The file is there and could not be read: its lights come here once it
     /// can be, and nothing is written over it before.
     unread: Option<crossbeam_channel::Receiver<MyLights>>,
+    /// Shared with the writer: the copy to be made before a save.
+    aside: Aside,
     path: std::path::PathBuf,
     writer: Option<crossbeam_channel::Sender<MyLights>>,
     worker: Option<std::thread::JoinHandle<()>>,
@@ -598,7 +600,7 @@ impl Drop for Store {
         if self.unread.is_some() && !self.session {
             if self.take_read() {
                 if self.lights != self.saved
-                    && let Err(error) = write(&self.path, &self.lights)
+                    && let Err(error) = write(&self.path, &self.lights, &self.aside)
                 {
                     log::warn!("My Lights not saved at exit: {error}");
                 }
@@ -612,10 +614,23 @@ impl Drop for Store {
 /// How long the writer waits for the changes to settle before it writes.
 const SAVE_SETTLE: std::time::Duration = std::time::Duration::from_millis(400);
 
+/// The bytes of a file not wholly understood, until a copy of it stands:
+/// what was understood serves meanwhile, only the saves wait.
+type Aside = std::sync::Arc<parking_lot::Mutex<Option<Vec<u8>>>>;
+
+/// Makes the copy still owed, if any.
+fn keep_aside(path: &std::path::Path, aside: &Aside) -> std::io::Result<()> {
+    let mut owed = aside.lock();
+    if let Some(bytes) = owed.as_ref() {
+        crate::atomic_file::write(&crate::tolerant::backup_path(path), bytes)?;
+        *owed = None;
+    }
+    Ok(())
+}
+
 /// The lights of the file at `path`, none without one; an error is a file
-/// that is there and cannot be read now, or not wholly understood while no
-/// copy of it can be made: nothing is saved over it before one stands.
-fn read(path: &std::path::Path) -> std::io::Result<MyLights> {
+/// that is there and cannot be read now.
+fn read(path: &std::path::Path, aside: &Aside) -> std::io::Result<MyLights> {
     use crate::atomic_file::Published;
     let bytes = match crate::atomic_file::read_published(path) {
         Published::Bytes(bytes) => bytes,
@@ -625,20 +640,28 @@ fn read(path: &std::path::Path) -> std::io::Result<MyLights> {
     let value = serde_json::from_slice(&bytes).inspect_err(|error| log::warn!("My Lights are not readable JSON: {error}"));
     let stored = value.ok().and_then(from_stored);
     if stored.as_ref().is_none_or(crate::tolerant::Read::repaired) {
-        crate::atomic_file::write(&crate::tolerant::backup_path(path), &bytes)?;
+        *aside.lock() = Some(bytes);
+        if let Err(error) = keep_aside(path, aside) {
+            log::warn!("No copy of My Lights yet ({error}); nothing is saved before one stands");
+        }
     }
     Ok(stored.map(|stored| stored.value).unwrap_or_default())
 }
 
 /// A file that was refused, read again until it is, waiting longer each
 /// time, and once more when its owner is gone.
-fn read_again(path: &std::path::Path, owner: &crossbeam_channel::Receiver<MyLights>, found: &crossbeam_channel::Sender<MyLights>) {
+fn read_again(
+    path: &std::path::Path,
+    aside: &Aside,
+    owner: &crossbeam_channel::Receiver<MyLights>,
+    found: &crossbeam_channel::Sender<MyLights>,
+) {
     let mut backoff = crate::save_retry::Backoff::default();
     loop {
         let wait = backoff.failed(std::time::Instant::now());
         // (nothing is sent before the file is read)
         let closing = owner.recv_timeout(wait) == Err(crossbeam_channel::RecvTimeoutError::Disconnected);
-        match read(path) {
+        match read(path, aside) {
             Ok(lights) => {
                 log::info!("My Lights read after all");
                 let _ = found.send(lights);
@@ -652,7 +675,8 @@ fn read_again(path: &std::path::Path, owner: &crossbeam_channel::Receiver<MyLigh
     }
 }
 
-fn write(path: &std::path::Path, lights: &MyLights) -> std::io::Result<()> {
+fn write(path: &std::path::Path, lights: &MyLights, aside: &Aside) -> std::io::Result<()> {
+    keep_aside(path, aside)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -665,7 +689,8 @@ impl Store {
     /// one with a value this build does not know, which alone is left out.
     /// A file that is refused is read again, by the writer's thread.
     pub fn load(path: &std::path::Path) -> Self {
-        let (lights, refused) = match read(path) {
+        let aside = Aside::default();
+        let (lights, refused) = match read(path, &aside) {
             Ok(lights) => (lights, false),
             Err(error) => {
                 log::warn!("Cannot read My Lights ({error}); tried again");
@@ -674,14 +699,14 @@ impl Store {
         };
         let (writer, writes) = crossbeam_channel::unbounded::<MyLights>();
         let (found, unread) = crossbeam_channel::bounded::<MyLights>(1);
-        let file = path.to_owned();
+        let (file, owed) = (path.to_owned(), aside.clone());
         let worker = std::thread::Builder::new().name("aurora-my-lights".into()).spawn(move || {
             if refused {
-                read_again(&file, &writes, &found);
+                read_again(&file, &owed, &writes, &found);
             }
             crate::save_retry::write_latest("My Lights", &writes, |lights| {
                 std::thread::sleep(SAVE_SETTLE);
-                write(&file, lights)
+                write(&file, lights, &owed)
             });
         });
         let (writer, worker) = match worker {
@@ -697,6 +722,7 @@ impl Store {
             session: false,
             adopted: None,
             unread: refused.then_some(unread),
+            aside,
             path: path.to_owned(),
             writer,
             worker,
@@ -1326,7 +1352,10 @@ pub(crate) mod tests {
         drop(held);
         drop(store);
         assert_eq!(names(&path), ["Key", "Rim"]);
-        assert!(read(&path).expect("read").only_mine, "a switch thrown meanwhile stays");
+        assert!(
+            read(&path, &Aside::default()).expect("read").only_mine,
+            "a switch thrown meanwhile stays"
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -1349,7 +1378,8 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// While no copy of such a file can be made, nothing is saved over it.
+    /// While no copy of such a file can be made, nothing is saved over it;
+    /// the lights understood are there all the same.
     #[test]
     fn a_file_not_understood_stays_until_its_copy_stands() {
         let (dir, path) = stored();
@@ -1358,6 +1388,7 @@ pub(crate) mod tests {
         let aside = crate::tolerant::backup_path(&path);
         std::fs::create_dir(&aside).expect("a folder in the copy's place");
         let mut store = Store::load(&path);
+        assert_eq!(store.lights.lights.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Key"]);
         store.lights.lights.extend(set_of(&["Rim"]).lights);
         store.save_changes();
         std::thread::sleep(SAVE_SETTLE * 3);

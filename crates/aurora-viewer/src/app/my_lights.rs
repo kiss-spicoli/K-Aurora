@@ -19,6 +19,33 @@ impl App {
         }
     }
 
+    /// Escape was pressed: whether My Lights' handles or question end with
+    /// it, as drawn. They read it from this window's interface; a press in a
+    /// window popped out never reaches that, and is handed to them here.
+    pub(super) fn my_lights_escape(&mut self) -> bool {
+        if !self.my_lights_ui.holds_escape(&self.egui_ctx) {
+            return false;
+        }
+        let heard = |event: &egui::Event| {
+            matches!(
+                event,
+                egui::Event::Key {
+                    key: egui::Key::Escape,
+                    pressed: true,
+                    ..
+                }
+            )
+        };
+        if !self
+            .gfx
+            .as_ref()
+            .is_some_and(|g| g.egui_state.egui_input().events.iter().any(heard))
+        {
+            self.my_lights_ui.escape_unheard(&self.egui_ctx);
+        }
+        true
+    }
+
     /// The lights in the world, after what the window or a beacon asked: a
     /// placement switch and "Look at" are carried out whether or not the
     /// beacons and handles are drawn (`draw`).

@@ -3720,7 +3720,7 @@ LUT_3D_SIZE {n}
                 v.isolate = false;
                 v.presets = false;
                 v.light = false;
-            } else if self.my_lights_ui.holds_escape(&self.egui_ctx) {
+            } else if self.my_lights_escape() {
                 // My Lights' handles or question end with it, as drawn
                 self.my_lights_ui.escape_taken(&self.egui_ctx, false);
             } else if self.photo_edit_escape() {
@@ -3738,7 +3738,7 @@ LUT_3D_SIZE {n}
             return true;
         }
         if self.photo_full_frame() {
-            if self.my_lights_ui.holds_escape(&self.egui_ctx) {
+            if self.my_lights_escape() {
                 return true;
             }
             if self.photo_edit_escape() {
