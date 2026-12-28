@@ -1,5 +1,5 @@
 //! The Scenes window (K-Aurora#14): save the view as a Scene, and list,
-//! restore, rename and delete the Scenes saved. Aurora's own.
+//! restore, rename and delete the Scenes saved.
 
 use super::widgets::{self, Floater};
 use crate::scenes::{Entry, NAME_LIMIT, Scene};

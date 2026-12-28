@@ -5,7 +5,10 @@
 //! per Scene. Restoring is in
 //! `app/scenes.rs`.
 //!
-//! Aurora's own: no reference viewer code is followed.
+//! The approach is that of KStorm's Camera Positioning (newview's
+//! kscamerapositions.cpp, by Kissmy Spicoli): a named view kept by grid,
+//! region, position in the region and yaw, pitch, roll. The code is written
+//! anew; none of KStorm's is translated.
 
 use crate::atomic_file::Published;
 use crate::settings::GridChoice;

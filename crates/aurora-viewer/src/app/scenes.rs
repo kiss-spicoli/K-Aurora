@@ -1,6 +1,6 @@
 //! Scenes in the app (`crate::scenes`, K-Aurora#14): what a Scene takes from
 //! the view when it is saved, how a saved one is restored, when either is
-//! refused, and the window's actions. Aurora's own.
+//! refused, and the window's actions.
 
 use super::App;
 use crate::keybinds::Input;
