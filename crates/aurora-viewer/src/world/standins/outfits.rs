@@ -160,6 +160,7 @@ impl Keeper {
             Unread::Locked
         })?;
         let (key, kept, other) = self.seal();
+        let (bake_key, bake_other) = (key.clone(), other.clone());
         // (whether the file is to be sealed with the key, after it is read)
         let mut reseal = !is_sealed(&bytes);
         let plain = if reseal {
@@ -207,6 +208,9 @@ impl Keeper {
         }
         for texture in outfit.bakes.iter().flatten() {
             restore_bake(cache, &dir, texture);
+            if let Some(other) = &bake_other {
+                restore_other_bake(cache, &dir, texture, &bake_key, other);
+            }
         }
         self.written.insert(id);
         Ok(Arc::new(outfit))
@@ -322,5 +326,25 @@ fn restore_bake(cache: &Path, dir: &Path, texture: &Uuid) {
             log::warn!("a bake of a stand-in not put back: {e}");
         }
         return;
+    }
+}
+
+/// A bake kept while the other place of the key was in use: under that key's
+/// name and seal, put back under this one's.
+fn restore_other_bake(cache: &Path, dir: &Path, texture: &Uuid, key: &Key, other: &Key) {
+    let to = crate::cache::path(cache, "tex", texture, KINDS[0]);
+    if to.exists() {
+        return;
+    }
+    // (a partial one is left: it is no more than a part of a download)
+    let from = dir.join("tex").join(format!("{}.{}", other.names().name(texture), KINDS[0]));
+    let put = std::fs::read(from).and_then(|kept| {
+        let sealed = key.seal(&other.open(kept)?)?;
+        to.parent().map_or(Ok(()), std::fs::create_dir_all)?;
+        crate::atomic_file::write(&to, &sealed)
+    });
+    match put {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => log::warn!("a bake of a stand-in not put back: {e}"),
+        _ => {}
     }
 }

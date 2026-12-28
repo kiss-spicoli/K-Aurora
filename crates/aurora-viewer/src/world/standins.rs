@@ -2117,8 +2117,15 @@ mod tests {
     fn one_sealed_under_the_other_place_of_the_key_opens_and_takes_this_one() {
         let (accounts, _, file, id, _) = kept_on_disk(&mut outfits::Keeper::with(key(1), true));
         let (folder, cache) = (file.parent().and_then(Path::parent).expect("folder"), accounts.join("cache"));
+        // and a bake copied then, under that key's name
+        let kept = file.parent().expect("outfit").join("tex");
+        std::fs::create_dir_all(&kept).expect("made");
+        let pixels = key(1).seal(b"made up pixels").expect("sealed");
+        std::fs::write(kept.join(format!("{}.j2c", key(1).names().name(&BAKE))), pixels).expect("written");
         let mut keeper = outfits::Keeper::with(key(2), true).also_trying(key(1));
         assert!(keeper.read(folder, &cache, id).is_ok());
+        let back = std::fs::read(crate::cache::path(&cache, "tex", &BAKE, "j2c")).expect("put back");
+        assert_eq!(key(2).open(back).expect("under this key"), b"made up pixels");
         assert!(outfits::Keeper::with(key(2), true).read(folder, &cache, id).is_ok());
         let _ = std::fs::remove_dir_all(accounts);
     }
