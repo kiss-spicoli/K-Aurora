@@ -69,10 +69,10 @@ impl App {
         };
         if include.lens {
             shot.lens = Some(Lens {
-                fov: self.lens_fov(),
+                fov: self.settings.camera.fov,
                 dof: self.settings.snapshot.dof.clone(),
                 exposure: self.snapshots.ui.light.exposure,
-                tilt: self.lens_roll().to_degrees(),
+                tilt: self.camera.roll.to_degrees(),
             });
         }
         if include.looks {
@@ -207,15 +207,8 @@ impl App {
         self.world.rlva.user_chose_camera_view();
         // the lens first: the anchor's view is framed with its field of view
         if let Some(lens) = &shot.lens {
-            // a restored Scene ends with a preset that places the camera; one
-            // that does not changes the Scene's own lens
-            match self.camera.held_mut().filter(|_| shot.anchor.is_none()) {
-                Some(held) => held.fov = lens.fov,
-                None => {
-                    self.world.rlva.user_chose_fov();
-                    self.settings.camera.fov = lens.fov;
-                }
-            }
+            self.world.rlva.user_chose_fov();
+            self.settings.camera.fov = lens.fov;
             self.settings.snapshot.dof = lens.dof.clone();
             // the photo's own, while the photo mode is open
             self.snapshots.ui.light.exposure = lens.exposure;
@@ -237,11 +230,7 @@ impl App {
         // the tilt after the anchor: placing the camera on the avatar levels it
         if let Some(lens) = &shot.lens {
             let max = crate::snapshot::viewfinder::ROLL_MAX;
-            let roll = lens.tilt.clamp(-max, max).to_radians();
-            match self.camera.held_mut().filter(|_| shot.anchor.is_none()) {
-                Some(held) => held.roll = roll,
-                None => self.camera.roll = roll,
-            }
+            self.camera.roll = lens.tilt.clamp(-max, max).to_radians();
         }
         // the studio lights around what holds the camera now; those of a
         // place or an object that is not there stay where they are
@@ -320,8 +309,7 @@ impl App {
                         name = shot.name.as_str()
                     ));
                 }
-                // the free camera flies on from there; a restored Scene ends
-                self.leave_scene();
+                // the free camera flies on from there
                 match self.camera.free_mut() {
                     Some(free) => *free = FreeCamera::from_view(eye, at),
                     None => self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera),
@@ -343,7 +331,6 @@ impl App {
     /// A preset that holds the camera on the avatar or an object ends the
     /// photo mode's free camera first.
     fn end_preset_free_camera(&mut self) {
-        self.leave_scene();
         if self.snapshots.ui.free.on {
             self.snapshots.ui.free.on = false;
             self.photo_free_camera();

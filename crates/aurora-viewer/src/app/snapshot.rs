@@ -563,8 +563,6 @@ pub(super) struct Snapshots {
     world_freeze: Option<snapshot::Hold>,
     /// The free camera flies, started by the window.
     free_flying: bool,
-    /// The window's Free camera switch as last seen.
-    free_switch: bool,
     /// The Controls window was opened by the free camera: it closes with it.
     free_opened_controls: bool,
     /// The photo quality raised or restored the settings: applied like a
@@ -1031,7 +1029,6 @@ impl Default for Snapshots {
             target_memory: None,
             world_freeze: None,
             free_flying: false,
-            free_switch: false,
             free_opened_controls: false,
             settings_changed: false,
             web_auth: Default::default(),
@@ -3490,16 +3487,14 @@ LUT_3D_SIZE {n}
             self.snapshots.folder_text = folder_text;
             self.env_ui = env_ui;
         } else if self.snapshots.ui.full_frame && self.panels.snapshot {
-            let mut fov = self.lens_fov();
-            let shown = fov;
-            actions.extend(
-                self.snapshots
-                    .ui
-                    .full_frame(ctx, p, &mut self.settings.snapshot, &mut fov, crate::camera::DEFAULT_FOV, photo),
-            );
-            if fov != shown {
-                self.set_lens_fov(fov);
-            }
+            actions.extend(self.snapshots.ui.full_frame(
+                ctx,
+                p,
+                &mut self.settings.snapshot,
+                &mut self.settings.camera.fov,
+                crate::camera::DEFAULT_FOV,
+                photo,
+            ));
             let editing = self.photo_editing();
             let inventory = self.snapshots.inventory_over.keeps_full_frame();
             let edit = self.snapshots.edit.keeps_full_frame(editing);
@@ -3587,21 +3582,16 @@ LUT_3D_SIZE {n}
                 }),
             };
             let mut open = self.panels.snapshot;
-            let mut fov = self.lens_fov();
-            let shown = fov;
             actions.extend(state.show(
                 ctx,
                 p,
                 &mut open,
                 &mut self.settings.snapshot,
-                &mut fov,
+                &mut self.settings.camera.fov,
                 crate::camera::DEFAULT_FOV,
                 &view,
                 classic,
             ));
-            if fov != shown {
-                self.set_lens_fov(fov);
-            }
             self.snapshots.ui = state;
             self.panels.snapshot = open;
         }
@@ -3704,8 +3694,8 @@ LUT_3D_SIZE {n}
     /// Escape leaves the full-frame view, then brings the free camera back,
     /// instead of resetting the camera. In the viewfinder: a menu open
     /// closes, then the edit of a My Light, the selection, Edit and the
-    /// inventory over the picture, a restored Scene is left, the free camera
-    /// comes back, the first person view ends, then the photo mode closes.
+    /// inventory over the picture, the free camera comes back, the first
+    /// person view ends, then the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
         if self.photo_edit_asks() {
             self.my_lights_ui.escape_taken(&self.egui_ctx, true);
@@ -3737,8 +3727,6 @@ LUT_3D_SIZE {n}
                 // Edit's own steps, or the selection's
             } else if self.snapshots.inventory_over.escape() {
                 // the inventory over the picture closes, the shot stays
-            } else if self.camera.held().is_some() {
-                self.leave_scene();
             } else if self.camera.free().is_some() {
                 self.snapshots.ui.free.on = false;
                 self.photo_free_camera();
@@ -3760,11 +3748,6 @@ LUT_3D_SIZE {n}
                 return true;
             }
             self.snapshots.ui.full_frame = false;
-            return true;
-        }
-        // a restored Scene is left, not reset
-        if self.camera.held().is_some() {
-            self.leave_scene();
             return true;
         }
         if self.camera.free().is_some() {
@@ -3790,14 +3773,6 @@ LUT_3D_SIZE {n}
             self.photo_free_finish();
             return;
         }
-        // the window's switch turned off leaves a restored Scene, as the
-        // Controls window's exit does
-        let switched_off = self.snapshots.free_switch && !self.snapshots.ui.free.on && self.panels.snapshot;
-        self.snapshots.free_switch = self.snapshots.ui.free.on;
-        if switched_off && self.camera.held().is_some() {
-            self.leave_scene();
-            return;
-        }
         if !self.panels.snapshot {
             // the next opening of the window starts on the avatar
             self.snapshots.ui.free.on = false;
@@ -3807,12 +3782,9 @@ LUT_3D_SIZE {n}
         if self.world.rlva.camera_view_held() {
             self.snapshots.ui.free.on = false;
             self.director.free = false;
-            self.camera.release_hold();
         }
-        // (a restored Scene holds it too, without the Controls window)
         // (the Director's window has the same switch, `director.free`)
-        let asked = (self.panels.snapshot && self.snapshots.ui.free.on) || self.director.free || self.camera.held().is_some();
-        let want = asked && self.in_world();
+        let want = ((self.panels.snapshot && self.snapshots.ui.free.on) || self.director.free) && self.in_world();
         if want && !flying {
             let mouselook = self.camera.mouselook();
             self.camera.start_free(&mut self.world.agent, &self.settings.camera);
@@ -3830,11 +3802,6 @@ LUT_3D_SIZE {n}
             log::info!("free camera: back to the avatar");
             self.photo_free_finish();
         }
-    }
-
-    /// A restored Scene put the camera in free flight.
-    pub(super) fn scene_flight_started(&mut self) {
-        self.snapshots.free_flying = true;
     }
 
     /// After a flight: the switch off for the next one, the Controls window

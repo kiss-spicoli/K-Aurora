@@ -48,7 +48,6 @@ pub enum Action {
     Save { name: String },
     Replace(Box<Scene>),
     Restore { file: String },
-    Leave,
     Rename { file: String, name: String },
     Delete { file: String },
     Export { file: String, with_avatar: bool },
@@ -56,14 +55,14 @@ pub enum Action {
 }
 
 impl ScenesUi {
-    /// `hidden`: whether RLVa `@showloc` hides a region's name.
+    /// `own`: the user's draw distance, in metres. `hidden`: whether RLVa `@showloc` hides a region's name.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
         p: &Palette,
         open: &mut bool,
         entries: &[Entry],
-        held: bool,
+        own: f32,
         hidden: &dyn Fn(&str) -> bool,
     ) -> Option<Action> {
         if !*open {
@@ -79,20 +78,17 @@ impl ScenesUi {
             .auto_height()
             .show(ctx, p, open, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                action = self.body(ui, p, entries, held, hidden);
+                action = self.body(ui, p, entries, own, hidden);
             });
         action
     }
 
-    fn body(&mut self, ui: &mut egui::Ui, p: &Palette, entries: &[Entry], held: bool, hidden: &dyn Fn(&str) -> bool) -> Option<Action> {
+    fn body(&mut self, ui: &mut egui::Ui, p: &Palette, entries: &[Entry], own: f32, hidden: &dyn Fn(&str) -> bool) -> Option<Action> {
         let mut action = None;
         if self.exporting.is_none() {
             self.export_shown = None;
         }
         ui.label(RichText::new(tr!("scenes-hint")).size(11.5).color(p.muted));
-        if held && ui.button(tr!("scenes-leave")).clicked() {
-            action = Some(Action::Leave);
-        }
         let enter = ui
             .add(
                 egui::TextEdit::singleline(&mut self.name)
@@ -139,7 +135,7 @@ impl ScenesUi {
             .show(ui, |ui| {
                 for entry in entries {
                     ui.push_id(&entry.file, |ui| {
-                        if let Some(done) = self.row(ui, p, entry, hidden) {
+                        if let Some(done) = self.row(ui, p, entry, own, hidden) {
                             action = Some(done);
                         }
                     });
@@ -148,7 +144,7 @@ impl ScenesUi {
         action
     }
 
-    fn row(&mut self, ui: &mut egui::Ui, p: &Palette, entry: &Entry, hidden: &dyn Fn(&str) -> bool) -> Option<Action> {
+    fn row(&mut self, ui: &mut egui::Ui, p: &Palette, entry: &Entry, own: f32, hidden: &dyn Fn(&str) -> bool) -> Option<Action> {
         let mut action = None;
         let at = &entry.scene.camera_specification.camera_location;
         let sim = if hidden(&at.sim) {
@@ -158,6 +154,13 @@ impl ScenesUi {
         };
         ui.label(RichText::new(&entry.scene.name).strong());
         ui.label(RichText::new(format!("{sim} · {}", at.grid)).size(11.5).color(p.muted));
+        if let Some((saved, own)) = other_draw_distance(&entry.scene, own) {
+            ui.label(
+                RichText::new(tr!("scenes-draw-distance", saved = saved, own = own))
+                    .size(11.5)
+                    .color(p.muted),
+            );
+        }
         ui.horizontal_wrapped(|ui| {
             if let Some((file, name)) = &mut self.renaming
                 && *file == entry.file
@@ -233,5 +236,26 @@ impl ScenesUi {
         }
         widgets::divider(ui, p);
         action
+    }
+}
+
+/// The Scene's draw distance and the user's, when they show as different
+/// metres: restoring does not change the setting.
+fn other_draw_distance(scene: &Scene, own: f32) -> Option<(i64, i64)> {
+    let saved = scene.camera_specification.frustum_draw_distance.round() as i64;
+    let own = own.round() as i64;
+    (saved != own).then_some((saved, own))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_row_names_only_a_draw_distance_that_differs() {
+        let mut scene = crate::scenes::tests::scene("One");
+        scene.camera_specification.frustum_draw_distance = 128.4;
+        assert_eq!(other_draw_distance(&scene, 128.0), None);
+        assert_eq!(other_draw_distance(&scene, 200.0), Some((128, 200)));
     }
 }

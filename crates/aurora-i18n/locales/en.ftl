@@ -18807,9 +18807,9 @@ import-li-reason-physics = Set by physics: its collision shape is heavy to simul
 import-li-levels-head = Where the download weight comes from
 
 scenes-title = Scenes
-scenes-hint = Save the view as a Scene, and restore it in the same region. Leave a restored view with Escape.
+scenes-hint = Save the view as a Scene, and restore it in the same region.
 scenes-restore = Restore
-scenes-leave = Leave the restored view
+scenes-draw-distance = Saved with a draw distance of { $saved } m. Yours, { $own } m, stays.
 scenes-restore-elsewhere = This Scene is in { $region }. Go there, then restore it.
 scenes-restore-held = A Scene cannot be restored while the camera is restricted.
 scenes-restore-hidden = A Scene cannot be restored while the location is hidden.

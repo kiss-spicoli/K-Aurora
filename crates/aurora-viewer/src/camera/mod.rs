@@ -67,8 +67,7 @@ pub mod vr;
 pub use focus::FocusObject;
 pub use free::FreeCamera;
 pub use settings::{
-    CameraFollowJoint, CameraPreset, CameraSettings, CameraShot, DEFAULT_FOV, FOV_RANGE, SMOOTHING_RANGE, SavedViews, VrView, range_from,
-    zoom_lens,
+    CameraFollowJoint, CameraPreset, CameraSettings, CameraShot, DEFAULT_FOV, FOV_RANGE, SMOOTHING_RANGE, SavedViews, VrView, zoom_lens,
 };
 
 /// Reference for a rolled view, shared with flycam handoff and AgentUpdate.
@@ -127,6 +126,9 @@ const CAMERA_FUDGE_FROM_OBJECT: f32 = 16.0;
 /// a strong smoothing (`SMOOTHING_RANGE`), left 50 m behind by a drag, jumps
 /// to its goal again and again.
 const MAX_CAMERA_SMOOTH_DISTANCE: f32 = 50.0;
+/// Aurora's own: how far ahead a view saved without its focus point turns, at
+/// least (`Camera::go_to_view`): about the distance to the avatar.
+const VIEW_FOCUS_DISTANCE: f32 = 3.0;
 const HEAD_BUFFER_SIZE: f32 = 0.3;
 const VR_AVATAR_MIN_DOLLY: f32 = 0.2;
 const LAND_MIN_ZOOM: f32 = 0.15;
@@ -1786,6 +1788,33 @@ impl Camera {
         self.flycam_lens = Some((s.fov, self.fov_y));
     }
 
+    /// A saved view (a Scene, K-Aurora#14): the camera in use, be it the free
+    /// one, the joystick's or the avatar's, goes there as if moved by hand,
+    /// and moves on from there. Its lens is the setting, `s.fov`, with no
+    /// zoom of an earlier view on top.
+    pub fn go_to_view(&mut self, eye: Vec3, forward: Vec3, roll: f32, agent: &mut AgentState, s: &CameraSettings) {
+        if self.flycam.is_some() {
+            let up = Quat::from_axis_angle(forward, roll) * Vec3::Z;
+            self.flycam = Some(crate::joystick::flycam::Flycam::from_view(eye, eye + forward, up, s.fov));
+            return;
+        }
+        self.clear_flycam();
+        if self.mouselook() {
+            self.change_to_default(agent, s);
+        }
+        self.drag_zoom = None;
+        self.fov_zoom = 0.0;
+        self.current_fov_zoom = 0.0;
+        // the point it turns about: as far as before, never in its face
+        let distance = self.position.distance(self.target).max(VIEW_FOCUS_DISTANCE);
+        let at = eye + forward * distance;
+        match &mut self.free {
+            Some(free) => *free = FreeCamera::from_view(eye, at),
+            None => self.set_view(eye, at, agent, s),
+        }
+        self.roll = roll;
+    }
+
     /// On toggle-off the normal camera takes the exact view back, still
     /// available to Alt-orbit and the camera controls (toggleFlycam).
     pub fn retain_flycam_view(&mut self, agent: &mut AgentState, s: &CameraSettings) {
@@ -1825,48 +1854,6 @@ impl Camera {
             self.change_to_default(agent, s);
         }
         self.free = Some(FreeCamera::from_view(self.position, self.target));
-    }
-
-    /// A restored Scene (K-Aurora#14): the free camera at its pose, with its
-    /// lens held.
-    pub fn hold_view(
-        &mut self,
-        agent: &mut AgentState,
-        s: &CameraSettings,
-        position: Vec3,
-        (yaw, pitch): (f32, f32),
-        held: free::HeldLens,
-    ) {
-        self.start_free(agent, s);
-        if let Some(free) = &mut self.free {
-            *free = FreeCamera {
-                position,
-                yaw,
-                pitch,
-                held: Some(held),
-            };
-        }
-    }
-
-    pub fn held(&self) -> Option<free::HeldLens> {
-        self.free.and_then(|f| f.held)
-    }
-
-    pub fn held_mut(&mut self) -> Option<&mut free::HeldLens> {
-        self.free.as_mut().and_then(|f| f.held.as_mut())
-    }
-
-    /// Lets go of a restored Scene; the free camera stays until its owner
-    /// ends it.
-    pub fn release_hold(&mut self) {
-        if let Some(free) = &mut self.free {
-            free.held = None;
-        }
-    }
-
-    /// The draw distance to draw with: a held Scene's, else `own`.
-    pub fn held_draw_distance(&self, own: f32) -> f32 {
-        self.held().map_or(own, |h| h.draw_distance)
     }
 
     /// Back to the avatar, gliding from where the free camera was.
@@ -1911,10 +1898,7 @@ impl Camera {
             let pose = track::Pose::from_view(flycam.position, flycam.forward(), flycam.up(), flycam.fov).aimed(point, 1.0);
             flycam.rotation = pose.rotation;
         } else if let Some(free) = &mut self.free {
-            *free = FreeCamera {
-                held: free.held,
-                ..FreeCamera::from_view(free.position, point)
-            };
+            *free = FreeCamera::from_view(free.position, point);
         }
         self.target = point;
         // (it looks there now, not on the way: `framing`)
@@ -3091,10 +3075,7 @@ impl Camera {
             // the free camera's own view; the avatar's waits for its return
             self.position = free.position;
             self.target = free.target();
-            self.fov_y = free.held.map_or_else(
-                || self.zoomed_fov(s, f.aspect, self.retained_fov(preference, world, f.aspect)),
-                |h| h.fov,
-            );
+            self.fov_y = self.zoomed_fov(s, f.aspect, self.retained_fov(preference, world, f.aspect));
             self.anim = None;
             return;
         }
@@ -4090,11 +4071,6 @@ impl Camera {
             return flycam.up();
         }
         let direction = self.forward();
-        if let Some(free) = self.free
-            && let Some(held) = free.held
-        {
-            return glam::Quat::from_axis_angle(direction, held.roll) * free.level_up();
-        }
         let up = self
             .seated_mouselook_up()
             .filter(|up| direction.cross(*up).length_squared() > 1e-6)
@@ -5701,6 +5677,88 @@ mod tests {
         assert!(cam.framing().0.distance(eye) < 0.01, "the camera still goes to the shot");
     }
 
+    #[test]
+    fn a_saved_view_moves_an_ordinary_camera() {
+        let eye = Vec3::new(140.0, 135.0, 35.0);
+        let forward = Vec3::new(-0.6, 0.5, -0.4).normalize();
+        // (past the viewfinder's own limit)
+        let roll = 120f32.to_radians();
+        let start = |mouselook: bool| {
+            let s = CameraSettings {
+                fov: 0.7,
+                ..Default::default()
+            };
+            let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+            let mut cam = Camera::default();
+            settle(&mut cam, &mut w, &s);
+            if mouselook {
+                cam.toggle_mouselook(&mut w.agent, &s);
+                settle(&mut cam, &mut w, &s);
+                assert!(cam.mouselook());
+            }
+            (cam, w, s)
+        };
+        let shows = |cam: &Camera, from: &str| {
+            assert!(cam.position.distance(eye) < 0.05, "{from}: {:?}", cam.position);
+            assert!(cam.forward().distance(forward) < 0.01, "{from}: {:?}", cam.forward());
+            assert!((cam.fov_y - 0.7).abs() < 1e-4, "{from}: {}", cam.fov_y);
+            assert!((cam.roll - roll).abs() < 1e-3, "{from}: {}", cam.roll);
+        };
+
+        for from in ["avatar", "mouselook", "object zoom", "handed-back flight"] {
+            let (mut cam, mut w, s) = start(from == "mouselook");
+            match from {
+                "object zoom" => (cam.fov_zoom, cam.current_fov_zoom) = (0.7, 0.7),
+                "handed-back flight" => cam.flycam_lens = Some((s.fov, 1.4)),
+                _ => {}
+            }
+            cam.go_to_view(eye, forward, roll, &mut w.agent, &s);
+            settle(&mut cam, &mut w, &s);
+            shows(&cam, from);
+            assert!(!cam.mouselook() && cam.free().is_none() && !cam.focus_on_avatar());
+            // movable at once
+            cam.orbit_drag(200.0, 0.0, 1.0, &mut w.agent);
+            settle(&mut cam, &mut w, &s);
+            assert!(cam.position.distance(eye) > 0.1, "{from}: the camera does not turn");
+            // and back to the avatar like any other view
+            cam.handle_reset_view(&mut w.agent, &s);
+            settle(&mut cam, &mut w, &s);
+            assert!(cam.focus_on_avatar(), "{from}");
+            assert_eq!(cam.roll, 0.0, "{from}");
+        }
+
+        // drawn as recorded, near the poles too
+        for (yaw, pitch, roll) in [(26.5, -12.5, 10.0), (200.0, -88.8, -6.0), (90.0, 88.8, 170.0)] {
+            let (mut cam, mut w, s) = start(false);
+            let looks = crate::scenes::forward(crate::scenes::CameraOrientation { yaw, pitch, roll });
+            cam.go_to_view(eye, looks, roll.to_radians() as f32, &mut w.agent, &s);
+            settle(&mut cam, &mut w, &s);
+            let view = cam.view().inverse();
+            assert!(view.transform_point3(Vec3::ZERO).distance(eye) < 0.05);
+            let seen = crate::scenes::orientation(view.transform_vector3(Vec3::NEG_Z), view.transform_vector3(Vec3::Y));
+            for (seen, saved) in [(seen.yaw, yaw), (seen.pitch, pitch), (seen.roll, roll)] {
+                assert!((seen - saved).abs() < 0.1, "{seen} for {saved}");
+            }
+        }
+
+        // the free camera flies on from there
+        let (mut cam, mut w, s) = start(false);
+        cam.start_free(&mut w.agent, &s);
+        (cam.fov_zoom, cam.current_fov_zoom) = (0.7, 0.7);
+        cam.go_to_view(eye, forward, roll, &mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        shows(&cam, "free camera");
+        assert!(cam.free().is_some());
+
+        // so does the joystick's
+        let (mut cam, mut w, s) = start(false);
+        cam.start_flycam(&s, false);
+        cam.go_to_view(eye, forward, roll, &mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        shows(&cam, "flycam");
+        assert!(cam.flycam.is_some());
+    }
+
     /// #5098: Escape after a photo left the free camera on the last shot.
     /// The reset has to drop it and come back behind the avatar.
     #[test]
@@ -7083,47 +7141,6 @@ mod tests {
         assert!(cam.focus_on_avatar);
         assert_eq!(cam.mode, CameraMode::Follow);
         assert!(cam.target.distance(focus) > 2.0);
-    }
-
-    /// A restored Scene (K-Aurora#14) is rendered as recorded, at the poles
-    /// too, and leaving it gives back the user's own lens and tilt.
-    #[test]
-    fn a_held_view_renders_as_recorded_and_leaves_no_trace() {
-        let s = CameraSettings::default();
-        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
-        let mut cam = Camera {
-            roll: 0.2,
-            ..Default::default()
-        };
-        cam.update(&mut w, &s, &frame(1.0 / 60.0));
-        let own_fov = cam.fov_y;
-        for (yaw, pitch, roll, fov) in [
-            (26.5_f32, -12.5_f32, 10.0_f32, 40.0_f32),
-            (200.0, -88.8, -6.0, 60.0),
-            (90.0, 88.8, 170.0, 8.0),
-        ] {
-            let eye = Vec3::new(129.0, 124.0, 34.0);
-            let held = free::HeldLens {
-                roll: roll.to_radians(),
-                fov: fov.to_radians(),
-                draw_distance: 96.0,
-            };
-            cam.hold_view(&mut w.agent, &s, eye, (yaw.to_radians(), pitch.to_radians()), held);
-            cam.update(&mut w, &s, &frame(1.0 / 60.0));
-            let view = cam.view().inverse();
-            assert!(view.transform_point3(Vec3::ZERO).distance(eye) < 0.01);
-            let seen = crate::scenes::orientation(view.transform_vector3(Vec3::NEG_Z), view.transform_vector3(Vec3::Y));
-            assert!((seen.yaw as f32 - yaw).abs() < 0.1, "{seen:?}");
-            assert!((seen.pitch as f32 - pitch).abs() < 0.1, "{seen:?}");
-            assert!((seen.roll as f32 - roll).abs() < 0.1, "{seen:?}");
-            assert_eq!(cam.fov_y, fov.to_radians());
-            assert_eq!(cam.held_draw_distance(512.0), 96.0);
-        }
-        cam.end_free(&s);
-        cam.update(&mut w, &s, &frame(1.0 / 60.0));
-        assert!(cam.held().is_none() && cam.free().is_none());
-        assert_eq!(cam.held_draw_distance(512.0), 512.0);
-        assert_eq!((cam.roll, cam.fov_y), (0.2, own_fov));
     }
 
     #[test]

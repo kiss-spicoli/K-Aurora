@@ -36,7 +36,7 @@ impl App {
         let flight = self.snapshots.ui.free;
         let view = View {
             zoom: self.camera.zoom_fraction(),
-            roll: self.lens_roll(),
+            roll: self.camera.roll,
             preset: self.settings.camera.preset,
             shots: &self.settings.camera_shots,
             views: &self.settings.camera_views,
@@ -140,7 +140,6 @@ impl App {
             ControlAction::FreeSpeed(speed) => self.snapshots.ui.free.speed = speed,
             ControlAction::FreeCollisions(on) => self.snapshots.ui.free.no_collisions = on,
             ControlAction::FreeExit => {
-                self.leave_scene();
                 self.snapshots.ui.free.on = false;
                 self.photo_free_camera();
             }
@@ -152,10 +151,7 @@ impl App {
                     self.camera.roll += delta;
                 }
             }
-            ControlAction::LevelRoll => match self.camera.held_mut() {
-                Some(held) => held.roll = 0.0,
-                None => self.camera.roll = 0.0,
-            },
+            ControlAction::LevelRoll => self.camera.roll = 0.0,
             ControlAction::Zoom(fraction) => self.camera.set_zoom_fraction(fraction),
             ControlAction::Mouselook => self.toggle_mouselook(),
             ControlAction::ObjectView => self.object_view = !self.object_view,

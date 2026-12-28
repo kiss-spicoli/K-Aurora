@@ -823,8 +823,8 @@ impl App {
     /// The live camera and its restrictions, for the window and the strip.
     pub(super) fn director_live(&self) -> ui::director::Live {
         ui::director::Live {
-            fov: self.lens_fov(),
-            roll: self.lens_roll(),
+            fov: self.settings.camera.fov,
+            roll: self.camera.roll,
             free: self.camera.free().is_some(),
             free_speed: self.snapshots.ui.free.speed,
             // (the lens is the user's under @setcam too, bounded by the fov
@@ -1054,16 +1054,8 @@ impl App {
                 }
                 Action::Play => self.director_play(),
                 Action::Lens(fov) => self.director_lens(fov),
-                Action::Roll(roll) => match self.camera.held_mut() {
-                    Some(held) => held.roll = roll,
-                    None => self.camera.roll = roll,
-                },
-                Action::Free(on) => {
-                    if !on {
-                        self.leave_scene();
-                    }
-                    self.director.free = on;
-                }
+                Action::Roll(roll) => self.camera.roll = roll,
+                Action::Free(on) => self.director.free = on,
                 Action::FreeSpeed(speed) => self.snapshots.ui.free.speed = speed,
                 Action::LockFocus => self.director_lock_focus(),
                 Action::Record => self.director.record_request = true,
@@ -1142,14 +1134,8 @@ impl App {
     /// it), within the window's limits and RLVa's; the user's own comes back
     /// when the Director closes.
     fn director_lens(&mut self, fov: f32) {
-        let aspect = self.camera_aspect();
-        // a restored Scene zooms its own lens, the setting untouched
-        let limits = self.world.rlva.camera_fov_limits(aspect);
-        if let Some(held) = self.camera.held_mut() {
-            held.fov = crate::camera::zoom_lens(fov, Some(1.0), aspect, limits);
-            return;
-        }
         self.world.rlva.user_chose_fov();
+        let aspect = self.camera_aspect();
         let limits = self.world.rlva.camera_fov_limits(aspect);
         self.settings.camera.fov = crate::camera::zoom_lens(fov, Some(1.0), aspect, limits);
         if let Some(flight) = &mut self.camera.flycam {
@@ -1173,7 +1159,6 @@ impl App {
         if self.camera.mouselook() {
             self.toggle_mouselook();
         }
-        self.leave_scene();
         if let Some(flight) = &mut self.camera.flycam {
             flight.position = pose.position;
             flight.rotation = pose.rotation;

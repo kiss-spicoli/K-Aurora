@@ -216,6 +216,13 @@ pub fn orientation(forward: Vec3, up: Vec3) -> CameraOrientation {
     }
 }
 
+/// The way a camera of that orientation looks: `orientation` read back.
+pub fn forward(o: CameraOrientation) -> Vec3 {
+    let (sin_yaw, cos_yaw) = o.yaw.to_radians().sin_cos();
+    let (sin_pitch, cos_pitch) = o.pitch.to_radians().sin_cos();
+    glam::DVec3::new(cos_yaw * cos_pitch, sin_yaw * cos_pitch, sin_pitch).as_vec3()
+}
+
 /// The window's shape as the smallest whole numbers.
 pub fn aspect(width: u32, height: u32) -> [u32; 2] {
     let (mut a, mut b) = (width, height);
@@ -592,7 +599,7 @@ impl Store {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -660,7 +667,7 @@ mod tests {
         assert!(from_file(&path).is_ok());
     }
 
-    fn scene(name: &str) -> Scene {
+    pub(crate) fn scene(name: &str) -> Scene {
         Scene {
             format: FORMAT,
             name: name.to_owned(),

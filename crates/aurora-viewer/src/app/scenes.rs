@@ -3,7 +3,6 @@
 //! refused, and the window's actions. Aurora's own.
 
 use super::App;
-use crate::camera::free::HeldLens;
 use crate::keybinds::Input;
 use crate::scenes::{
     self, AvatarLocation, CameraLocation, CameraSpecification, FORMAT, Invalid, LocalOnlyContent, Refused, Request, Scene,
@@ -29,8 +28,8 @@ impl App {
         }
         let mut open = self.panels.scenes && self.in_world();
         let world = &self.world;
-        let held = self.camera.held().is_some();
-        let action = self.scenes_ui.show(ctx, p, &mut open, self.scene_store.entries(), held, &|sim| {
+        let own = self.own_draw_distance();
+        let action = self.scenes_ui.show(ctx, p, &mut open, self.scene_store.entries(), own, &|sim| {
             world.rlva_hides_region(sim)
         });
         if self.in_world() {
@@ -71,10 +70,6 @@ impl App {
                 }
                 return;
             }
-            Action::Leave => {
-                self.leave_scene();
-                return;
-            }
             Action::Rename { file, name } => Request::Rename { file, name },
             Action::Delete { file } => Request::Delete { file },
             Action::Export { file, with_avatar } => {
@@ -97,8 +92,9 @@ impl App {
         }
     }
 
-    /// The camera, lens and draw distance of a saved Scene, held by the free
-    /// camera. Only where the Scene's region is connected: nothing travels
+    /// The camera goes to a saved Scene, with its lens, as if moved there by
+    /// hand; the draw distance stays the user's (the window names one that
+    /// differs). Only where the Scene's region is connected: nothing travels
     /// yet. Err: the notice that says why not.
     fn restore_scene(&mut self, file: &str) -> Result<(), String> {
         let scene = self
@@ -137,21 +133,26 @@ impl App {
             return Err(tr!("scenes-restore-elsewhere", region = at.sim.as_str()));
         };
         let o = spec.camera_orientation;
+        let eye = offset + Vec3::new(at.x as f32, at.y as f32, at.z as f32);
+        let aspect = self.view_aspect();
+        let limits = self.world.rlva.camera_fov_limits(aspect);
+        self.world.rlva.user_chose_camera_view();
+        self.world.rlva.user_chose_fov();
+        self.settings.camera.fov = crate::camera::zoom_lens((spec.camera_field_of_view as f32).to_radians(), Some(1.0), aspect, limits);
         let mouselook = self.camera.mouselook();
-        self.camera.hold_view(
+        self.camera.go_to_view(
+            eye,
+            scenes::forward(o),
+            (o.roll as f32).to_radians(),
             &mut self.world.agent,
             &self.settings.camera,
-            offset + Vec3::new(at.x as f32, at.y as f32, at.z as f32),
-            ((o.yaw as f32).to_radians(), (o.pitch as f32).to_radians()),
-            HeldLens {
-                roll: (o.roll as f32).to_radians(),
-                fov: (spec.camera_field_of_view as f32).to_radians(),
-                draw_distance: spec.frustum_draw_distance as f32,
-            },
         );
-        self.scene_flight_started();
         if mouselook {
             self.set_mouselook_grab(false);
+        }
+        self.snapshots.preview_wanted = true;
+        if !self.demo {
+            self.settings.save();
         }
         log::info!("scenes: restored {file}");
         Ok(())
@@ -265,37 +266,6 @@ impl App {
         }
     }
 
-    /// The view angle that the lens controls act on: a restored Scene's own
-    /// while it is held, else the setting.
-    pub(super) fn lens_fov(&self) -> f32 {
-        self.camera.held().map_or(self.settings.camera.fov, |held| held.fov)
-    }
-
-    pub(super) fn set_lens_fov(&mut self, fov: f32) {
-        match self.camera.held_mut() {
-            Some(held) => held.fov = fov,
-            None => self.settings.camera.fov = fov,
-        }
-    }
-
-    /// The tilt shown, likewise.
-    pub(super) fn lens_roll(&self) -> f32 {
-        self.camera.held().map_or(self.camera.roll, |held| held.roll)
-    }
-
-    /// Ends a restored view: the free camera goes with it, whoever's switch
-    /// was on, so that what comes next acts on the avatar's camera. Nothing
-    /// without a restored view.
-    pub(super) fn leave_scene(&mut self) {
-        if self.camera.held().is_none() {
-            return;
-        }
-        self.snapshots.ui.free.on = false;
-        self.director.free = false;
-        self.camera.release_hold();
-        self.photo_free_camera();
-    }
-
     fn scenes_replies(&mut self) {
         while let Some(reply) = self.scene_store.poll() {
             match (reply.request, reply.refused) {
@@ -317,6 +287,16 @@ impl App {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// The user's own draw distance, not one that stepping or Autotune has
+    /// lowered for the moment.
+    fn own_draw_distance(&self) -> f32 {
+        match (self.settings.draw_stepping, &self.settings.autotune_hold) {
+            (Some(stepping), _) => stepping.user,
+            (None, Some(hold)) => hold.user(&self.settings).draw_distance,
+            (None, None) => self.settings.draw_distance,
         }
     }
 
@@ -367,16 +347,7 @@ impl App {
                 camera_orientation: scenes::orientation(view.transform_vector3(Vec3::NEG_Z), view.transform_vector3(Vec3::Y)),
                 camera_field_of_view: f64::from(self.camera.fov_y.to_degrees()),
                 frustum_aspect_ratio: scenes::aspect(width, height),
-                frustum_draw_distance: f64::from(
-                    // (the user's own value, not one that stepping or
-                    // Autotune has lowered for the moment)
-                    self.camera
-                        .held_draw_distance(match (self.settings.draw_stepping, &self.settings.autotune_hold) {
-                            (Some(stepping), _) => stepping.user,
-                            (None, Some(hold)) => hold.user(&self.settings).draw_distance,
-                            (None, None) => self.settings.draw_distance,
-                        }),
-                ),
+                frustum_draw_distance: f64::from(self.own_draw_distance()),
             },
             local_only_content: LocalOnlyContent { me_avatar },
         };
@@ -513,11 +484,12 @@ impl App {
 
     /// AURORA_DEMO_SCENES=restore, a launch after =1: "Demo view" is read
     /// from its file and restored under another draw distance setting and
-    /// from the front of the avatar, then left three ways: Escape with the
-    /// window open, Escape with it closed, and the window's button.
+    /// from the front of the avatar; then the camera is turned about it, goes
+    /// back by Escape and by walking, and the photo mode's free camera and
+    /// mouselook are moved there too.
     fn scenes_restore_demo(&mut self, size: (u32, u32)) {
         // a setting that differs from the Scene's, in memory only
-        const OWN: f32 = 128.0;
+        const OWN: f32 = 200.0;
         let restore = |app: &mut App| {
             let found = app.scene_store.entries().iter().find(|e| e.scene.name == "Demo view");
             match found.map(|e| (e.file.clone(), serde_json::to_string(&e.scene).unwrap_or_default())) {
@@ -529,11 +501,8 @@ impl App {
             }
         };
         // the key as the keyboard gives it, bindings and all
-        let escape = |app: &mut App| {
-            let key = Input::key(winit::keyboard::KeyCode::Escape);
-            app.on_input(key.clone(), true);
-            app.on_input(key, false);
-        };
+        let key = |app: &mut App, code: winit::keyboard::KeyCode, down: bool| app.on_input(Input::key(code), down);
+        use winit::keyboard::KeyCode::{ArrowUp, Escape};
         match self.frame_count {
             600 => {
                 crate::ui::widgets::place_floater(
@@ -545,48 +514,71 @@ impl App {
                 self.panels.scenes = true;
             }
             640 => {
-                self.demo_own_draw_distance = Some(self.settings.draw_distance);
+                self.demo_own_view = Some((self.settings.camera.fov, self.settings.draw_distance));
                 self.settings.draw_distance = OWN;
                 // so that restoring moves and turns the camera, not only
                 // its lens
                 self.switch_camera_view(crate::camera::CameraPreset::Front);
             }
-            700 => {
+            760 => {
                 self.log_demo_view("before", size);
                 restore(self);
             }
-            800 => self.log_demo_view("restored", size),
-            840 => escape(self),
-            900 => {
-                self.log_demo_view("escaped", size);
+            // (the camera glides there: up to a second)
+            880 => self.log_demo_view("restored", size),
+            900..920 => self.camera.orbit_drag(6.0, 0.0, 1.0, &mut self.world.agent),
+            1000 => {
+                self.log_demo_view("turned by hand", size);
+                key(self, Escape, true);
+                key(self, Escape, false);
+            }
+            1120 => {
+                self.log_demo_view("after Escape", size);
                 restore(self);
             }
-            920 => self.panels.scenes = false,
-            960 => {
+            1240 => {
                 self.log_demo_view("restored again", size);
-                escape(self);
+                key(self, ArrowUp, true);
             }
-            1020 => {
-                self.log_demo_view("escaped, window closed", size);
-                self.panels.scenes = true;
+            1260 => key(self, ArrowUp, false),
+            1380 => {
+                self.log_demo_view("after walking", size);
+                self.toggle_mouselook();
+            }
+            1420 => {
+                self.log_demo_view("in mouselook", size);
                 restore(self);
             }
-            1060 => {
-                self.log_demo_view("restored for the button", size);
-                self.scenes_action(Action::Leave, size);
+            1540 => {
+                self.log_demo_view("restored from mouselook", size);
+                self.reset_camera_view();
+                self.panels.snapshot = true;
+                self.snapshots.ui.free.on = true;
             }
-            1120 => self.log_demo_view("left", size),
-            1140 => {
-                self.switch_camera_view(crate::camera::CameraPreset::Rear);
-                if let Some(own) = self.demo_own_draw_distance.take() {
-                    self.settings.draw_distance = own;
-                }
+            1660 => {
+                self.log_demo_view("photo mode, free", size);
+                restore(self);
             }
-            1150 => {
+            1780 => self.log_demo_view("restored in photo mode", size),
+            1800 => self.panels.snapshot = false,
+            1900 => {
+                self.log_demo_view("photo mode closed", size);
+                self.scenes_demo_view_back();
+            }
+            1910 => {
                 log::info!("demo scenes: quitting");
                 self.confirm_exit(crate::ui::exit::Action::Quit);
             }
             _ => {}
+        }
+    }
+
+    /// The demo's settings as it found them.
+    fn scenes_demo_view_back(&mut self) {
+        self.switch_camera_view(crate::camera::CameraPreset::Rear);
+        if let Some((fov, draw_distance)) = self.demo_own_view.take() {
+            self.settings.camera.fov = fov;
+            self.settings.draw_distance = draw_distance;
         }
     }
 
@@ -642,24 +634,25 @@ impl App {
             820 | 860 => self.scene_take_in(scenes::from_file(&path).map(Box::new)),
             900 => self.log_demo_scenes("after two loads"),
             920 => {
-                self.demo_own_draw_distance = Some(self.settings.draw_distance);
+                self.demo_own_view = Some((self.settings.camera.fov, self.settings.draw_distance));
+                // another one than the file's, which must not come with it
+                self.settings.draw_distance = 200.0;
                 self.switch_camera_view(crate::camera::CameraPreset::Front);
             }
-            960 => match file_of(self, KEPT) {
+            1040 => match file_of(self, KEPT) {
                 Some(file) => self.scenes_action(Action::Restore { file }, size),
                 None => log::warn!("demo scenes: {KEPT} did not come back"),
             },
-            1040 => self.log_demo_view("restored from the file", size),
-            1100 => {
-                self.scenes_action(Action::Leave, size);
-                self.switch_camera_view(crate::camera::CameraPreset::Rear);
+            1160 => self.log_demo_view("restored from the file", size),
+            1200 => {
+                self.scenes_demo_view_back();
                 // the demo's folder as the =1 launch left it
                 if let Some(file) = file_of(self, TAKEN) {
                     self.scenes_action(Action::Delete { file }, size);
                 }
                 let _ = std::fs::remove_file(&path);
             }
-            1150 => {
+            1250 => {
                 log::info!("demo scenes: quitting");
                 self.confirm_exit(crate::ui::exit::Action::Quit);
             }
@@ -672,15 +665,16 @@ impl App {
         let eye = view.transform_point3(Vec3::ZERO);
         let o = scenes::orientation(view.transform_vector3(Vec3::NEG_Z), view.transform_vector3(Vec3::Y));
         log::info!(
-            "demo scenes: {when}: eye {eye:?} yaw {:.3} pitch {:.3} roll {:.3} fov {:.3} window {size:?} drawn {} setting {} free {} held {}",
+            "demo scenes: {when}: eye {eye:?} yaw {:.3} pitch {:.3} roll {:.3} fov {:.3} window {size:?} drawn {} setting {} mouselook {} free {} on avatar {}",
             o.yaw,
             o.pitch,
             o.roll,
             self.camera.fov_y.to_degrees(),
             self.scene.draw_distance,
             self.settings.draw_distance,
+            self.camera.mouselook(),
             self.camera.free().is_some(),
-            self.camera.held().is_some()
+            self.camera.focus_on_avatar()
         );
     }
 

@@ -59,7 +59,7 @@ impl App {
         let v = &self.snapshots.vf;
         // (not a point left behind by a teleport, of a group or not: the
         // light would shine out of sight)
-        let near = |p: &Vec3| p.distance(self.camera.position) < self.camera.held_draw_distance(self.settings.draw_distance);
+        let near = |p: &Vec3| p.distance(self.camera.position) < self.settings.draw_distance;
         // a click on anything but an avatar leaves its point there
         let clicked = || v.last_point.filter(near);
         v.subjects
@@ -409,8 +409,7 @@ impl App {
             return Vec::new();
         };
         let placed = &self.snapshots.ui.placed;
-        let far = self.camera.held_draw_distance(self.settings.draw_distance);
-        placed.frame_lights(origin, beam, self.camera.position, far, &|texture| {
+        placed.frame_lights(origin, beam, self.camera.position, self.settings.draw_distance, &|texture| {
             texture_now(&self.world, texture)
         })
     }

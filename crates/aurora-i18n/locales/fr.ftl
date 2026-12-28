@@ -18822,9 +18822,9 @@ import-li-reason-physics = Fixé par la physique : sa forme de collision est lou
 import-li-levels-head = D’où vient le poids du téléchargement
 
 scenes-title = Scènes
-scenes-hint = Enregistrez la vue comme Scène et restaurez-la dans la même région. Quittez une vue restaurée avec Échap.
+scenes-hint = Enregistrez la vue comme Scène et restaurez-la dans la même région.
 scenes-restore = Restaurer
-scenes-leave = Quitter la vue restaurée
+scenes-draw-distance = Enregistrée avec une distance d'affichage de { $saved } m. La vôtre, { $own } m, ne change pas.
 scenes-restore-elsewhere = Cette Scène se trouve à { $region }. Allez-y, puis restaurez-la.
 scenes-restore-held = Impossible de restaurer une Scène tant que la caméra est restreinte.
 scenes-restore-hidden = Impossible de restaurer une Scène tant que le lieu est masqué.
