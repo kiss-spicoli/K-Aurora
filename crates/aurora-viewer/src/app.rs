@@ -16083,7 +16083,10 @@ impl App {
                         );
                     }
                     let mut bands = frame;
-                    bands.show &= self.director.recording.is_none() && self.env_ui.distance_tint_drawn();
+                    // (the demo's `show` colours the view with no window)
+                    bands.show &= self.director.recording.is_none()
+                        && (crate::world::distance_bands::demo_mode() == "show"
+                            || self.env_ui.distance_tint_drawn(&self.egui_ctx, self.panels.personal_lighting));
                     bands
                 }),
             depth_grid,
