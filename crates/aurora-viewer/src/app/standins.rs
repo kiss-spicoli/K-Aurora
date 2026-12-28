@@ -108,6 +108,7 @@ pub(super) struct StandInSession {
     /// The right click menu: whose, and where the click was (pixels).
     menu: Option<(u32, (f32, f32))>,
     tags_at: Vec<(Uuid, Vec3)>,
+    places: Vec<(Uuid, (f32, f32))>,
     /// The name being typed for one, and whether the field was given the
     /// keyboard.
     rename: Option<(u32, String, bool)>,
@@ -626,7 +627,7 @@ impl App {
     /// A name over each drawn stand-in (not under Hide Name Tags).
     pub(super) fn standin_tags(&mut self, ctx: &egui::Context, p: &Palette, projector: &crate::ui::hud::Projector) {
         let now = std::time::Instant::now();
-        let tags: Vec<(Vec3, String, bool)> = self
+        let (ids, tags): (Vec<Uuid>, Vec<(Vec3, String, bool)>) = self
             .world
             .standin_tags()
             .into_iter()
@@ -635,18 +636,13 @@ impl App {
                 let position = crate::scene::Scene::object_transform(&self.world, index, now, 0)?.0;
                 // flying, the body lies nearly level
                 let lift = if flying { 0.7 } else { 1.1 };
-                Some((position + Vec3::Z * lift, name, adopted))
+                let at = position + self.scene.standin_shift(&self.world, &id) + Vec3::Z * lift;
+                Some((id, (at, name, adopted)))
             })
-            .collect();
+            .unzip();
         crate::ui::hud::standin_tags(ctx, p, projector, &tags);
         // (for the demo: where the names are, in the world)
-        self.standins.tags_at = self
-            .world
-            .standin_tags()
-            .iter()
-            .zip(&tags)
-            .map(|(standin, tag)| (standin.1, tag.0))
-            .collect();
+        self.standins.tags_at = ids.iter().zip(&tags).map(|(id, tag)| (*id, tag.0)).collect();
         let ppp = ctx.pixels_per_point();
         self.standins.screen = self
             .world
@@ -660,6 +656,17 @@ impl App {
                     .or_else(|| Some(crate::scene::Scene::object_transform(&self.world, index, now, 0)?.0))?;
                 let (point, _) = projector.project(position)?;
                 Some((id, (point.x * ppp, point.y * ppp)))
+            })
+            .collect();
+        // (for the demo: where their places are, a posed body or not)
+        self.standins.places = self
+            .standins
+            .screen
+            .iter()
+            .filter_map(|(id, _)| {
+                let index = self.world.objects.index_of_uuid(id)?;
+                let (point, _) = projector.project(crate::scene::Scene::object_transform(&self.world, index, now, 0)?.0)?;
+                Some((*id, (point.x * ppp, point.y * ppp)))
             })
             .collect();
     }
@@ -1491,6 +1498,11 @@ impl App {
         let mut done = false;
         match (first, step) {
             (true, 90) => self.standin_open_poser(number),
+            // posed and not moved: nothing to shift
+            (true, 175) => {
+                let shift = self.scene.standin_shift(&self.world, &id).length();
+                self.demo_check(shift < 0.2, &format!("posed and not moved, it stays at its place ({shift:.2} m)"));
+            }
             (true, 180) => {
                 let by = Vec3::new(1.5, 1.5, 0.6);
                 let moved = self
@@ -1505,8 +1517,23 @@ impl App {
             }
             (true, 280) | (false, 220) => {
                 let menu = self.standins.menu.map(|m| m.0);
-                self.demo_check(menu == Some(number), &format!("a right click on the drawn body opens its menu ({menu:?})"));
+                self.demo_check(
+                    menu == Some(number),
+                    &format!("a right click on the drawn body opens its menu ({menu:?})"),
+                );
                 self.standins.menu = None;
+            }
+            (true, 285) | (false, 225) => {
+                self.standins.click = self.standins.places.iter().find(|s| s.0 == id).map(|s| s.1);
+            }
+            (true, 295) | (false, 235) => {
+                let menu = self.standins.menu.map(|m| m.0);
+                self.demo_check(
+                    menu.is_none(),
+                    &format!("a right click on its empty place opens nothing of it ({menu:?})"),
+                );
+                self.standins.menu = None;
+                self.context_menu = None;
             }
             // farther than a posed body may stand from its place and still
             // have bounds of its own (4 m): looked at from here
@@ -1522,12 +1549,29 @@ impl App {
                 self.ik_editor
                     .demo_standin_pose(&self.world, id, &[], &[("mPelvis", by)], &["mPelvis"]);
             }
+            // the pose is held once the Poser is closed
+            (true, 400) => self.ik_editor.stop_editing(),
+            (true, 450) => self.standin_demo_follows(id, "held, the Poser closed"),
+            (true, 455) => {
+                self.standins.click = self.standins.screen.iter().find(|s| s.0 == id).map(|s| s.1);
+            }
+            (true, 470) => {
+                let menu = self.standins.menu.map(|m| m.0);
+                self.demo_check(
+                    menu == Some(number),
+                    &format!("held: a right click on it opens its menu ({menu:?})"),
+                );
+                self.standins.menu = None;
+            }
             (true, 480) | (false, 300) => done = true,
             _ => {}
         }
         if done {
             let failures = self.standins.demo.failures;
-            log::info!("demo standins: {} ({failures} failures)", if failures == 0 { "PASS" } else { "FAIL" });
+            log::info!(
+                "demo standins: {} ({failures} failures)",
+                if failures == 0 { "PASS" } else { "FAIL" }
+            );
         }
     }
 
@@ -1554,6 +1598,13 @@ impl App {
         self.demo_check(
             held.is_some_and(|(pick, sphere, radius)| pick < 0.4 && sphere < 0.6 && radius > 0.3),
             &format!("{when}: it is picked and culled where it is drawn (click, sphere, radius: {held:?})"),
+        );
+        // (with AURORA_DEMO_MESH_BODY: a rigged mesh body and stockings)
+        let worn = self.scene.rigged_worn_spheres(index);
+        let out = worn.iter().filter(|(at, radius)| at.distance(drawn) > *radius).count();
+        self.demo_check(
+            out == 0,
+            &format!("{when}: its {} rigged meshes too ({out} left behind)", worn.len()),
         );
     }
 

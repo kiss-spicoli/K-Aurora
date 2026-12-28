@@ -6570,17 +6570,41 @@ impl Scene {
         }
         // the couple partner the animation editor moved (or held while they
         // walk in the world) is drawn away from their place: their body is
-        // checked against where it is drawn, or it would be culled there
+        // checked against where it is drawn, or it would be culled there; so
+        // is a stand-in posed away from its place (`standin_shift`)
+        let shift = self.standin_shift(world, &o.full_id);
         let drawn = world
             .avatar_models
             .get(&o.full_id)
             .and_then(|model| world.couple_shift(o.full_id, *model))
-            .map_or(pos, |shift| shift.transform_point3(pos));
+            .map_or(pos + shift, |couple| couple.transform_point3(pos));
         let posed = self.posed_avatar_sphere(o.full_id, palette, system_binds, avatar_model, drawn);
         let g = &mut self.gpu[idx];
-        g.center = pos;
+        g.center = pos + shift;
         g.radius = 1.2;
         g.posed_sphere = posed;
+    }
+
+    /// How far a stand-in's body is drawn from its place: a pose of the
+    /// Poser moves its pelvis ("Whole avatar") and leaves the avatar object
+    /// where it is, so what goes by that place (the name, the click, the
+    /// culling and shadow bounds) is moved with the body. Read from the pose
+    /// itself, not from the last pose drawn, which a body out of view has
+    /// none of. Zero for everyone else: our own avatar keeps Aurora's way.
+    pub(crate) fn standin_shift(&self, world: &World, id: &Uuid) -> Vec3 {
+        let rig = &world.avatar_lib.rig;
+        let shift = || {
+            let pose = self.poser.get(id).filter(|_| world.is_standin(id))?;
+            let base = self.skeleton_base(id)?;
+            let index = world.objects.index_of_uuid(id)?;
+            let (position, rotation, _) = Self::object_transform(world, index, Instant::now(), 0)?;
+            let model = Mat4::from_rotation_translation(rotation, position);
+            let pelvis = *rig.names.get("mPelvis")?;
+            let posed = pose.matrices(rig, world.avatar_models.get(id).copied().unwrap_or(model));
+            let rest = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+            Some(rotation * (posed.get(pelvis)?.w_axis.truncate() - rest.get(pelvis)?.w_axis.truncate()))
+        };
+        shift().unwrap_or(Vec3::ZERO)
     }
 
     /// Where an avatar is picked and what it is left out of the picture by:
@@ -6589,6 +6613,15 @@ impl Scene {
         let g = self.gpu.get(idx).filter(|g| g.is_avatar)?;
         let (center, radius) = g.sphere();
         Some((g.center, center, radius))
+    }
+
+    /// What the rigged meshes `idx` wears are left out of the picture by.
+    pub(crate) fn rigged_worn_spheres(&self, idx: usize) -> Vec<(Vec3, f32)> {
+        let worn = self
+            .gpu
+            .iter()
+            .filter(|g| g.rigged && g.owner_avatar == Some(idx) && !g.faces.is_empty());
+        worn.map(ObjGpu::sphere).collect()
     }
 
     /// Sphere of an avatar's system body as posed by its current palette

@@ -889,6 +889,9 @@ impl Scene {
         let mut moved: Vec<std::ops::Range<usize>> = Vec::new();
         self.update_movers(world, now, &mut moved);
         moved.extend(self.retire_weather(renderer).into_iter().map(|i| i..i + 1));
+        // what a stand-in wears is left out of the picture by where its body
+        // is drawn, as the body is (`Scene::standin_shift`)
+        let shifted: Vec<(Uuid, Vec3)> = self.poser.keys().map(|id| (*id, self.standin_shift(world, id))).collect();
         let (kept_anchors, wrong_anchors) = {
             let k = &mut self.anchors.kept_anchors;
             (&mut k.0, &mut k.1)
@@ -921,7 +924,8 @@ impl Scene {
             let Some((pp, pr, _)) = xf else {
                 continue;
             };
-            w.locate(previous, base as u32, pp, skeleton_extent(wearer), every_centre);
+            let shift = shifted.iter().find(|s| s.0 == w.id).map_or(Vec3::ZERO, |s| s.1);
+            w.locate(previous, base as u32, pp + shift, skeleton_extent(wearer), every_centre);
             let fixup = world.animesh_fixups.get(&w.id).copied().unwrap_or_default();
             let written = Some((pp, pr, base, w.used, fixup));
             // not posed in this frame and not moved: its anchors are those
