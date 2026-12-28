@@ -311,10 +311,11 @@ impl GridReader {
                     && let Ok(view) = slot.buffer.get_mapped_range(..)
                 {
                     let count = (grid.side * grid.side) as usize;
-                    let depth = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-                    grid.depths = view.chunks_exact(4).take(count).map(depth).collect();
-                    grid.centre = view
-                        .chunks_exact(4)
+                    let depth = |b: &[u8; 4]| f32::from_le_bytes(*b);
+                    let (words, _) = view.as_chunks::<4>();
+                    grid.depths = words.iter().take(count).map(depth).collect();
+                    grid.centre = words
+                        .iter()
                         .skip((MAX_SIDE * MAX_SIDE) as usize)
                         .take(CENTRE_POINTS)
                         .map(depth)
