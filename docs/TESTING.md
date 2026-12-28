@@ -6658,7 +6658,7 @@ both open states and the selection count. Capture at frame 620.
   written to `settings.json` while it is on. `look reference on|off` switches
   the Calibration Reference, `look shared` loads the shared environment over it,
   `look undo` puts back what the last load replaced (again: forward) and
-  `look apply <name>` loads a saved look. `bands show on|off` sets Show bands, `bands get` answers the distance bands' edges in force, the point count and every raw point of the last reading (`s` sky, `w<m>` water, a bare number a surface; with `distance_bands.from_scene` set). `sky <field> <json>` sets one
+  `look apply <name>` loads a saved look. `bands show on|off` sets Show bands (it colours the view only while "Personal lighting" is open and not minimized, on a distance tab: `AURORA_DEMO_BANDS=window` with `AURORA_DEMO_BANDS_TAB=1..3`; the demo's `AURORA_DEMO_BANDS=show` colours without the window), `bands get` answers the distance bands' edges in force, the point count and every raw point of the last reading (`s` sky, `w<m>` water, a bare number a surface; with `distance_bands.from_scene` set). `sky <field> <json>` sets one
   control of Personal Lighting on the shown sky, which becomes a fixed local
   one as when that window opens: `ambient`, `sunlight`, `blue_horizon`,
   `blue_density`, `cloud_color` (`[r,g,b]`), `haze_horizon`, `haze_density`,

@@ -278,7 +278,7 @@ mod tests {
             }
             assert_eq!(tab, at);
             let selector = crate::ui::environment::EnvironmentUi::with_distance_tab(tab);
-            assert_eq!(selector.distance_tint_drawn(), at != 0);
+            assert_eq!(selector.distance_tint_drawn(&ctx, true), at != 0);
             // the switch keeps its state while it is out of sight
             assert!(bands.show);
         }

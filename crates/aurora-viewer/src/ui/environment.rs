@@ -134,6 +134,9 @@ fn paint_selector_label(ui: &mut egui::Ui, p: &Palette, label: &str, tip: &str, 
     }
 }
 
+/// The id of the "Personal lighting" window.
+const LIGHTING_WINDOW: &str = "personal_lighting";
+
 #[derive(Default)]
 pub struct EnvironmentUi {
     /// The Weather window's clean-up button was pressed (taken by the app:
@@ -515,10 +518,11 @@ impl EnvironmentUi {
         }
     }
 
-    /// Whether "Show the distances" colours the view: not with "All" chosen,
-    /// where its switch is out of sight. The switch keeps its state.
-    pub fn distance_tint_drawn(&self) -> bool {
-        self.distance_tab != 0
+    /// Whether "Show the distances" colours the view: only while its switch
+    /// can be seen, so with "Personal lighting" `open` and not minimized, and
+    /// not with "All" chosen. The switch keeps its state.
+    pub fn distance_tint_drawn(&self, ctx: &egui::Context, open: bool) -> bool {
+        self.distance_tab != 0 && open && !crate::ui::widgets::floater_minimized(ctx, LIGHTING_WINDOW)
     }
 
     /// Drops "Reset"'s open question: the window that asked it is closed.
@@ -542,7 +546,7 @@ impl EnvironmentUi {
         let screen = ctx.content_rect();
         let pos = egui::pos2(screen.right() - 1150.0, screen.top() + 90.0);
         Floater::new(
-            "personal_lighting",
+            LIGHTING_WINDOW,
             aurora_i18n::tr!("ui-environment-personal-lighting"),
             pos,
             Vec2::new(400.0, 640.0),
@@ -1285,6 +1289,19 @@ pub(crate) fn colour_names() -> [&'static str; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_distances_colour_the_view_only_while_their_window_is_up() {
+        let ctx = egui::Context::default();
+        let lighting = EnvironmentUi::with_distance_tab(2);
+        assert!(lighting.distance_tint_drawn(&ctx, true));
+        assert!(!lighting.distance_tint_drawn(&ctx, false), "closed");
+        crate::ui::widgets::minimize_floater(&ctx, LIGHTING_WINDOW);
+        assert!(!lighting.distance_tint_drawn(&ctx, true), "minimized");
+        crate::ui::widgets::unminimize_floater(&ctx, LIGHTING_WINDOW);
+        assert!(lighting.distance_tint_drawn(&ctx, true), "expanded again");
+        assert!(!EnvironmentUi::with_distance_tab(0).distance_tint_drawn(&ctx, true), "All");
+    }
 
     #[test]
     fn scrolling_environment_popup_keeps_its_width_across_frames_and_filtering() {
