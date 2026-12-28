@@ -2140,9 +2140,8 @@ mod tests {
         saved.standins = store::read(&accounts.join("account/standins/agni.json")).expect("list").standins;
         let n = saved.standins[0].number;
         assert!(w.restore_standins(saved, |id| keeper.read(folder, &cache, id)).is_empty());
+        keeper.name(&mut w.saved_standins());
         w.update_standins(0.02);
-        let mut list = w.saved_standins();
-        keeper.name(&mut list);
         // dressed anew with no kept key: the list goes on naming the old one
         w.dress_standin_as_me(n).expect("dressed");
         assert!(!keeper.keep(folder, &cache, &w.standin_outfits()));
@@ -2151,6 +2150,11 @@ mod tests {
         assert_eq!(list.standins[0].outfit, Some(id));
         keeper.forget(folder, &list);
         assert!(file.exists());
+        // a duplicate of it names what it names
+        w.duplicate_standin(n).expect("duplicated");
+        let mut list = w.saved_standins();
+        keeper.name(&mut list);
+        assert!(list.standins.iter().all(|s| s.outfit == Some(id)));
         let _ = std::fs::remove_dir_all(accounts);
     }
 

@@ -1272,6 +1272,8 @@ impl App {
         let unread = self
             .world
             .restore_standins(kept, |id| keeper.read(folder.as_deref().ok_or(outfits::Unread::Lost)?, &cache, id));
+        // what each names on disk, before anything is dressed anew
+        keeper.name(&mut self.world.saved_standins());
         for (number, why) in unread {
             let name = self.world.standin_name(number).unwrap_or_default();
             self.standin_say(match why {

@@ -10,6 +10,7 @@ use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use aurora_assets::sealed::{Key, is_sealed};
 use uuid::Uuid;
@@ -19,6 +20,8 @@ use super::store::Saved;
 
 const FILE: &str = "outfit.json";
 
+/// How long a failed write of an outfit waits to be tried again.
+const RETRY: Duration = Duration::from_secs(60);
 /// The kinds of cache file a texture is kept in, whole or partial.
 const KINDS: [&str; 2] = ["j2c", "part"];
 
@@ -53,6 +56,11 @@ pub struct Keeper {
     locked: HashSet<Uuid>,
     /// The outfit on disk the list last named for each stand-in.
     named: HashMap<u32, Uuid>,
+    /// What the list names for an outfit not on disk: so does a duplicate.
+    instead: HashMap<Uuid, Uuid>,
+    /// When a write failed. Flushing and retrying a refused one costs frames,
+    /// so it waits before it is tried again.
+    failed: HashMap<Uuid, Instant>,
     /// The key, whether it is kept, and another that may open a file, when
     /// not the installation's.
     seal: Option<(Key, bool, Option<Key>)>,
@@ -75,11 +83,19 @@ impl Keeper {
         self
     }
 
-    fn seal(&self) -> (Key, bool, Option<Key>) {
-        self.seal.clone().unwrap_or_else(|| {
-            let key = crate::cache::key().clone();
-            (key, crate::cache::key_kept(), crate::cache_key::other())
-        })
+    fn seal(&self) -> (Key, bool) {
+        match &self.seal {
+            Some((key, kept, _)) => (key.clone(), *kept),
+            None => (crate::cache::key().clone(), crate::cache::key_kept()),
+        }
+    }
+
+    /// Another key that may open a file (reads the key file).
+    fn other(&self) -> Option<Key> {
+        match &self.seal {
+            Some((_, _, other)) => other.clone(),
+            None => crate::cache_key::other(),
+        }
     }
 
     /// The list as it may be written: it names only outfits that are on disk.
@@ -90,7 +106,11 @@ impl Keeper {
             if self.written.contains(&id) || self.locked.contains(&id) {
                 self.named.insert(standin.number, id);
             } else {
-                standin.outfit = self.named.get(&standin.number).copied();
+                let held = self.named.get(&standin.number).or_else(|| self.instead.get(&id)).copied();
+                if let Some(held) = held {
+                    self.instead.insert(id, held);
+                }
+                standin.outfit = held;
             }
         }
     }
@@ -101,10 +121,14 @@ impl Keeper {
         let mut all = true;
         for outfit in outfits {
             let dir = folder.join(outfit.id.to_string());
+            let (key, kept) = self.seal();
+            if !kept {
+                // (nothing is copied under a key that will be gone either)
+                all &= self.written.contains(&outfit.id);
+                continue;
+            }
             if !self.written.contains(&outfit.id) {
-                let (key, kept, _) = self.seal();
-                if !kept {
-                    all = false;
+                if self.failed.get(&outfit.id).is_some_and(|at| at.elapsed() < RETRY) {
                     continue;
                 }
                 match write(&dir, outfit, &key) {
@@ -113,6 +137,7 @@ impl Keeper {
                     }
                     Err(e) => {
                         log::warn!("outfit of a stand-in not saved: {e}");
+                        self.failed.insert(outfit.id, Instant::now());
                         continue;
                     }
                 }
@@ -159,7 +184,8 @@ impl Keeper {
             self.locked.insert(id);
             Unread::Locked
         })?;
-        let (key, kept, other) = self.seal();
+        let (key, kept) = self.seal();
+        let other = self.other();
         let (bake_key, bake_other) = (key.clone(), other.clone());
         // (whether the file is to be sealed with the key, after it is read)
         let mut reseal = !is_sealed(&bytes);
@@ -341,7 +367,10 @@ fn restore_other_bake(cache: &Path, dir: &Path, texture: &Uuid, key: &Key, other
     let put = std::fs::read(from).and_then(|kept| {
         let sealed = key.seal(&other.open(kept)?)?;
         to.parent().map_or(Ok(()), std::fs::create_dir_all)?;
-        crate::atomic_file::write(&to, &sealed)
+        // (a cache file: whole or not there, not worth a flush on this thread)
+        let beside = to.with_extension("putting");
+        std::fs::write(&beside, &sealed)?;
+        std::fs::rename(&beside, &to)
     });
     match put {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => log::warn!("a bake of a stand-in not put back: {e}"),

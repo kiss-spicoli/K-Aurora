@@ -10,6 +10,7 @@
 //! the saved outfits of stand-ins, which cannot be had again: they are left
 //! on disk, in case the key comes back.
 
+use crate::atomic_file::{Published, read_published};
 use aurora_assets::sealed::Key;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -36,7 +37,9 @@ pub fn other() -> Option<Key> {
     if cfg!(test) {
         return None;
     }
-    let file = std::fs::read(crate::settings::config_dir().join(FILE)).ok()?;
+    let Published::Bytes(file) = read_published(&crate::settings::config_dir().join(FILE)) else {
+        return None;
+    };
     parse(&file).filter(|key| key != crate::cache::key())
 }
 
@@ -95,16 +98,16 @@ fn from_store() -> Option<Key> {
 }
 
 fn from_file(path: &Path) -> Option<Key> {
-    match std::fs::read(path) {
-        Ok(bytes) => {
+    match read_published(path) {
+        Published::Bytes(bytes) => {
             if let Some(key) = parse(&bytes) {
                 return Some(key);
             }
             log::warn!("cache key: the key file is malformed, a new one replaces it");
         }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Published::Absent => {}
         // never written over for being busy: saved outfits are sealed with it
-        Err(e) => {
+        Published::Refused(e) => {
             log::warn!("cache key: key file not read: {e}");
             return None;
         }
