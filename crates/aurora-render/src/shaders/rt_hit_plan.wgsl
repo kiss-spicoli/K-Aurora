@@ -25,9 +25,10 @@
     var all = vec3<f32>(0.0);
     var total = 0.0;
     for (var i = 0u; i < count; i++) {
-        let c = lamp_light(i, hit, s.normal, pbr);
-        all += c;
-        total += abs(dot(c, LUMA));
+        let l = lamp_light(i, hit, s.normal, pbr);
+        all += l.beam;
+        d.lamps += l.ambiance;
+        total += abs(dot(l.beam, LUMA));
     }
     if (!lamps.shadowed || total <= 0.0) {
         d.lamps += all;
@@ -35,7 +36,7 @@
         let goal = lamps.chance * total;
         var reached = 0.0;
         for (var i = 0u; i < count; i++) {
-            let c = lamp_light(i, hit, s.normal, pbr);
+            let c = lamp_light(i, hit, s.normal, pbr).beam;
             let l = abs(dot(c, LUMA));
             reached += l;
             if (l > 0.0 && goal < reached) {
@@ -51,7 +52,7 @@
         // where it starts to count
         let first = rays;
         for (var i = 0u; i < count; i++) {
-            let c = lamp_light(i, hit, s.normal, pbr);
+            let c = lamp_light(i, hit, s.normal, pbr).beam;
             let counts = smoothstep(0.02, 0.1, abs(dot(c, LUMA)) / total);
             if (counts > 0.0 && rays < first + LAMP_RAYS) {
                 d.lamps += c * (1.0 - counts);

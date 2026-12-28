@@ -174,14 +174,15 @@ impl App {
     /// The frame's lights with the ones of the moments: past us as the camera
     /// sees us, so that it edges our avatar without washing it out, and at
     /// the resident a spark leaves or reaches. None while local lights are
-    /// off or the moment's option is.
+    /// off, the moment's option is, or "Only studio lights" is on: it would
+    /// tint the photo.
     pub(super) fn with_moment_light(
         &self,
         mut lights: Vec<PointLight>,
         mut shadows: [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS],
     ) -> (Vec<PointLight>, [Option<SpotShadow>; MAX_PROJECTOR_SHADOWS]) {
         let plain = self.demo && crate::demo::gift::mode().as_deref() == Some("plain-light");
-        if self.settings.local_light_count == 0 {
+        if self.settings.local_light_count == 0 || self.placed_only() {
             return (lights, shadows);
         }
         if plain || !self.settings.moment_light {
@@ -206,11 +207,7 @@ impl App {
                 Some(_) => (toward * -1.2, 1.0, LIGHT * 0.4),
                 None => (toward * -1.2, 1.4, LIGHT),
             };
-            // the frame's list is full: its last light, the least of them, goes
-            lights.truncate(crate::scene::lights::MAX_LIGHTS - 1);
-            for shadow in &mut shadows {
-                *shadow = shadow.take_if(|s| (s.light as usize) < lights.len());
-            }
+            crate::scene::lights::make_room(&mut lights, &mut shadows);
             lights.push(PointLight {
                 position: at + toward + Vec3::Z * height,
                 radius: LIGHT_RADIUS,
