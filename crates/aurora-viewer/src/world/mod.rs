@@ -4230,6 +4230,11 @@ impl World {
                 }
                 applied
             }
+            NetEvent::ObjectsUnchanged { handle, local_ids } => {
+                let at = self.received.unwrap_or_else(Instant::now);
+                self.objects.nothing_new(handle, &local_ids, at);
+                None
+            }
             NetEvent::ObjectUpdates { handle, objects } => {
                 let me = self.agent_id;
                 // "About Land" open on a parcel of this region: a
@@ -4641,7 +4646,7 @@ impl World {
                 // Legacy Viewer process_teleport_finish: apply both states,
                 // including landing. Destination restrictions still take effect
                 // on arrival (land_if_fly_blocked).
-                self.agent.flying = flying || self.fly_after_teleport;
+                self.set_flying(flying || self.fly_after_teleport);
                 Some(NetEvent::TeleportFinished { handle, flying })
             }
             NetEvent::TeleportLocal { flying } => {
@@ -4659,7 +4664,8 @@ impl World {
                 // A friend hop preserves existing flight here, but defers
                 // taking off (even if flagged by the server) until its
                 // arrival position has been applied.
-                self.agent.flying = self.friend_join_local_flight(flying).unwrap_or(flying || self.fly_after_teleport);
+                let flying = self.friend_join_local_flight(flying).unwrap_or(flying || self.fly_after_teleport);
+                self.set_flying(flying);
                 None
             }
             NetEvent::TeleportStarted { flags } => {
@@ -5649,7 +5655,8 @@ impl World {
                 // the app compares with UISndMoneyChangeThreshold
                 self.balance_changes.push((self.balance, b));
                 self.balance = Some(b);
-                None
+                // (the Pay window: a grid may answer a payment with it alone)
+                Some(NetEvent::Balance(b))
             }
             NetEvent::LandHoldings { credit, committed } => {
                 self.land_committed = committed;

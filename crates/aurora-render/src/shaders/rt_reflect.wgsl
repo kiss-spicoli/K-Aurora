@@ -77,7 +77,8 @@ struct Params {
     changed: array<vec4<f32>, 8>,
     changes: vec4<f32>,
     // x: the indirect light's strength, as the view's pixels take it
-    // (Indirect light intensity: rt_gi.wgsl `half.z`).
+    // (Indirect light intensity: rt_gi.wgsl `half.z`), y: 1 where they take
+    // the larger of that light and the probes' (RtTuning::larger_bounce).
     indirect: vec4<f32>,
     // Distance bands, as the main view has them (common.wgsl `band_gain`):
     // the edges, and the Near, Mid and Far gains, w of `band_mid` 0 when
@@ -318,23 +319,33 @@ fn pbr_orm(record: u32, uv: vec2<f32>, lod: f32) -> vec3<f32> {
 // the room. The light the faces around bounce onto it is the volume's
 // (gi_hit.wgsl `gi_bounced`), which the screen's pixels take from the
 // traced indirect light (common.wgsl `screen_indirect`), at the strength
-// the user gives that light. `occlusion`: the
-// material's, on its ambient (`shade_pbr`'s `mat_ao`).
+// the user gives that light: what it has over the probes' own bounce of the
+// same lamps, as the screen's pixels take it (common.wgsl
+// `ambient_with_bounce`). A classic sky's ambient is no probe's, so all of
+// it there. `occlusion`: the material's, on its ambient (`shade_pbr`'s
+// `mat_ao`).
 // `ray`: from where the reflected ray left to the hit.
 fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, occlusion: f32, hit: vec3<f32>, ray: vec3<f32>, offset: f32, lamps: Lamps) -> vec3<f32> {
     let r = gi_read(hit, s.normal, -ray, 0.0);
-    let open = gi_sky_share(r) * occlusion;
+    let open = sky_reach(params.lit, gi_sky_share(r)) * occlusion;
     let direct = hit_direct(params.lit, s, hit, offset, params.mode.x, params.mode.y > 0.5, lamps);
     let gain = hit_band_light(3u, hit);
     let lit = hit_light_at(hit);
-    let ambient = ambient_at(params.lit, hit, s.normal) * open * gain;
-    let around = gi_bounced(r) * (occlusion * params.indirect.x) * gain;
-    let full = hit_diffuse(lit, base, metallic, pbr, s.normal, -normalize(ray), direct, ambient, open, around);
+    let ambient = ambient_at(params.lit, hit, s.normal);
+    var around = gi_bounced(r) * (occlusion * params.indirect.x * bounced_share(params.lit));
+    if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {
+        let probe_lit = ambient.lit * open;
+        around = larger_of(probe_lit, around, base) - probe_lit;
+    }
+    around *= gain;
+    let full = hit_diffuse(lit, base, metallic, pbr, s.normal, -normalize(ray), direct,
+                           ambient.rgb * open * gain, open, around);
     hit_lamps = vec3<f32>(0.0);
     if (params.band_mid.w > 0.5) {
         var unlit = direct;
         unlit.lamps = vec3<f32>(0.0);
-        hit_lamps = full - hit_diffuse(lit, base, metallic, pbr, s.normal, -normalize(ray), unlit, ambient, open, around);
+        hit_lamps = full - hit_diffuse(lit, base, metallic, pbr, s.normal, -normalize(ray), unlit,
+                                       ambient.rgb * open * gain, open, around);
     }
     return full;
 }
