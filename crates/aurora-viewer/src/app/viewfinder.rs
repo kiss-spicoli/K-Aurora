@@ -70,7 +70,7 @@ impl super::snapshot::Snapshots {
 /// Closing levels either viewfinder without changing the saved composition.
 /// Return the ordinary preference and rebase any retained flycam lens.
 fn vf_close_framing(camera: &mut crate::camera::Camera, settings: &mut crate::settings::Settings, rlva: &crate::world::rlva::Rlva) -> bool {
-    camera.set_roll(0.0);
+    camera.roll = 0.0;
     let Some(fov) = settings.photo_fov_before.take() else {
         return false;
     };

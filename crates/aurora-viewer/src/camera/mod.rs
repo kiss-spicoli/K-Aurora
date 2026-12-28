@@ -578,10 +578,8 @@ pub struct Camera {
     /// Roll of the view around its direction (radians, positive turns the
     /// picture clockwise): the photo viewfinder's tilt, 0 elsewhere.
     pub roll: f32,
-    /// The tilt a saved view gave the free camera (`go_to_view`).
-    free_view_roll: Option<f32>,
-    /// The tilt of the avatar's camera when the free camera started.
-    roll_under_free: f32,
+    /// The free camera went to a saved view (`go_to_view`): it ends level.
+    free_at_saved_view: bool,
     /// A saved view the avatar's camera went to: its focus point and the
     /// camera's offset from it, as long as nothing moves them
     /// (`shows_saved_view`).
@@ -732,8 +730,7 @@ impl Default for Camera {
             fixed_real_position: None,
             shake: Vec3::ZERO,
             roll: 0.0,
-            free_view_roll: None,
-            roll_under_free: 0.0,
+            free_at_saved_view: false,
             saved_view: None,
             track: None,
             rlva_at_min: false,
@@ -1049,7 +1046,7 @@ impl Camera {
             return;
         }
         self.clear_avatar_pan();
-        self.drop_free_view_roll();
+        self.level_after_saved_view();
         // mouselook ends the free camera (the flycam's toggle the other way)
         self.free = None;
         self.clear_flycam();
@@ -1834,7 +1831,7 @@ impl Camera {
         match &mut self.free {
             Some(free) => {
                 *free = FreeCamera::from_view(eye, at);
-                self.free_view_roll = Some(roll);
+                self.free_at_saved_view = true;
             }
             None => {
                 self.set_view(eye, at, agent, s);
@@ -1848,25 +1845,14 @@ impl Camera {
         }
     }
 
-    /// The tilt set on purpose: no saved view's comes or goes after it.
-    pub fn set_roll(&mut self, roll: f32) {
-        self.roll = roll;
-        self.free_view_roll = None;
-    }
-
-    /// The free camera ends: the tilt a saved view gave it goes with it, and
-    /// the avatar's camera has the one it had before; one the user has set
-    /// since, by hand or in the photo mode, stays.
-    fn drop_free_view_roll(&mut self) {
-        let Some(given) = self.free_view_roll.take().filter(|_| self.free.is_some()) else {
-            return;
-        };
-        let under = self.roll_under_free;
-        if self.roll == given {
-            self.roll = under;
-        }
-        if let Some((_, after)) = self.track.as_mut().filter(|(_, after)| *after == given) {
-            *after = under;
+    /// The free camera ends: after a saved view the camera is level, like
+    /// after a flight, whatever has set the tilt since.
+    fn level_after_saved_view(&mut self) {
+        if std::mem::take(&mut self.free_at_saved_view) && self.free.is_some() {
+            self.roll = 0.0;
+            if let Some((_, after)) = &mut self.track {
+                *after = 0.0;
+            }
         }
     }
 
@@ -1916,14 +1902,12 @@ impl Camera {
             self.change_to_default(agent, s);
         }
         self.free = Some(FreeCamera::from_view(self.position, self.target));
-        self.free_view_roll = None;
-        // (while the Director's track has the view, `roll` is its pose's)
-        self.roll_under_free = self.track.map_or(self.roll, |(_, after)| after);
+        self.free_at_saved_view = false;
     }
 
     /// Back to the avatar, gliding from where the free camera was.
     pub fn end_free(&mut self, s: &CameraSettings) {
-        self.drop_free_view_roll();
+        self.level_after_saved_view();
         self.free_to_flycam(s);
     }
 
@@ -5825,7 +5809,7 @@ mod tests {
         shows(&cam, "free camera");
         assert!(cam.free().is_some());
 
-        // it ends on the avatar's camera, level as that was
+        // it ends on the avatar's camera, level
         cam.go_to_view(eye, forward, 0.3, &mut w.agent, &s);
         cam.end_free(&s);
         settle(&mut cam, &mut w, &s);
@@ -5839,7 +5823,7 @@ mod tests {
         assert!(cam.mouselook());
         assert_eq!(cam.roll, 0.0, "mouselook");
         cam.toggle_mouselook(&mut w.agent, &s);
-        // or on a saved view that the avatar's camera shows, tilt and all
+        // or on a saved view that the avatar's camera shows, level too
         cam.go_to_view(eye, forward, 0.3, &mut w.agent, &s);
         settle(&mut cam, &mut w, &s);
         cam.start_free(&mut w.agent, &s);
@@ -5847,26 +5831,10 @@ mod tests {
         cam.end_free(&s);
         settle(&mut cam, &mut w, &s);
         assert!(cam.position.distance(eye) < 0.05);
-        assert_eq!(cam.roll, 0.3, "the view under the free camera");
+        assert_eq!(cam.roll, 0.0, "the view under the free camera");
         cam.handle_reset_view(&mut w.agent, &s);
         settle(&mut cam, &mut w, &s);
-        // one levelled since is not tilted again
-        cam.go_to_view(eye, forward, 0.3, &mut w.agent, &s);
-        settle(&mut cam, &mut w, &s);
-        cam.set_roll(0.0);
-        cam.start_free(&mut w.agent, &s);
-        cam.go_to_view(eye + Vec3::X, forward, roll, &mut w.agent, &s);
-        cam.end_free(&s);
-        assert_eq!(cam.roll, 0.0, "levelled before the flight");
-        cam.set_roll(0.3);
-        cam.start_free(&mut w.agent, &s);
-        cam.go_to_view(eye, forward, 0.0, &mut w.agent, &s);
-        cam.set_roll(0.0);
-        cam.end_free(&s);
-        assert_eq!(cam.roll, 0.0, "levelled in the flight");
-        cam.handle_reset_view(&mut w.agent, &s);
-        settle(&mut cam, &mut w, &s);
-        // nor given the tilt of the Director's track
+        // or while the Director's track has the view
         cam.start_free(&mut w.agent, &s);
         cam.set_track_view(Some(track::Pose::from_angles(Vec3::ZERO, 0.0, 0.0, 0.4, 1.0)));
         settle(&mut cam, &mut w, &s);
@@ -5886,9 +5854,8 @@ mod tests {
         assert!((cam.flycam.expect("flying").roll() - 0.3).abs() < 1e-3);
         cam.handle_reset_view(&mut w.agent, &s);
         assert_eq!(cam.roll, 0.0, "after the flight");
-        // a tilt set since is the user's own
+        // without a saved view the tilt set by hand stays, as ever
         cam.start_free(&mut w.agent, &s);
-        cam.go_to_view(eye, forward, roll, &mut w.agent, &s);
         cam.roll = 0.2;
         cam.end_free(&s);
         assert_eq!(cam.roll, 0.2, "a tilt set by hand");

@@ -743,7 +743,7 @@ impl App {
             (false, Some((fov, roll))) => {
                 self.director.before = None;
                 let fov = self.settings.end_director_fov(fov);
-                self.camera.set_roll(roll);
+                self.camera.roll = roll;
                 if (self.settings.camera.fov - fov).abs() > 1e-6 {
                     self.settings.camera.fov = fov;
                     self.settings.save();
