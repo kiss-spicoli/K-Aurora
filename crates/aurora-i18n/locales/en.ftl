@@ -18895,5 +18895,6 @@ standin-outfit-lost = The saved outfit of { $name } could not be read; it is dre
 standin-outfit-locked = The saved outfit of { $name } cannot be opened now. It is kept. If this computer’s key store was unavailable, close the viewer and start it again once it is back; choosing “Dress as me” before then gives the saved outfit up. (Another key or a damaged file does this too.) Meanwhile the stand-in is dressed as you are now.
 standin-outfit-unsaved = Outfits of stand-ins are not saved: no key could be kept on this computer to seal them.
 standin-file-left = The saved stand-ins are left as they are; nothing will be saved.
+standin-other-window = Another Aurora window is open, so your saved stand-ins are left as they are. Close it and log in again. Stand-ins made now are not saved.
 standin-none-here = No stand-ins here. /standin list all shows every grid and region.
 standin-web-acts-as-you = You are driving a stand-in: this page still acts as you.

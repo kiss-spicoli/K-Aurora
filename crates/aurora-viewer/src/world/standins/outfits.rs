@@ -288,8 +288,9 @@ fn seal_file(path: &Path, key: &Key) {
 
 /// Seal every outfit description still plain, of every account and grid under
 /// `accounts`. Each list gets this version's number first
-/// ([`super::store::make_current`]). Nothing is touched without a kept key.
-pub fn seal_all(accounts: &Path, key: &Key, kept: bool) {
+/// ([`super::store::make_current`]). Nothing is touched without a kept key,
+/// nor, with another viewer open, under an earlier version's list.
+pub fn seal_all(accounts: &Path, key: &Key, kept: bool, other_open: bool) {
     if !kept {
         log::warn!("outfits of stand-ins left as they are: no key could be kept");
         return;
@@ -307,7 +308,8 @@ pub fn seal_all(accounts: &Path, key: &Key, kept: bool) {
             if !outfits.is_dir() || outfits.extension().is_none_or(|x| x != "outfits") {
                 continue;
             }
-            if !super::store::make_current(&outfits.with_extension("json")) {
+            let list = outfits.with_extension("json");
+            if super::store::must_wait(&list, other_open) || !super::store::make_current(&list) {
                 continue;
             }
             for dir in entries(&outfits) {

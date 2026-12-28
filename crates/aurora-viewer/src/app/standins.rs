@@ -143,7 +143,11 @@ impl StandInSession {
     pub(super) fn new() -> Self {
         let sealing = std::thread::Builder::new()
             .name("standin-seal".into())
-            .spawn(|| outfits::seal_all(&crate::settings::accounts_dir(), crate::cache::key(), crate::cache::key_kept()))
+            .spawn(|| {
+                let accounts = crate::settings::accounts_dir();
+                let other = crate::logging::another_viewer_open();
+                outfits::seal_all(&accounts, crate::cache::key(), crate::cache::key_kept(), other)
+            })
             .map_err(|e| log::warn!("outfits of stand-ins not sealed: {e}"))
             .ok();
         Self {
@@ -551,6 +555,10 @@ impl App {
                 named && same(sim, s.sim.as_deref().unwrap_or("?"))
             });
             let Some(index) = found else { continue };
+            if store::must_wait(&path, crate::logging::another_viewer_open()) {
+                self.standin_say(aurora_i18n::tr!("standin-other-window"));
+                return Ok(());
+            }
             let removed = saved.standins.remove(index);
             let written = serde_json::to_string_pretty(&saved)
                 .map_err(std::io::Error::other)
@@ -1301,7 +1309,9 @@ impl App {
         if self.standin_persists() {
             let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
             let path = store::path(&crate::settings::account_dir(&self.world.agent_id), &grid);
-            match store::load(&path) {
+            // as with a newer file: nothing of it is read or written
+            let waits = store::must_wait(&path, crate::logging::another_viewer_open());
+            match if waits { Loaded::LeaveAlone } else { store::load(&path) } {
                 Loaded::Ok(saved) => {
                     kept = saved;
                     self.standins.store = Some(path);
@@ -1310,6 +1320,7 @@ impl App {
                     self.standin_say(aurora_i18n::tr!("standin-file-bad"));
                     self.standins.store = Some(path);
                 }
+                Loaded::LeaveAlone if waits => self.standin_say(aurora_i18n::tr!("standin-other-window")),
                 Loaded::LeaveAlone => self.standin_say(aurora_i18n::tr!("standin-file-left")),
             }
         }

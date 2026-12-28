@@ -2019,7 +2019,7 @@ mod tests {
     fn without_a_kept_key_nothing_is_written_and_a_plain_file_stays() {
         let (accounts, list, file, id) = plain_on_disk();
         let before = std::fs::read(&file).expect("there");
-        outfits::seal_all(&accounts, &key(2), false);
+        outfits::seal_all(&accounts, &key(2), false, false);
         let folder = file.parent().and_then(Path::parent).expect("folder");
         assert!(
             outfits::Keeper::with(key(2), false)
@@ -2078,7 +2078,7 @@ mod tests {
         let block = list.with_extension("tmp");
         std::fs::create_dir(&block).expect("in the way");
         let before = std::fs::read(&file).expect("there");
-        outfits::seal_all(&accounts, &key(1), true);
+        outfits::seal_all(&accounts, &key(1), true, false);
         let folder = file.parent().and_then(Path::parent).expect("folder");
         assert!(
             outfits::Keeper::with(key(1), true)
@@ -2087,14 +2087,14 @@ mod tests {
         );
         assert_eq!(std::fs::read(&file).expect("there"), before);
         std::fs::remove_dir(&block).expect("cleared");
-        outfits::seal_all(&accounts, &key(1), true);
+        outfits::seal_all(&accounts, &key(1), true, false);
         assert_eq!(version_of(&list), store::VERSION);
         assert_eq!(std::fs::read(list.with_extension("v4")).expect("kept"), older);
         for path in [&file, &bad, &tmp] {
             assert!(!holds(path, BAKE), "{path:?}");
         }
         let sealed = std::fs::read(&file).expect("there");
-        outfits::seal_all(&accounts, &key(1), true);
+        outfits::seal_all(&accounts, &key(1), true, false);
         assert_eq!(std::fs::read(&file).expect("there"), sealed);
         assert!(
             outfits::Keeper::with(key(1), true)
@@ -2105,10 +2105,50 @@ mod tests {
     }
 
     #[test]
+    fn an_older_list_waits_while_another_viewer_is_open() {
+        let (accounts, list, file, _) = plain_on_disk();
+        let logs = accounts.join("logs");
+        std::fs::create_dir_all(&logs).expect("made");
+        let own = logs.join("aurora-mine.log");
+        let _mine = held_log(&own);
+        let own = [own];
+        let open = |demo| crate::logging::other_log_held(&logs, &own, demo);
+        // our own log, and one nobody holds, are no other viewer
+        drop(std::fs::File::create(logs.join("aurora-gone.log")).expect("made"));
+        assert!(!open(false));
+        assert!(!store::must_wait(&list, open(false)));
+
+        let other = held_log(&logs.join("aurora-other.log"));
+        assert!(open(false) && !open(true), "a demo counts demos only");
+        assert!(store::must_wait(&list, open(false)));
+        let before = (std::fs::read(&list).expect("list"), std::fs::read(&file).expect("outfit"));
+        outfits::seal_all(&accounts, &key(1), true, open(false));
+        assert_eq!((std::fs::read(&list).expect("list"), std::fs::read(&file).expect("outfit")), before);
+        assert!(!list.with_extension("v4").exists());
+
+        // closed: converted
+        drop(other);
+        outfits::seal_all(&accounts, &key(1), true, open(false));
+        assert_eq!(version_of(&list), store::VERSION);
+        assert!(!holds(&file, BAKE));
+        // one of this version is read whatever else is open
+        assert!(!store::must_wait(&list, true));
+        let _ = std::fs::remove_dir_all(accounts);
+    }
+
+    /// A log held open as a running viewer holds its own.
+    fn held_log(path: &std::path::Path) -> std::fs::File {
+        let file = std::fs::File::create(path).expect("made");
+        #[cfg(unix)]
+        file.try_lock_shared().expect("locked");
+        file
+    }
+
+    #[test]
     fn the_pass_leaves_the_folder_of_a_newer_list() {
         let (accounts, list, file, _) = plain_on_disk();
         store::save(&list, r#"{"version":99}"#).expect("list");
-        outfits::seal_all(&accounts, &key(1), true);
+        outfits::seal_all(&accounts, &key(1), true, false);
         assert!(holds(&file, BAKE));
         let _ = std::fs::remove_dir_all(accounts);
     }

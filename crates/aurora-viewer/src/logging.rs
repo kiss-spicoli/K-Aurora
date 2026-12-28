@@ -575,6 +575,26 @@ fn is_viewer_log(name: &str) -> bool {
     name.starts_with("aurora") && name.ends_with(".log")
 }
 
+/// Whether another viewer of this kind (demo or not) is running: it holds a
+/// log open. An AURORA_LOG_NAME not beginning with "aurora" is not seen.
+pub fn another_viewer_open() -> bool {
+    let own: Vec<PathBuf> = [Some(log_path()), session_copy()].into_iter().flatten().collect();
+    other_log_held(&logs_dir(), &own, std::env::var_os("AURORA_DEMO").is_some())
+}
+
+/// A log of `dir` that is in use and none of ours (`own`).
+pub(crate) fn other_log_held(dir: &Path, own: &[PathBuf], demo: bool) -> bool {
+    let Ok(entries) = std::fs::read_dir(dir) else { return false };
+    entries.flatten().any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| is_viewer_log(name) && name.starts_with("aurora-demo") == demo)
+            && !own.contains(&entry.path())
+            && in_use(&entry.path())
+    })
+}
+
 /// The log files to delete among `files` (path, last write): past the
 /// [`KEEP_NEWEST`] newest, those nothing wrote to for [`KEEP_FOR`]. The
 /// files of this run (`keep`) are never chosen.

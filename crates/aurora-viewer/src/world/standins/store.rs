@@ -110,6 +110,21 @@ fn keep_copy(path: &Path, version: u32) -> std::io::Result<()> {
     std::fs::rename(path.with_extension("tmp"), &copy)
 }
 
+/// Whether the list at `path` must be left as it is for now: an earlier
+/// version's, with another viewer open that may have it loaded and would
+/// write it over, outfits and all.
+pub fn must_wait(path: &Path, other_open: bool) -> bool {
+    #[derive(Deserialize)]
+    struct Head {
+        version: u32,
+    }
+    other_open
+        && std::fs::read_to_string(path)
+            .ok()
+            .and_then(|text| serde_json::from_str::<Head>(&text).ok())
+            .is_some_and(|head| head.version < VERSION)
+}
+
 /// Give a list this version's number before its outfits are sealed, so that
 /// an older build leaves it, and them, alone. False when the outfits must be
 /// left as they are: the list is newer, or could not be read or rewritten.

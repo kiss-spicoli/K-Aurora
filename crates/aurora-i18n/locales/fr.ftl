@@ -18910,5 +18910,6 @@ standin-outfit-lost = La tenue enregistrée de { $name } est illisible ; la doub
 standin-outfit-locked = La tenue enregistrée de { $name } ne s’ouvre pas pour le moment. Elle est conservée. Si le trousseau de cet ordinateur était indisponible, fermez le viewer et relancez-le une fois le trousseau revenu ; choisir « Habiller comme moi » avant cela abandonne la tenue enregistrée. (Une autre clé ou un fichier abîmé ont le même effet.) En attendant, la doublure est habillée comme vous maintenant.
 standin-outfit-unsaved = Les tenues des doublures ne sont pas enregistrées : aucune clé n’a pu être conservée sur cet ordinateur pour les chiffrer.
 standin-file-left = Les doublures enregistrées sont laissées telles quelles ; rien ne sera enregistré.
+standin-other-window = Une autre fenêtre Aurora est ouverte : vos doublures enregistrées sont laissées telles quelles. Fermez-la puis reconnectez-vous. Les doublures créées maintenant ne sont pas enregistrées.
 standin-none-here = Aucune doublure ici. /standin list all les montre sur toutes les grilles et régions.
 standin-web-acts-as-you = Vous pilotez une doublure : cette page agit toujours en votre nom.
