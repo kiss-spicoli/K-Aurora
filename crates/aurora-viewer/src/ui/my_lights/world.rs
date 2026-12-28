@@ -74,6 +74,8 @@ pub(super) struct DragStart {
     position: Vec3,
     forward: Vec3,
     basis: Quat,
+    /// The corner of the region all of it is measured from.
+    origin: Option<(u32, u32)>,
 }
 
 /// A stretch handle.
@@ -88,6 +90,20 @@ enum Stretch {
 #[derive(Clone)]
 pub(super) struct StretchDrag {
     handle: Stretch,
+    /// Where along the handle's line the pointer took it (m): the light
+    /// changes by the way the pointer goes from there, not by the press.
+    grab: Option<f32>,
+}
+
+/// A very wide cone keeps its side handles near: at most this many times its
+/// reach from its axis.
+const SIDE_MAX: f32 = 3.0;
+
+/// The half width of `spot`'s cone at `radius` metres, and where its side
+/// handles are drawn.
+fn cone_half(radius: f32, spot: &my_lights::Spot) -> (f32, f32) {
+    let half = radius * (spot.fov * 0.5).tan();
+    (half, half.min(radius * SIDE_MAX))
 }
 
 fn light_color(light: &MyLight) -> Color32 {
@@ -445,6 +461,7 @@ impl MyLightsUi {
         let Some(id) = self.editing else {
             return;
         };
+        let origin = world.main_origin();
         let lights = &mut world.my_lights.lights.lights;
         let Some(pose) = poses.iter().find(|pose| lights.get(pose.index).is_some_and(|l| l.id == id)) else {
             // off, or away: nothing to hold
@@ -470,6 +487,14 @@ impl MyLightsUi {
             }
             return;
         }
+        // we came into another region: every place is measured from there now,
+        // and the drag ends with the light where it is
+        if self.drag_start.as_ref().is_some_and(|start| start.origin != origin) {
+            self.gizmo.cancel();
+            self.stretch = None;
+            self.drag_start = None;
+            return;
+        }
         let tool = match &self.stretch {
             Some(_) => LightTool::Stretch,
             None if self.gizmo.dragging() => match self.gizmo.dragging_tool() {
@@ -482,6 +507,9 @@ impl MyLightsUi {
             LightTool::Move | LightTool::Rotate => self.gizmo_handles(ctx, p, proj, light, pose, tool),
             LightTool::Stretch => self.stretch_handles(ctx, p, proj, light, pose),
         };
+        if let Some(start) = &mut self.drag_start {
+            start.origin = origin;
+        }
         if !self.gizmo.dragging() && self.stretch.is_none() {
             self.drag_start = None;
         }
@@ -538,6 +566,7 @@ impl MyLightsUi {
                 position: pose.position,
                 forward: forward.unwrap_or(Vec3::NEG_Z),
                 basis,
+                origin: None,
             });
         }
         if let (Some((moved, kind)), Some(start)) = (change, &self.drag_start) {
@@ -591,12 +620,13 @@ impl MyLightsUi {
                 .map(|(h, _)| h)
         });
         if pressed && let Some(handle) = hover {
-            self.stretch = Some(StretchDrag { handle });
+            self.stretch = Some(StretchDrag { handle, grab: None });
             self.drag_start = Some(DragStart {
                 light: light.clone(),
                 position: pose.position,
                 forward: pose.rotation.map_or(Vec3::NEG_Z, |r| r * Vec3::NEG_Z),
                 basis: Quat::IDENTITY,
+                origin: None,
             });
         }
         let active = self.stretch.as_ref().map(|s| s.handle);
@@ -614,20 +644,14 @@ impl MyLightsUi {
                 );
             }
         }
-        if let (Some(drag), Some(at), Some(start)) = (&self.stretch, pointer, &self.drag_start) {
+        if let (Some(drag), Some(at), Some(start)) = (&mut self.stretch, pointer, &self.drag_start) {
             let (o, d) = cam.ray(at.x * cam.ppp, at.y * cam.ppp);
-            match drag.handle {
-                Stretch::Reach(dir) => {
-                    if let Some(t) = nearest_on_line(o, d, start.position, start.position + dir) {
-                        light.radius = t.abs().clamp(0.1, 20.0);
-                    }
-                }
-                Stretch::Side(dir) => {
-                    let tip = start.position + start.forward * start.light.radius;
-                    if let (Some(t), Some(spot)) = (nearest_on_line(o, d, tip, tip + dir), light.spot.as_mut()) {
-                        spot.fov = my_lights::fov_from(start.light.radius, t);
-                    }
-                }
+            let (from, dir) = match drag.handle {
+                Stretch::Reach(dir) => (start.position, dir),
+                Stretch::Side(dir) => (start.position + start.forward * start.light.radius, dir),
+            };
+            if let Some(t) = nearest_on_line(o, d, from, from + dir) {
+                stretch(light, &start.light, drag.handle, t - *drag.grab.get_or_insert(t));
             }
             if !down {
                 self.stretch = None;
@@ -651,6 +675,27 @@ enum BeaconAction {
     Open(Uuid),
 }
 
+/// The light with `handle` pulled `by` metres outward from where the drag
+/// began (`start`): nothing changes before the pointer moves. A side handle
+/// drawn nearer than its cone is wide moves the width in proportion.
+fn stretch(light: &mut MyLight, start: &MyLight, handle: Stretch, by: f32) {
+    if by == 0.0 {
+        light.radius = start.radius;
+        light.spot.clone_from(&start.spot);
+        return;
+    }
+    match handle {
+        Stretch::Reach(_) => light.radius = (start.radius + by).clamp(0.1, 20.0),
+        Stretch::Side(_) => {
+            if let (Some(spot), Some(from)) = (light.spot.as_mut(), &start.spot) {
+                let (half, drawn) = cone_half(start.radius, from);
+                let scale = if drawn > 1e-4 { half / drawn } else { 1.0 };
+                spot.fov = my_lights::fov_from(start.radius, (drawn + by).max(0.0) * scale);
+            }
+        }
+    }
+}
+
 /// The stretch handles of a light where it is now, with where each sits.
 fn stretch_boxes(light: &MyLight, pose: &MyLightPose) -> Vec<(Stretch, Vec3)> {
     let at = pose.position;
@@ -658,8 +703,7 @@ fn stretch_boxes(light: &MyLight, pose: &MyLightPose) -> Vec<(Stretch, Vec3)> {
         (Some(rotation), Some(spot)) => {
             let forward = rotation * Vec3::NEG_Z;
             let tip = at + forward * light.radius;
-            // a very wide cone keeps its handles near
-            let half = (light.radius * (spot.fov * 0.5).tan()).min(light.radius * 3.0);
+            let (_, half) = cone_half(light.radius, spot);
             let mut boxes = vec![(Stretch::Reach(forward), tip)];
             for side in [
                 rotation * Vec3::X,
@@ -808,6 +852,124 @@ mod tests {
         }
     }
 
+    /// Its handles drawn in one frame, with the pointer's `events`.
+    struct Hands {
+        frames: crate::ui::widgets::elide_tests::Frames,
+        ui: MyLightsUi,
+        world: World,
+        pose: MyLightPose,
+    }
+
+    impl Hands {
+        /// `light`, 10 m before the camera, held with the stretch tool.
+        fn new(light: MyLight, rotation: Option<Quat>) -> Self {
+            let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            world.main_region = Some(1000 << 32 | 1000);
+            let mut ui = MyLightsUi {
+                tool: LightTool::Stretch,
+                ..MyLightsUi::default()
+            };
+            ui.edit(light.id);
+            world.my_lights.lights.lights = vec![light];
+            let pose = MyLightPose {
+                position: Vec3::new(10.0, 0.0, 0.0),
+                ..pose(rotation)
+            };
+            Hands {
+                frames: crate::ui::widgets::elide_tests::Frames::new(),
+                ui,
+                world,
+                pose,
+            }
+        }
+
+        fn frame(&mut self, events: Vec<egui::Event>) {
+            let proj = Projector {
+                view_proj: camera(),
+                width: 900.0,
+                height: 900.0,
+                ppp: 1.0,
+            };
+            let p = crate::theme::Theme::default().palette();
+            let (ui, world, pose) = (&mut self.ui, &mut self.world, self.pose);
+            self.frames.run(events, |frame| ui.handles(frame.ctx(), &p, &proj, world, &[pose]));
+        }
+
+        fn light(&self) -> &MyLight {
+            &self.world.my_lights.lights.lights[0]
+        }
+
+        /// Where the handle `n` is on screen.
+        fn at(&self, n: usize) -> egui::Pos2 {
+            let c = camera() * stretch_boxes(self.light(), &self.pose)[n].1.extend(1.0);
+            egui::pos2((c.x / c.w * 0.5 + 0.5) * 900.0, (0.5 - c.y / c.w * 0.5) * 900.0)
+        }
+    }
+
+    fn button(at: egui::Pos2, pressed: bool) -> egui::Event {
+        egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        }
+    }
+
+    /// Side handles of a cone wider than they are drawn, and boxes taken
+    /// beside their middle: a press alone changes nothing.
+    #[test]
+    fn a_click_on_a_stretch_handle_changes_nothing_and_a_drag_does() {
+        for degrees in [60f32, 160.0] {
+            let spot = MyLight {
+                radius: 2.0,
+                spot: Some(Spot {
+                    fov: degrees.to_radians(),
+                    ..Spot::default()
+                }),
+                ..MyLight::default()
+            };
+            let before = spot.clone();
+            // its beam points down: a side is to the camera's right
+            let mut hands = Hands::new(spot, Some(Quat::IDENTITY));
+            let side = (1..5).max_by(|a, b| hands.at(*a).x.total_cmp(&hands.at(*b).x)).expect("a side");
+            let at = hands.at(side) + Vec2::new(4.0, 0.0);
+            hands.frame(vec![egui::Event::PointerMoved(at)]);
+            hands.frame(vec![button(at, true)]);
+            assert!(hands.ui.stretch.is_some(), "{degrees}: the handle is held");
+            hands.frame(Vec::new());
+            assert_eq!(*hands.light(), before, "{degrees}");
+            hands.frame(vec![egui::Event::PointerMoved(at + Vec2::new(-40.0, 0.0))]);
+            let fov = |light: &MyLight| light.spot.as_ref().expect("a spot").fov;
+            let narrower = fov(hands.light());
+            assert!(narrower < fov(&before) - 0.05, "{degrees}: {narrower}");
+            hands.frame(vec![button(at + Vec2::new(-40.0, 0.0), false)]);
+            assert!(hands.ui.stretch.is_none());
+            assert_eq!(fov(hands.light()), narrower);
+        }
+    }
+
+    /// Walking into the next region while a handle is held: every place is
+    /// measured from there from then on, and the drag ends.
+    #[test]
+    fn a_drag_ends_at_a_region_border_with_the_light_as_it_is() {
+        let light = MyLight {
+            radius: 2.0,
+            ..MyLight::default()
+        };
+        let mut hands = Hands::new(light, None);
+        let at = hands.at(2);
+        hands.frame(vec![egui::Event::PointerMoved(at)]);
+        hands.frame(vec![button(at, true)]);
+        hands.frame(vec![egui::Event::PointerMoved(at + Vec2::new(0.0, -20.0))]);
+        let dragged = hands.light().clone();
+        assert!(hands.ui.stretch.is_some() && dragged.radius > 2.1, "{}", dragged.radius);
+        hands.world.main_region = Some(1256 << 32 | 1000);
+        hands.pose.position.y -= 256.0;
+        hands.frame(vec![egui::Event::PointerMoved(at + Vec2::new(300.0, -200.0))]);
+        assert_eq!(*hands.light(), dragged);
+        assert!(hands.ui.stretch.is_none() && hands.ui.drag_start.is_none());
+    }
+
     #[test]
     fn a_point_light_has_six_reach_boxes_and_a_spot_a_reach_and_four_sides() {
         let light = MyLight::default();
@@ -846,6 +1008,7 @@ mod tests {
             position: pose.position,
             forward: Vec3::NEG_Z,
             basis: Quat::IDENTITY,
+            origin: None,
         };
         // half a metre further forward and 0.3 up: distance 1, height 0.3
         move_light(&mut light, &start, &pose, Vec3::new(0.5, 0.0, 0.3));
@@ -873,6 +1036,7 @@ mod tests {
             position: Vec3::new(10.0, 10.0, 5.0),
             forward: Vec3::NEG_Z,
             basis: Quat::IDENTITY,
+            origin: None,
         };
         // toward the east, 45 degrees down
         aim_light(&mut light, &start, &pose(None), Vec3::new(1.0, 0.0, -1.0));
