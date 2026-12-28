@@ -57,6 +57,7 @@ impl App {
                 .index_of_uuid(id)
                 .map(|idx| crate::build::root_of(&self.world, idx))
                 .and_then(|root| self.world.objects.get(root))
+                .filter(|o| !o.is_display_copy())
                 .map(|o| o.full_id)
                 && seen.insert(root)
             {

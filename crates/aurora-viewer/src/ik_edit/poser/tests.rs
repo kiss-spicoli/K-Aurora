@@ -5545,9 +5545,11 @@ fn a_held_poses_rights_survive_duplicate_login_and_hand_changes() {
     let (mut next, _) = fixture();
     next.movement_complete = true;
     next.agent = world.agent.clone();
-    let back = next.restore_standins(serde_json::from_str(&saved).expect("read"), |_| None);
+    let back = next.restore_standins(serde_json::from_str(&saved).expect("read"), |_| {
+        Err(crate::world::standins::outfits::Unread::Lost)
+    });
     assert_eq!(back.len(), 2);
-    for number in back {
+    for (number, _) in back {
         let id = next.standin_id(number).expect("listed");
         assert_eq!(next.standin_held(&id).expect("held").rights, refused);
     }

@@ -98,6 +98,10 @@ pub(super) struct StandInSession {
     waiting_said: bool,
     /// Their outfits on disk.
     outfits: outfits::Keeper,
+    /// The plain outfit files of earlier builds have been sealed (once a run).
+    sealed: bool,
+    /// Said this login that outfits are not saved.
+    unsaved_said: bool,
     /// A right click the scenario asks for (pixels).
     click: Option<(f32, f32)>,
     /// The right click menu: whose, and where the click was (pixels).
@@ -1241,6 +1245,11 @@ impl App {
         self.standins.views.clear();
         self.standins.viewing = None;
         self.standins.outfits = outfits::Keeper::default();
+        self.standins.unsaved_said = false;
+        // before any outfit is read
+        if !std::mem::replace(&mut self.standins.sealed, true) {
+            outfits::seal_all(&crate::settings::accounts_dir(), crate::cache::key(), crate::cache::key_kept());
+        }
         let mut kept = Saved::default();
         if self.standin_persists() {
             let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
@@ -1260,10 +1269,15 @@ impl App {
         let folder = self.standins.store.as_deref().map(outfits::folder);
         let cache = self.scene.textures.cache_dir().to_owned();
         let keeper = &mut self.standins.outfits;
-        let lost = self.world.restore_standins(kept, |id| keeper.read(folder.as_deref()?, &cache, id));
-        for number in lost {
+        let unread = self
+            .world
+            .restore_standins(kept, |id| keeper.read(folder.as_deref().ok_or(outfits::Unread::Lost)?, &cache, id));
+        for (number, why) in unread {
             let name = self.world.standin_name(number).unwrap_or_default();
-            self.standin_say(aurora_i18n::tr!("standin-outfit-lost", name = name.as_str()));
+            self.standin_say(match why {
+                outfits::Unread::Lost => aurora_i18n::tr!("standin-outfit-lost", name = name.as_str()),
+                outfits::Unread::Locked => aurora_i18n::tr!("standin-outfit-locked", name = name.as_str()),
+            });
         }
     }
 
@@ -1278,7 +1292,9 @@ impl App {
         // the outfits first, so that the file never names one not yet written
         let (folder, worn) = (outfits::folder(&path), self.world.standin_outfits());
         let cache = self.scene.textures.cache_dir().to_owned();
-        self.standins.outfits.keep(&folder, &cache, &worn);
+        if !self.standins.outfits.keep(&folder, &cache, &worn) && !std::mem::replace(&mut self.standins.unsaved_said, true) {
+            self.standin_say(aurora_i18n::tr!("standin-outfit-unsaved"));
+        }
         let mut kept = self.world.saved_standins();
         kept.grid = self.standin_grid().1;
         // compared before it is written out: that costs milliseconds with

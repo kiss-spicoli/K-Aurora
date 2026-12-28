@@ -51,6 +51,13 @@ pub fn key() -> &'static aurora_assets::sealed::Key {
     KEY.get_or_init(crate::cache_key::load)
 }
 
+/// Whether [`key`] will be there after a restart: what only that key opens
+/// and cannot be had again is not written otherwise.
+pub fn key_kept() -> bool {
+    key();
+    crate::cache_key::kept()
+}
+
 /// Write a cache file, sealed (counted towards the size limit).
 pub fn write(path: impl AsRef<Path>, data: &[u8]) -> std::io::Result<()> {
     publish(path.as_ref(), &key().seal(data)?)

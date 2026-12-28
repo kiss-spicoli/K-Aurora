@@ -202,6 +202,8 @@ impl World {
             let local = first_local + i as u32;
             let mut update = part.update.clone();
             update.local_id = local;
+            // (nothing read from disk makes a copy one to edit)
+            update.update_flags = 0;
             let parent = part.parent.map(|p| first_local + p as u32);
             update.parent_id = parent.unwrap_or(0);
             update.full_id = if i == 0 {

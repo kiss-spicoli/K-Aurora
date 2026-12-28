@@ -695,6 +695,9 @@ impl App {
         };
         let root = linkset_root(&self.world, index);
         let Some(object) = self.world.objects.get(root) else { return };
+        if object.is_display_copy() {
+            return;
+        }
         let (id, key, local) = (object.full_id, object.key, object.is_client_preview());
         if self.object_profile.object != Some(id)
             && let Some(previous) = self.object_profile.object.take()

@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 /// 2: each entry names its outfit. 3: each may hold a pose. 4: a held joint may
-/// be locked. A build that knows only an earlier version leaves the file as it
-/// is.
-pub const VERSION: u32 = 4;
+/// be locked. 5: the outfit files are sealed. A build that knows only an
+/// earlier version leaves the file as it is.
+pub const VERSION: u32 = 5;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Saved {
@@ -81,12 +81,8 @@ pub fn load(path: &Path) -> Loaded {
         // an older build shows nothing of a file this one has written: its
         // own is kept beside, the first one of each version
         Ok(saved) => {
-            let copy = path.with_extension(format!("v{}", saved.version));
             if saved.version < VERSION
-                && !copy.exists()
-                // under its name only when whole
-                && let Err(e) = std::fs::copy(path, path.with_extension("tmp"))
-                    .and_then(|_| std::fs::rename(path.with_extension("tmp"), &copy))
+                && let Err(e) = keep_copy(path, saved.version)
             {
                 log::warn!("older stand-ins file not copied: {e}");
                 return Loaded::LeaveAlone;
@@ -101,6 +97,46 @@ pub fn load(path: &Path) -> Loaded {
             }
         }
     }
+}
+
+/// Keep the file of an earlier version beside, under its name only when
+/// whole; the first one of each version.
+fn keep_copy(path: &Path, version: u32) -> std::io::Result<()> {
+    let copy = path.with_extension(format!("v{version}"));
+    if copy.exists() {
+        return Ok(());
+    }
+    std::fs::copy(path, path.with_extension("tmp"))?;
+    std::fs::rename(path.with_extension("tmp"), &copy)
+}
+
+/// Give a list this version's number before its outfits are sealed, so that
+/// an older build leaves it, and them, alone. False when the outfits must be
+/// left as they are: the list is newer, or could not be read or rewritten.
+pub fn make_current(path: &Path) -> bool {
+    let text = match std::fs::read_to_string(path) {
+        Ok(text) => text,
+        // (no list names them)
+        Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+    };
+    // one that does not parse is followed by no build
+    let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return true;
+    };
+    let Some(version) = value.get("version").and_then(|v| v.as_u64()) else {
+        return true;
+    };
+    if version >= u64::from(VERSION) {
+        return version == u64::from(VERSION);
+    }
+    value["version"] = VERSION.into();
+    let written = keep_copy(path, version as u32)
+        .and_then(|()| serde_json::to_string_pretty(&value).map_err(std::io::Error::other))
+        .and_then(|text| save(path, &text));
+    if let Err(e) = &written {
+        log::warn!("stand-ins file not brought up to date: {e}");
+    }
+    written.is_ok()
 }
 
 /// The file's content, leaving the file as it is whatever it holds.
@@ -149,10 +185,10 @@ mod tests {
         let older = r#"{"version":2,"last_number":7,"standins":[]}"#;
         save(&file, older).expect("written");
         assert!(matches!(load(&file), Loaded::Ok(s) if s.last_number == 7));
-        save(&file, r#"{"version":4,"last_number":8,"standins":[]}"#).expect("written");
+        save(&file, r#"{"version":5,"last_number":8,"standins":[]}"#).expect("written");
         assert!(matches!(load(&file), Loaded::Ok(s) if s.last_number == 8));
         assert_eq!(std::fs::read_to_string(file.with_extension("v2")).expect("kept"), older);
-        assert!(!file.with_extension("v4").exists());
+        assert!(!file.with_extension("v5").exists());
         // not taken for another grid's file
         assert!(others(&folder, "agni").is_empty());
         let _ = std::fs::remove_dir_all(folder);

@@ -106,6 +106,9 @@ pub struct StandIn {
     region: RegionHandle,
     /// What it wears; taken from the avatar it was made from.
     outfit: Option<Arc<Outfit>>,
+    /// Its kept outfit, which would not open: still the one the file names,
+    /// and what it has on meanwhile is not written.
+    locked: Option<Uuid>,
     /// Just made or brought along: not yet put down on what is under it.
     unsettled: bool,
     /// Brought along to another region: seconds to wait, and for the land
@@ -589,6 +592,7 @@ impl World {
             self.standins.list[index].agent.server_pos.z += rise;
         }
         self.standins.list[index].outfit = Some(outfit);
+        self.standins.list[index].locked = None;
         // drawn again, dressed anew
         if self.standins.list[index].drawn {
             self.undraw_standin(index);
@@ -769,6 +773,7 @@ impl World {
             agent,
             region,
             outfit,
+            locked: None,
             hover: None,
             unsettled: true,
             arrival_wait: None,
@@ -1132,10 +1137,14 @@ impl World {
     /// be kept (a number taken, a place that is not one, past the limit) are
     /// left out.
     /// `outfit` reads a kept one; the numbers returned are those whose
-    /// outfit was lost (they are drawn as we are now).
-    pub fn restore_standins(&mut self, saved: Saved, mut outfit: impl FnMut(Uuid) -> Option<Arc<Outfit>>) -> Vec<u32> {
+    /// outfit was not had, and why (they are drawn as we are now).
+    pub fn restore_standins(
+        &mut self,
+        saved: Saved,
+        mut outfit: impl FnMut(Uuid) -> Result<Arc<Outfit>, outfits::Unread>,
+    ) -> Vec<(u32, outfits::Unread)> {
         self.standins.loaded = true;
-        let (mut lost, mut followers) = (Vec::new(), 0u32);
+        let (mut unread, mut followers) = (Vec::new(), 0u32);
         for kept in saved.standins {
             let position = Vec3::from_array(kept.position);
             if self.standins.position_of(kept.number).is_some() || !position.is_finite() || !kept.yaw.is_finite() {
@@ -1144,9 +1153,15 @@ impl World {
             let Ok(slot) = self.free_slot() else { break };
             let mut agent = AgentState::standing_at(position, kept.yaw);
             agent.flying = kept.flying;
-            let worn = kept.outfit.and_then(&mut outfit);
-            if worn.is_none() && kept.outfit.is_some() {
-                lost.push(kept.number);
+            let (mut worn, mut locked) = (None, None);
+            if let Some(id) = kept.outfit {
+                match outfit(id) {
+                    Ok(read) => worn = Some(read),
+                    Err(why) => {
+                        locked = (why == outfits::Unread::Locked).then_some(id);
+                        unread.push((kept.number, why));
+                    }
+                }
             }
             // a follower comes to where we are, six to a ring around us
             let offset = kept.follows.then(|| {
@@ -1163,6 +1178,7 @@ impl World {
                 agent,
                 region: kept.region,
                 outfit: worn,
+                locked,
                 hover: kept.hover.filter(|h| h.is_finite()),
                 unsettled: false,
                 arrival_wait: None,
@@ -1186,7 +1202,7 @@ impl World {
             }
         }
         self.standins.last_number = self.standins.last_number.max(saved.last_number);
-        lost
+        unread
     }
 
     /// The outfits worn, each once.
@@ -1195,6 +1211,7 @@ impl World {
         self.standins
             .list
             .iter()
+            .filter(|s| s.locked.is_none())
             .filter_map(|s| s.outfit.clone())
             .filter(|o| seen.insert(o.id))
             .collect()
@@ -1224,7 +1241,7 @@ impl World {
                     yaw: state.yaw,
                     flying: state.flying,
                     view: s.view,
-                    outfit: s.outfit.as_ref().map(|o| o.id),
+                    outfit: s.locked.or_else(|| s.outfit.as_ref().map(|o| o.id)),
                     hover: s.hover,
                 }
             })
@@ -1393,6 +1410,7 @@ impl World {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
     use std::sync::Arc;
 
     use super::*;
@@ -1492,7 +1510,7 @@ mod tests {
         w.adopt_standin(n).expect("adopted");
         let kept = w.saved_standins();
         let mut next = world();
-        next.restore_standins(kept, |_| None);
+        next.restore_standins(kept, |_| Err(outfits::Unread::Lost));
         assert_eq!(next.standin_list().len(), 1);
         assert_eq!(next.adopted_standin(), None);
         assert_eq!(next.driven_id(), next.agent_id);
@@ -1644,6 +1662,7 @@ mod tests {
                 agent: AgentState::default(),
                 region,
                 outfit: None,
+                locked: None,
                 hover: None,
                 unsettled: false,
                 arrival_wait: None,
@@ -1822,7 +1841,7 @@ mod tests {
         // us, the other waits where it was
         let mut w = world();
         w.main_region = Some(home + 1);
-        w.restore_standins(serde_json::from_str(&text).expect("read back"), |_| None);
+        w.restore_standins(serde_json::from_str(&text).expect("read back"), |_| Err(outfits::Unread::Lost));
         w.update_standins(0.02);
         let arrival = w.take_standin_arrival().expect("reported");
         assert_eq!((arrival.came, arrival.found), (vec![rose], vec![]));
@@ -1916,7 +1935,7 @@ mod tests {
         next.appearances.insert(me, appearance(vec![9, 9]));
         let mut keeper = outfits::Keeper::default();
         let lost = next.restore_standins(kept, |id| keeper.read(&folder, &cache, id));
-        assert_eq!(lost, [n]);
+        assert_eq!(lost, [(n, outfits::Unread::Lost)]);
         next.update_standins(0.02);
         assert_eq!(next.visual_params(&next.standin_id(n).expect("listed")), Some(&[9u8, 9][..]));
         // the damaged file stays for a human, whatever is removed
@@ -1924,6 +1943,186 @@ mod tests {
         keeper.forget(&folder, &next.standin_outfits());
         assert!(file.with_extension("bad").exists());
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    const BAKE: Uuid = Uuid::from_u128(0x5EA1_BA4E_5EA1_BA4E_5EA1_BA4E_5EA1_BA4E);
+
+    fn key(n: u8) -> aurora_assets::sealed::Key {
+        aurora_assets::sealed::Key::from_bytes([n; 32])
+    }
+
+    /// A made-up account's stand-in of one bake, its outfit written with
+    /// `keeper`: (accounts folder, list file, outfit file, outfit id, list).
+    fn kept_on_disk(keeper: &mut outfits::Keeper) -> (PathBuf, PathBuf, PathBuf, Uuid, store::Saved) {
+        let accounts = std::env::temp_dir().join(format!("standin-seal-{}", Uuid::new_v4()));
+        let list = store::path(&accounts.join("account"), "agni");
+        let folder = outfits::folder(&list);
+        let mut w = world();
+        let n = w.new_standin(false).expect("made");
+        let index = w.standins.position_of(n).expect("listed");
+        let mut outfit = Arc::into_inner(w.standins.list[index].outfit.take().expect("dressed")).expect("only here");
+        outfit.bakes[8] = Some(BAKE);
+        w.standins.list[index].outfit = Some(Arc::new(outfit));
+        let id = w.standin_outfits()[0].id;
+        keeper.keep(&folder, &accounts.join("cache"), &w.standin_outfits());
+        let file = folder.join(id.to_string()).join("outfit.json");
+        (accounts, list, file, id, w.saved_standins())
+    }
+
+    /// The same, but the file as earlier builds wrote it: plain, list 4.
+    fn plain_on_disk() -> (PathBuf, PathBuf, PathBuf, Uuid) {
+        let (accounts, list, file, id, mut saved) = kept_on_disk(&mut outfits::Keeper::with(key(1), true));
+        let sealed = std::fs::read(&file).expect("written");
+        std::fs::write(&file, key(1).open(sealed).expect("opens")).expect("plain");
+        saved.version = 4;
+        store::save(&list, &serde_json::to_string(&saved).expect("text")).expect("list");
+        (accounts, list, file, id)
+    }
+
+    fn holds(path: &Path, id: Uuid) -> bool {
+        let bytes = std::fs::read(path).expect("there");
+        let needle = id.to_string();
+        bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+    }
+
+    fn version_of(list: &Path) -> u32 {
+        store::read(list).expect("reads").version
+    }
+
+    #[test]
+    fn a_written_outfit_holds_no_id_and_reads_back() {
+        let mut keeper = outfits::Keeper::with(key(1), true);
+        let (accounts, _, file, id, _) = kept_on_disk(&mut keeper);
+        assert!(!holds(&file, BAKE) && !holds(&file, id));
+        assert!(!file.with_extension("tmp").exists() && !file.with_extension("sealing").exists());
+        let folder = file.parent().and_then(Path::parent).expect("folder");
+        let read = outfits::Keeper::with(key(1), true).read(folder, &accounts.join("cache"), id);
+        assert_eq!(read.expect("reads").bakes[8], Some(BAKE));
+        let _ = std::fs::remove_dir_all(accounts);
+    }
+
+    #[test]
+    fn a_plain_outfit_opens_once_and_is_sealed() {
+        let (accounts, _, file, id) = plain_on_disk();
+        assert!(holds(&file, BAKE));
+        let folder = file.parent().and_then(Path::parent).expect("folder");
+        let mut keeper = outfits::Keeper::with(key(1), true);
+        assert!(keeper.read(folder, &accounts.join("cache"), id).is_ok());
+        assert!(!holds(&file, BAKE));
+        assert!(keeper.read(folder, &accounts.join("cache"), id).is_ok());
+        let _ = std::fs::remove_dir_all(accounts);
+    }
+
+    #[test]
+    fn without_a_kept_key_nothing_is_written_and_a_plain_file_stays() {
+        let (accounts, list, file, id) = plain_on_disk();
+        let before = std::fs::read(&file).expect("there");
+        outfits::seal_all(&accounts, &key(2), false);
+        let folder = file.parent().and_then(Path::parent).expect("folder");
+        assert!(
+            outfits::Keeper::with(key(2), false)
+                .read(folder, &accounts.join("cache"), id)
+                .is_ok()
+        );
+        assert_eq!(std::fs::read(&file).expect("there"), before);
+        assert_eq!(version_of(&list), 4);
+        let (other, _, unwritten, ..) = kept_on_disk(&mut outfits::Keeper::with(key(2), false));
+        assert!(!unwritten.exists() && !unwritten.with_extension("tmp").exists());
+        let _ = std::fs::remove_dir_all(accounts);
+        let _ = std::fs::remove_dir_all(other);
+    }
+
+    #[test]
+    fn an_outfit_sealed_under_another_key_is_kept_until_that_key_is_back() {
+        let (accounts, _, file, id, saved) = kept_on_disk(&mut outfits::Keeper::with(key(1), true));
+        let (folder, cache) = (file.parent().and_then(Path::parent).expect("folder"), accounts.join("cache"));
+        let before = std::fs::read(&file).expect("there");
+        let mut wrong = outfits::Keeper::with(key(2), true);
+        let mut next = world();
+        let n = saved.standins[0].number;
+        let unread = next.restore_standins(saved, |id| wrong.read(folder, &cache, id));
+        assert_eq!(unread, [(n, outfits::Unread::Locked)]);
+        next.update_standins(0.02);
+        assert_eq!(next.saved_standins().standins[0].outfit, Some(id), "still named");
+        assert!(next.standin_outfits().is_empty(), "what it has on meanwhile is not written");
+        wrong.keep(folder, &cache, &next.standin_outfits());
+        wrong.forget(folder, &next.standin_outfits());
+        assert_eq!(std::fs::read(&file).expect("there"), before);
+        let mut right = outfits::Keeper::with(key(1), true);
+        let mut later = world();
+        assert!(
+            later
+                .restore_standins(next.saved_standins(), |id| right.read(folder, &cache, id))
+                .is_empty()
+        );
+        // dressed anew, it lets go of the one that would not open
+        let mut again = world();
+        let mut wrong = outfits::Keeper::with(key(2), true);
+        again.restore_standins(next.saved_standins(), |id| wrong.read(folder, &cache, id));
+        again.update_standins(0.02);
+        again.dress_standin_as_me(n).expect("dressed");
+        assert_ne!(again.saved_standins().standins[0].outfit, Some(id));
+        let _ = std::fs::remove_dir_all(accounts);
+    }
+
+    #[test]
+    fn the_pass_bumps_each_list_before_sealing_and_may_run_twice() {
+        let (accounts, list, file, id) = plain_on_disk();
+        let older = std::fs::read(&list).expect("list");
+        let (bad, tmp) = (file.with_extension("bad"), file.with_extension("tmp"));
+        std::fs::copy(&file, &bad).expect("copied");
+        std::fs::copy(&file, &tmp).expect("copied");
+        // the sealing fails after the list is bumped: the file is left whole
+        let block = file.with_extension("sealing");
+        std::fs::create_dir(&block).expect("in the way");
+        let before = std::fs::read(&file).expect("there");
+        outfits::seal_all(&accounts, &key(1), true);
+        assert_eq!(version_of(&list), store::VERSION);
+        assert_eq!(std::fs::read(&file).expect("there"), before);
+        assert_eq!(std::fs::read(list.with_extension("v4")).expect("kept"), older);
+        std::fs::remove_dir(&block).expect("cleared");
+        outfits::seal_all(&accounts, &key(1), true);
+        for path in [&file, &bad, &tmp] {
+            assert!(!holds(path, BAKE), "{path:?}");
+        }
+        let sealed = std::fs::read(&file).expect("there");
+        outfits::seal_all(&accounts, &key(1), true);
+        assert_eq!(std::fs::read(&file).expect("there"), sealed);
+        let folder = file.parent().and_then(Path::parent).expect("folder");
+        assert!(
+            outfits::Keeper::with(key(1), true)
+                .read(folder, &accounts.join("cache"), id)
+                .is_ok()
+        );
+        let _ = std::fs::remove_dir_all(accounts);
+    }
+
+    #[test]
+    fn the_pass_leaves_the_folder_of_a_newer_list() {
+        let (accounts, list, file, _) = plain_on_disk();
+        store::save(&list, r#"{"version":99}"#).expect("list");
+        outfits::seal_all(&accounts, &key(1), true);
+        assert!(holds(&file, BAKE));
+        let _ = std::fs::remove_dir_all(accounts);
+    }
+
+    #[test]
+    fn a_placed_copy_is_never_one_to_edit() {
+        let mut w = world();
+        let n = w.new_standin(false).expect("made");
+        let index = w.standins.position_of(n).expect("listed");
+        let outfit = w.standins.list[index].outfit.take().expect("dressed");
+        let mut written = serde_json::to_value(&*outfit).expect("value");
+        for part in written["parts"].as_array_mut().expect("parts") {
+            part["update"]["update_flags"] = u32::MAX.into();
+        }
+        let outfit: Outfit = serde_json::from_value(written).expect("outfit");
+        w.undraw_standin(index);
+        w.standins.list[index].outfit = Some(Arc::new(outfit));
+        assert!(w.draw_standin(index));
+        let copies: Vec<_> = w.objects.iter().filter(|(_, o)| o.is_client_preview()).collect();
+        assert!(!copies.is_empty());
+        assert!(copies.iter().all(|(_, o)| o.is_display_copy() && o.update_flags == 0));
     }
 
     fn worn_by(w: &World, number: u32) -> usize {
@@ -2238,7 +2437,7 @@ mod tests {
         assert_eq!(w.standin_held(&copy).as_deref(), Some(&a_pose()));
         let text = serde_json::to_string(&w.saved_standins()).expect("written");
         let mut next = world();
-        next.restore_standins(serde_json::from_str(&text).expect("read back"), |_| None);
+        next.restore_standins(serde_json::from_str(&text).expect("read back"), |_| Err(outfits::Unread::Lost));
         assert_eq!(next.standin_held(&id).as_deref(), Some(&a_pose()));
         next.set_standin_held(&id, None);
         assert_eq!(next.standin_held(&id), None);

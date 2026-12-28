@@ -6,11 +6,22 @@
 //! When the store is unavailable (Linux without a Secret Service, the update
 //! test environment), the key is a file of the configuration folder, apart
 //! from the cache all the same. A key lost (store reset, new account) costs
-//! the cache only: its files no longer open, so they are cache misses,
-//! downloaded and sealed again.
+//! the cache, whose files are then misses, downloaded and sealed again, and
+//! the saved outfits of stand-ins, which cannot be had again: they are left
+//! on disk, in case the key comes back.
 
 use aurora_assets::sealed::Key;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// The loaded key is one a later start will find.
+static KEPT: AtomicBool = AtomicBool::new(false);
+
+/// Whether what is sealed now can be opened after a restart. Asked after
+/// [`load`].
+pub fn kept() -> bool {
+    KEPT.load(Ordering::Relaxed)
+}
 
 const SERVICE: &str = "Aurora Viewer cache";
 const ACCOUNT: &str = "disk cache key v1";
@@ -21,6 +32,7 @@ pub const STORE_ENTRY: (&str, &str) = (SERVICE, ACCOUNT);
 
 pub fn load() -> Key {
     if cfg!(test) {
+        KEPT.store(true, Ordering::Relaxed);
         // unit tests never touch the user's store: one key for the process
         return Key::random().unwrap_or_else(|| Key::from_bytes([0x5a; 32]));
     }
@@ -29,11 +41,13 @@ pub fn load() -> Key {
         && let Some(key) = from_store()
     {
         log::info!("cache key: credential store ({} ms)", started.elapsed().as_millis());
+        KEPT.store(true, Ordering::Relaxed);
         return key;
     }
     let file = crate::settings::config_dir().join(FILE);
     if let Some(key) = from_file(&file) {
         log::info!("cache key: key file of the configuration folder");
+        KEPT.store(true, Ordering::Relaxed);
         return key;
     }
     // no store, no file: a key for this session (the cache is lost at exit)

@@ -670,6 +670,9 @@ impl App {
         let Some(idx) = self.world.objects.index_of_uuid(&id) else {
             return;
         };
+        if self.world.objects.get(idx).is_some_and(|o| o.is_display_copy()) {
+            return;
+        }
         if self.object_export.progress.is_some() {
             crate::ui::widgets::open_floater(&self.egui_ctx, crate::build::ui::export::WINDOW, &mut self.object_export.open);
             return;

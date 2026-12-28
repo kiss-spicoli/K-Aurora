@@ -227,6 +227,11 @@ impl Object {
     pub fn is_client_preview(&self) -> bool {
         self.key.region == PREVIEW_REGION
     }
+    /// A client-only copy that is only to be seen (a stand-in's, a mirror's):
+    /// nothing of it is read out.
+    pub fn is_display_copy(&self) -> bool {
+        self.is_client_preview() && !self.is_editable_preview()
+    }
     pub fn is_editable_preview(&self) -> bool {
         self.is_client_preview() && self.update_flags & crate::ui::context::flags::OBJECT_MOVE != 0
     }
