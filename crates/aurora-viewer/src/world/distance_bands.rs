@@ -119,8 +119,6 @@ impl DistanceBands {
     /// The values of a file of the version before. Switched off there: none
     /// of them was drawn, so none is taken.
     fn take_older(&mut self, saved: &serde_json::Value, on: bool) {
-        // there the edges came from the draw distance unless set by hand
-        self.from_scene = false;
         if !on {
             self.rays_exposure = 0.0;
             return;
@@ -496,9 +494,12 @@ mod tests {
             }
         );
         assert_eq!((bands.own[NEAR], bands.own[MID]), (Own::default(), Own::default()));
-        assert_eq!((bands.rays_exposure, bands.from_scene), (-0.5, false));
+        // the edges are the preset's, from the scene; hand-set ones stay
+        assert_eq!((bands.rays_exposure, bands.from_scene, bands.manual_edges), (-0.5, true, false));
         let off: DistanceBands = serde_json::from_str(&older.replace("\"enabled\":true", "\"enabled\":false")).unwrap();
-        assert!(!off.active());
+        assert!(!off.active() && off.from_scene);
+        let by_hand: DistanceBands = serde_json::from_str(r#"{"enabled":true,"manual_edges":true,"inner":7.0}"#).unwrap();
+        assert!(by_hand.manual_edges && by_hand.inner == 7.0);
         // what is written now reads back as it is
         let again: DistanceBands = serde_json::from_str(&serde_json::to_string(&bands).unwrap()).unwrap();
         assert_eq!(again, bands);
