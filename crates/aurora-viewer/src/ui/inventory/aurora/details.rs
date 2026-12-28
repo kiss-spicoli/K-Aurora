@@ -407,7 +407,10 @@ pub(super) fn strip(
     body.add_space(2.0);
     body.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        if let Some(main) = Main::of(inv, id, facts) {
+        let main = Main::of(inv, id, facts);
+        if main == Some(Main::Play) && st.standin_adopted {
+            ui.label(aurora_i18n::tr!("standin-local-only"));
+        } else if let Some(main) = main {
             let (icon, label) = main.label();
             let enabled = st.pending.is_none()
                 && !(matches!(main, Main::Wear | Main::TakeOff) && (facts.appearance_busy || !facts.rlva_allows(inv, id, false)))
@@ -823,7 +826,10 @@ fn details_below(
     // The actions.
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        if let Some(main) = Main::of(inv, id, facts) {
+        let main = Main::of(inv, id, facts);
+        if main == Some(Main::Play) && st.standin_adopted {
+            ui.label(aurora_i18n::tr!("standin-local-only"));
+        } else if let Some(main) = main {
             let (icon, label) = main.label();
             let enabled = st.pending.is_none()
                 && !(matches!(main, Main::Wear | Main::TakeOff) && facts.appearance_busy)

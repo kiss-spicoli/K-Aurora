@@ -500,6 +500,8 @@ pub enum CtxAction {
     SitGround,
     ToggleFly,
     ResetCamera,
+    /// A new stand-in of our own avatar, as `/standin new`.
+    AddStandIn,
     Im(Uuid),
     /// Call a resident or a group (LLAvatarActions::startCall,
     /// LLGroupActions::startCall).

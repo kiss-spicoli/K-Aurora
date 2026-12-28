@@ -319,6 +319,7 @@ fn action_key(action: &CtxAction) -> String {
         CtxAction::SitGround => "SitGround",
         CtxAction::ToggleFly => "ToggleFly",
         CtxAction::ResetCamera => "ResetCamera",
+        CtxAction::AddStandIn => "AddStandIn",
         CtxAction::Im(..) => "Im",
         CtxAction::Call(..) => "Call",
         CtxAction::ShowHistory(..) => "ShowHistory",

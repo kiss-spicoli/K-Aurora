@@ -1087,6 +1087,8 @@ fn self_menu(ui: &mut Builder, f: &Facts, id: Uuid) {
     sit_stand(ui, f);
     take_off_submenu(ui, f);
     appearance_submenu(ui, f);
+    // Aurora's own: no reference viewer has stand-ins
+    ui.item("copy-filled", aurora_i18n::tr!("standin-menu-add"), CtxAction::AddStandIn);
     reload_avatar_item(ui, id);
     community_submenu(ui, id);
     // not in Firestorm's menu: kept from Aurora's (fly is in menu_attachment_self.xml)

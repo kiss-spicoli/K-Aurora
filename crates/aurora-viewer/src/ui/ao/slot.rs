@@ -343,7 +343,14 @@ fn order_button(ui: &mut egui::Ui, p: &Palette, order: Order, most: f32) -> egui
 /// A double click, or a click with Shift, plays an entry in the world; a
 /// click alone previews it.
 fn in_world(ui: &egui::Ui, response: &egui::Response) -> bool {
-    response.double_clicked() || (response.clicked() && ui.input(|i| i.modifiers.shift))
+    !local_only(ui) && (response.double_clicked() || (response.clicked() && ui.input(|i| i.modifiers.shift)))
+}
+
+/// A stand-in has the controls: nothing is played in world then.
+fn local_only(ui: &egui::Ui) -> bool {
+    ui.ctx()
+        .data(|d| d.get_temp::<bool>(egui::Id::unique(crate::ui::web_view::ACTS_AS_YOU)))
+        == Some(true)
 }
 
 /// A list's order as dropped, until its save comes back.
@@ -780,7 +787,9 @@ impl Editor<'_> {
             if super::super::menu::item(ui, p, "eye-filled", aurora_i18n::tr!("ao-preview")) {
                 self.state.preview.show_entry(index);
             }
-            if super::super::menu::item(ui, p, "player-play-filled", aurora_i18n::tr!("ao-play-in-world")) {
+            if local_only(ui) {
+                ui.label(aurora_i18n::tr!("standin-local-only"));
+            } else if super::super::menu::item(ui, p, "player-play-filled", aurora_i18n::tr!("ao-play-in-world")) {
                 self.play(c.folder, index);
                 self.state.preview.show_entry(index);
             }
@@ -869,7 +878,9 @@ impl Editor<'_> {
                 if super::super::menu::item(ui, p, "eye-filled", aurora_i18n::tr!("ao-preview")) {
                     self.state.preview.show_layer(track.id, index);
                 }
-                if super::super::menu::item(ui, p, "player-play-filled", aurora_i18n::tr!("ao-play-in-world")) {
+                if local_only(ui) {
+                    ui.label(aurora_i18n::tr!("standin-local-only"));
+                } else if super::super::menu::item(ui, p, "player-play-filled", aurora_i18n::tr!("ao-play-in-world")) {
                     self.play(track.id, index);
                 }
                 super::super::menu::separator(ui, p);

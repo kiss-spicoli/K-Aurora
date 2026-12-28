@@ -33,6 +33,7 @@
 //! (LLToolPie::handleRightClickPick), what its entries depend on, and the
 //! actions chosen in any menu of the interface (ui/context.rs).
 use super::*;
+use crate::cmdline::StandInCommand;
 use crate::interaction::{self, Action};
 use crate::ui::context::{CtxAction, Facts, ObjectFacts, Target};
 use uuid::Uuid;
@@ -1011,6 +1012,7 @@ impl App {
             CtxAction::SitGround => self.send(NetCommand::OneShotControl(control::SIT_ON_GROUND)),
             CtxAction::ToggleFly => self.toggle_fly(),
             CtxAction::ResetCamera => self.reset_camera_view(),
+            CtxAction::AddStandIn => self.standin_command(StandInCommand::New { follow: false }),
             CtxAction::Im(id) => {
                 self.open_conversation_to_type(id);
             }

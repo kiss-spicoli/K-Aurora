@@ -821,6 +821,16 @@ impl App {
         }
     }
 
+    /// True, and says why, when a stand-in has the controls: nothing is
+    /// played for others then.
+    pub(super) fn standin_keeps_local(&mut self) -> bool {
+        let held = self.net.held();
+        if held {
+            self.standin_say(aurora_i18n::tr!("standin-local-only"));
+        }
+        held
+    }
+
     /// Before a play: true when it is only warned of this time, so that
     /// nothing shows before the warning was read. Another play forgets it.
     pub(super) fn standin_play_held_back(&mut self, asset: Uuid, local: bool) -> bool {
@@ -1385,6 +1395,7 @@ impl App {
         self.standin_load();
         self.media.gate = self.net.web_gate();
         let held = self.net.held();
+        self.inventory_ui.standin_adopted = held;
         self.egui_ctx
             .data_mut(|d| d.insert_temp(egui::Id::unique(crate::ui::web_view::ACTS_AS_YOU), held));
         match self.world.update_standins(dt) {

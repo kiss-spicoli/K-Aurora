@@ -823,7 +823,9 @@ pub(super) fn preview(
             // floater_preview_sound.xml): "Play Inworld" first, through the inventory
             // double-click trigger, then the local audition.
             ui.horizontal(|ui| {
-                if flat_button(ui, p, aurora_i18n::tr!("common-play-in-world")).clicked() {
+                if st.standin_adopted {
+                    ui.label(aurora_i18n::tr!("standin-local-only"));
+                } else if flat_button(ui, p, aurora_i18n::tr!("common-play-in-world")).clicked() {
                     actions.push(InvAction::TriggerSound(it.asset_id));
                 }
                 if flat_button(ui, p, aurora_i18n::tr!("common-play-locally")).clicked() {
@@ -1196,6 +1198,10 @@ fn animation(
                 (false, aurora_i18n::tr!("ui-inventory-dialogs-play-for-everyone")),
                 (true, aurora_i18n::tr!("common-play-locally")),
             ] {
+                if !local && st.standin_adopted {
+                    ui.label(aurora_i18n::tr!("standin-local-only"));
+                    continue;
+                }
                 let same = playing.is_some_and(|play| play.local == local);
                 if ui
                     .add_enabled(

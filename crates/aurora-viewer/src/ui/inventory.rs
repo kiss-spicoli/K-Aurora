@@ -1004,6 +1004,9 @@ struct RecentSearch {
 #[derive(Default)]
 pub struct InventoryUi {
     pub default_permissions_open: bool,
+    /// A stand-in has the controls: what would play for others gives way to
+    /// "Stand-ins are local only."
+    pub standin_adopted: bool,
     context_folders: std::cell::RefCell<context_catalog::FolderCache>,
     pub marketplace_commands: std::collections::HashMap<Uuid, Vec<crate::ui::marketplace_listings::OptionState>>,
     /// Save live splitter changes once the pointer is released.

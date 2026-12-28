@@ -571,7 +571,9 @@ pub(super) fn build(c: &mut Catalog, inv: &Inventory, id: Uuid, st: &InventoryUi
             replace(
                 c,
                 key,
-                complete_selection && selected.iter().all(|item| item.asset_type == 20 && !item.asset_id.is_nil()),
+                (local || !st.standin_adopted)
+                    && complete_selection
+                    && selected.iter().all(|item| item.asset_type == 20 && !item.asset_id.is_nil()),
                 super::Command::Batch(batch),
             );
         }
@@ -584,7 +586,7 @@ pub(super) fn build(c: &mut Catalog, inv: &Inventory, id: Uuid, st: &InventoryUi
         replace(
             c,
             "play-sound-world",
-            complete_selection && selected.iter().all(|item| item.asset_type == 1 && !item.asset_id.is_nil()),
+            !st.standin_adopted && complete_selection && selected.iter().all(|item| item.asset_type == 1 && !item.asset_id.is_nil()),
             super::Command::Batch(selected.iter().map(|item| InvAction::TriggerSound(item.asset_id)).collect()),
         );
         replace(
@@ -668,8 +670,12 @@ pub(super) fn build(c: &mut Catalog, inv: &Inventory, id: Uuid, st: &InventoryUi
                     key,
                     TEXT,
                     if local { "player-play-filled" } else { "world-filled" },
-                    label,
-                    selected.iter().all(|item| !item.asset_id.is_nil()),
+                    if !local && st.standin_adopted {
+                        aurora_i18n::tr!("standin-local-only")
+                    } else {
+                        label
+                    },
+                    (local || !st.standin_adopted) && selected.iter().all(|item| !item.asset_id.is_nil()),
                     super::Command::Batch(batch),
                 );
             }

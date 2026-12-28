@@ -637,8 +637,12 @@ fn build_mode(
                         "play-world",
                         TEXT,
                         "world-filled",
-                        aurora_i18n::tr!("ui-inventory-context-play-in-second-life"),
-                        single && !it.asset_id.is_nil(),
+                        if st.standin_adopted {
+                            aurora_i18n::tr!("standin-local-only")
+                        } else {
+                            aurora_i18n::tr!("ui-inventory-context-play-in-second-life")
+                        },
+                        !st.standin_adopted && single && !it.asset_id.is_nil(),
                         InvAction::Animation {
                             asset: it.asset_id,
                             local: false,
@@ -671,8 +675,12 @@ fn build_mode(
                         "play-sound-world",
                         TEXT,
                         "world-filled",
-                        aurora_i18n::tr!("common-play-in-world"),
-                        single && !it.asset_id.is_nil(),
+                        if st.standin_adopted {
+                            aurora_i18n::tr!("standin-local-only")
+                        } else {
+                            aurora_i18n::tr!("common-play-in-world")
+                        },
+                        !st.standin_adopted && single && !it.asset_id.is_nil(),
                         InvAction::TriggerSound(it.asset_id),
                     );
                 }
@@ -1702,6 +1710,22 @@ mod tests {
         inv.items.get_mut(&item).expect("received object").owner_mask &= !rules::TRANSFER;
         let menu = build(&inv, item, &st, &prefs, &facts);
         assert!(menu.entries.iter().any(|entry| entry.id == "share" && !entry.enabled));
+    }
+
+    #[test]
+    fn a_stand_in_leaves_no_play_for_others_in_the_menu() {
+        let mut inv = Inventory::default();
+        crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
+        let st = InventoryUi {
+            standin_adopted: true,
+            ..Default::default()
+        };
+        let sound = Uuid::from_u128(8105);
+        let c = build(&inv, sound, &st, &InventoryPreferences::default(), &facts());
+        let entry = c.entries.iter().find(|e| e.id == "play-sound-world").expect("entry");
+        assert!(!entry.enabled);
+        assert_eq!(entry.label, aurora_i18n::tr!("standin-local-only"));
+        assert!(c.entries.iter().any(|e| e.id == "play-sound" && e.enabled));
     }
 
     #[test]

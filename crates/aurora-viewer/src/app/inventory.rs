@@ -566,6 +566,11 @@ impl App {
     /// play. An object's contents use it without opening the inventory's own
     /// animation window.
     pub(super) fn play_preview_animation(&mut self, asset: Uuid, local: bool, start: bool) {
+        // (before anything shows it as playing, or as stopped: neither would
+        // reach anyone)
+        if !local && self.standin_keeps_local() {
+            return;
+        }
         if start && self.standin_play_held_back(asset, local) {
             return;
         }
@@ -909,6 +914,9 @@ impl App {
                 }
             }
             InvAction::TriggerSound(asset) => {
+                if self.standin_keeps_local() {
+                    return;
+                }
                 self.record_library_asset(asset, 1);
                 self.send_sound_trigger(asset);
             }
