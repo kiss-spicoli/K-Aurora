@@ -18,6 +18,10 @@
 //! - `plaza`, `plaza-off`: the floor spot alone on the plaza's bare floor
 //!   (no rug), on and with the master switch off, the same view, so the
 //!   pool on a dark floor can be measured.
+//! - `floor-old`, `floor-nocopy`: `floor`, the image saved by its texture's
+//!   id as before items were kept: the light takes the item that may be
+//!   copied, or (`floor-nocopy`: there is none) projects the default circle;
+//! - `goes-out`: the three lights, and the master switch off at frame 900.
 //!
 //! The lights are set for the session only: nothing is saved to the
 //! account's `my_lights.json`, nor to the shared settings.
@@ -28,18 +32,47 @@ use crate::world::my_lights::{MyLight, MyLights, Placement, Spot};
 /// The frame the lights are set on, once the avatar stands on the plaza.
 pub const FRAME: u64 = 300;
 
+/// The frame `goes-out` turns the master switch off on.
+pub const OUT_FRAME: u64 = 900;
+
+/// The demo image's inventory item.
+const IMAGE_ITEM: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0107);
+
+/// The demo image in the agent's inventory, which is read: to copy, but for
+/// `floor-nocopy`.
+pub fn seed(mode: &str, inv: &mut crate::world::inventory::Inventory, agent: Uuid) {
+    use crate::world::inventory::actions;
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
+    let owner_mask = if mode == "floor-nocopy" { actions::TRANSFER } else { actions::COPY };
+    inv.add_items(vec![aurora_net::inventory::InvItem {
+        id: IMAGE_ITEM,
+        parent: inv.root,
+        asset_id: TEX_PROJECTED,
+        name: "Projected quarters (light)".into(),
+        owner: agent,
+        creator: agent,
+        base_mask: actions::FULL,
+        owner_mask,
+        ..Default::default()
+    }]);
+    inv.set_background_idle(true);
+}
+
 /// The scenario's mode, when it is on.
 pub fn mode() -> Option<String> {
     std::env::var("AURORA_DEMO_MY_LIGHTS").ok().filter(|m| !m.is_empty() && m != "0")
 }
 
 /// AURORA_DEMO_MY_LIGHTS_WINDOW=1: the My Lights window opens with the
-/// scenario's first light selected; `edit`: and its handles shown, as
+/// scenario's first light selected; `beacons`: with Show beacons on;
+/// `edit`: and its handles shown, as
 /// Edit in world does; `edit-minimized`: then the window is minimized
 /// (`MINIMIZE_FRAME`), which hides the handles.
 pub fn window() -> Option<bool> {
     match std::env::var("AURORA_DEMO_MY_LIGHTS_WINDOW").ok()?.as_str() {
-        "1" => Some(false),
+        "1" | "beacons" => Some(false),
         "edit" | "edit-minimized" => Some(true),
         _ => None,
     }
@@ -105,6 +138,7 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
     let front = Vec3::new(yaw.cos(), yaw.sin(), 0.0);
     let ground = at + front * 2.0;
     let spot_at = Vec3::new(ground.x, ground.y, floor_at(ground.x, ground.y) + 3.0);
+    let saved_id = matches!(mode, "floor-old" | "floor-nocopy");
     let floor = MyLight {
         name: "Floor".to_owned(),
         radius: 5.0,
@@ -120,7 +154,8 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
             offset: [0.0; 3],
         },
         spot: Some(Spot {
-            texture: Some(TEX_PROJECTED),
+            texture: saved_id.then_some(TEX_PROJECTED),
+            texture_item: (!saved_id).then_some(IMAGE_ITEM),
             aim_fixed: true,
             aim_heading: 0.0,
             aim_elevation: -90.0,
@@ -179,7 +214,7 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
     let lights = match mode {
         "key" => vec![key],
         "rim" => vec![rim],
-        "floor" | "plaza" | "plaza-off" => vec![floor],
+        "floor" | "floor-old" | "floor-nocopy" | "plaza" | "plaza-off" => vec![floor],
         "negative" => vec![key, rim, floor, shade],
         "fogspot" | "fogoff" => vec![beam(1.0)],
         "negfogspot" => vec![beam(crate::world::my_lights::MIN_INTENSITY)],
@@ -194,7 +229,7 @@ pub fn lights(mode: &str, at: Vec3, yaw: f32, region: u64, name: &str, origin: (
     MyLights {
         master: mode != "off" && mode != "plaza-off" && mode != "fogoff",
         only_mine: mode == "only",
-        beacons: false,
+        beacons: std::env::var("AURORA_DEMO_MY_LIGHTS_WINDOW").is_ok_and(|m| m == "beacons"),
         lights,
     }
 }
@@ -229,7 +264,7 @@ pub fn rug(mode: &str, at: Vec3, yaw: f32) -> Option<NetEvent> {
 pub fn single(mode: &str) -> bool {
     matches!(
         mode,
-        "key" | "rim" | "floor" | "negfloor" | "fogspot" | "negfogspot" | "fogoff" | "plaza" | "plaza-off"
+        "key" | "rim" | "floor" | "floor-old" | "floor-nocopy" | "negfloor" | "fogspot" | "negfogspot" | "fogoff" | "plaza" | "plaza-off"
     )
 }
 

@@ -7,6 +7,17 @@ use crate::theme::Palette;
 use crate::ui;
 
 impl App {
+    /// Every frame, before the renderer's settings: the items of lights
+    /// saved with a texture's id, and the reflections drawn again once the
+    /// lights go out, as for the studio lights (`placed_update`).
+    pub(super) fn my_lights_update(&mut self) {
+        self.world.adopt_my_lights_items();
+        let now = self.world.my_lights_reflected();
+        if std::mem::replace(&mut self.my_lights_ui.reflected, now).stale(now) {
+            self.probes.refresh();
+        }
+    }
+
     /// The lights in the world, after what the window or a beacon asked: a
     /// placement switch and "Look at" are carried out whether or not the
     /// beacons and handles are drawn (`draw`).
@@ -38,7 +49,8 @@ impl App {
             self.camera
                 .zoom_to(pose.position, None, &mut self.world.agent, &self.settings.camera);
         }
-        if !draw {
+        // (nor while RLVa holds the scene's light: nothing of them shines)
+        if !draw || self.world.scene_light_held() {
             return;
         }
         self.my_lights_ui.world(
@@ -94,7 +106,9 @@ impl App {
             // viewfinder's dock, whose shutter it must not cover
             let mut room = ctx.content_rect();
             if self.viewfinder_on() {
-                room.max.x -= ui::viewfinder::DOCK_ROOM;
+                // (the dock folds in two columns on a short window)
+                let dock = ui::viewfinder::windows_room(room, self.photo_inventory_facts().button());
+                room.max.x = (room.max.x - ui::viewfinder::DOCK_ROOM).min(dock.max.x);
             }
             ui::layout::set_work_area(ctx, room);
             ui::layout::set_move_area(ctx, room);
