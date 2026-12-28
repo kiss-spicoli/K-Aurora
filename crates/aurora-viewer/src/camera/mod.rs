@@ -580,6 +580,8 @@ pub struct Camera {
     pub roll: f32,
     /// The free camera went to a saved view (`go_to_view`): it ends level.
     free_at_saved_view: bool,
+    /// It did, until `take_levelled` is asked.
+    levelled: bool,
     /// A saved view the avatar's camera went to: its focus point and the
     /// camera's offset from it, as long as nothing moves them
     /// (`shows_saved_view`).
@@ -731,6 +733,7 @@ impl Default for Camera {
             shake: Vec3::ZERO,
             roll: 0.0,
             free_at_saved_view: false,
+            levelled: false,
             saved_view: None,
             track: None,
             rlva_at_min: false,
@@ -1853,7 +1856,14 @@ impl Camera {
             if let Some((_, after)) = &mut self.track {
                 *after = 0.0;
             }
+            self.levelled = true;
         }
+    }
+
+    /// Whether the free camera's end levelled the view since this was last
+    /// asked: a tilt noted elsewhere before is out of date.
+    pub fn take_levelled(&mut self) -> bool {
+        std::mem::take(&mut self.levelled)
     }
 
     /// The avatar's camera stands where a saved view put it, moved by nothing
@@ -5815,6 +5825,7 @@ mod tests {
         settle(&mut cam, &mut w, &s);
         assert!(cam.free().is_none() && cam.focus_on_avatar());
         assert_eq!(cam.roll, 0.0, "the free camera ended");
+        assert!(cam.take_levelled() && !cam.take_levelled());
         // or in the avatar's eyes
         cam.start_free(&mut w.agent, &s);
         cam.go_to_view(eye, forward, roll, &mut w.agent, &s);
@@ -5857,8 +5868,10 @@ mod tests {
         // without a saved view the tilt set by hand stays, as ever
         cam.start_free(&mut w.agent, &s);
         cam.roll = 0.2;
+        cam.take_levelled();
         cam.end_free(&s);
         assert_eq!(cam.roll, 0.2, "a tilt set by hand");
+        assert!(!cam.take_levelled());
 
         // under the Director's track: seen once that lets go
         let (mut cam, mut w, s) = start(false);

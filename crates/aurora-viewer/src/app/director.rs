@@ -216,9 +216,10 @@ impl DirectorState {
             .is_some_and(|(recording, with_track)| recording.failed() || (*with_track && !playing) || !open)
     }
 
-    /// A teleport arrival levelled the camera (`Camera::on_teleport_arrival`):
+    /// A teleport arrival levelled the camera (`Camera::on_teleport_arrival`),
+    /// or the free camera's end after a saved view (`Camera::take_levelled`):
     /// the roll the window gives back when it closes is level too, or
-    /// closing it would tilt the arrived view again.
+    /// closing it would tilt the view again.
     pub(super) fn level_roll_on_close(&mut self) {
         if let Some((_, roll)) = self.before.as_mut() {
             *roll = 0.0;
@@ -731,6 +732,9 @@ impl App {
             self.director.history.observe(&self.director.d, at_rest);
         }
         let open = self.panels.director && self.in_world();
+        if self.camera.take_levelled() {
+            self.director.level_roll_on_close();
+        }
         match (open, self.director.before) {
             (true, None) => {
                 self.director.before = Some((self.settings.camera.fov, self.camera.roll));
