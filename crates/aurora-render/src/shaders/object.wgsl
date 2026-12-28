@@ -2958,11 +2958,15 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
     let r = reflect(-v, n);
     // (and the traced probes' sight of the sky where no reflection probe
     // gives the place's reflection, common.wgsl `screen_sky`)
-    let sky = sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * band_sky_reflected(world_pos) * sky_scale * (0.35 + 0.65 * shadow) * screen_sky(frag);
+    let plain_sky = sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * sky_scale * (0.35 + 0.65 * shadow) * screen_sky(frag);
+    let sky = plain_sky * band_sky_reflected(world_pos);
     // sampleReflectionProbesLegacy: glossy environment at the glossiness mip,
     // legacy environment at the sharpest one
     var gloss_sky = sky;
     var env_sky = sky;
+    // (the glare says how see-through a blended face is: from the environment
+    // without the distance bands, which change colour only)
+    var glare_sky = plain_sky;
     if (probes_on()) {
         // (both in one walk of the probes)
         let both = sample_probes_pair(
@@ -2982,6 +2986,7 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
             let e = both.b;
             if (e.w > 0.0) {
                 env_sky = e.rgb * probe_pass_radiance();
+                glare_sky = both.b_plain * probe_pass_radiance();
             }
         }
     }
@@ -2991,11 +2996,13 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
     if (env > 0.0) {
         let em = mirror_tap(world_pos, r, 1.0);
         env_sky = mix(env_sky, em.rgb, em.a);
+        glare_sky = mix(glare_sky, em.rgb, em.a);
     }
     // sampleReflectionProbesLegacy clamps both: a very bright sky does not
     // wash a shiny face out
     gloss_sky = clamp(legacy_finite3(gloss_sky), vec3<f32>(0.0), vec3<f32>(10.0));
     env_sky = clamp(legacy_finite3(env_sky), vec3<f32>(0.0), vec3<f32>(10.0));
+    glare_sky = clamp(legacy_finite3(glare_sky), vec3<f32>(0.0), vec3<f32>(10.0));
     // with GTAO, the glossy reflection fades in creases as a PBR one
     // (specular_occlusion; its roughness from the glossiness, as the probe
     // level above); the sharp environment is a mirror's lobe, which that
@@ -3004,6 +3011,7 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
     // Light balance's reflection gain, on the reflected surroundings
     let env_plain = env_sky;
     env_sky *= frame.sky_horizon.w;
+    glare_sky *= frame.sky_horizon.w;
     if (spec.a > 0.0) {
         let l = normalize(frame.sun_dir.xyz);
         col += ll_spec(n, v, l, spec.a) * shadow * sun_lin * spec.rgb;
@@ -3028,7 +3036,7 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
         // colour, which a face of full environment would otherwise lose whole
         let gain = frame.sky_horizon.w;
         col = mix(col, select(env_sky, env_plain, gain < 1.0) * env * fresnel * 0.5, env * min(gain, 1.0));
-        legacy_glare += clamp(max(max(env_sky.r, env_sky.g), env_sky.b), 0.0, 1.0) * env;
+        legacy_glare += clamp(max(max(glare_sky.r, glare_sky.g), glare_sky.b), 0.0, 1.0) * env;
     }
     return col;
 }
@@ -3601,8 +3609,10 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     }
     // the wet look's highlights from the local lights, kept by avatar_wet_on:
     // here, once the layer's own share of the lamps is set above (a wet
-    // strand takes its own, not the skin's behind it)
-    m.emissive += avatar_wet_local_light(in);
+    // strand takes its own, not the skin's behind it). They travel with the
+    // emissive and are lamps' light: the distance bands leave them.
+    let wet_lamps = avatar_wet_local_light(in);
+    m.emissive += wet_lamps;
     // Share this calculation across both lighting branches: duplicating its
     // wave/shadow code crashes Apple's Metal pipeline compiler.
     var caustic_light = vec3<f32>(0.0);
@@ -3620,6 +3630,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     var hazed = false;
     if ((rec.flags.x & FLAG_FULLBRIGHT) != 0u) {
         col = m.color.rgb + m.emissive;
+        lamps = wet_lamps;
         // opaque fullbright faces are not hazed on classic skies
         hazed = classic;
     } else if (classic) {
@@ -3658,7 +3669,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         col += snow_glint * sh;
         // (ll_haze scales what it is given by a.atten, then adds its glow)
         own = (local + m.emissive * ll_final_scale()) * a.atten;
-        lamps = local * a.atten;
+        lamps = (local + wet_lamps * ll_final_scale()) * a.atten;
         col = ll_haze(col + caustic_light, a);
         hazed = true;
     } else {
@@ -3690,6 +3701,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             lamps = shade_pbr_local * (1.0 - clamp(m.unlit, 0.0, 1.0)) * (1.0 - clamp(m.legacy_env, 0.0, 1.0)) + local_spec;
             own = m.emissive + lamps;
         }
+        lamps += wet_lamps;
         // the snow's glints on an avatar, in the sun only (avatar_snow_on)
         col += snow_glint * sh + caustic_light;
     }

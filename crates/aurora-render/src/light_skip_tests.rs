@@ -116,7 +116,7 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
     // an ambiance, and no reflection probe unless asked for: the sky's
     // reflection, which the sun's shadow dims
     return ProbePair(vec4<f32>(0.2, 0.3, 0.4, 1.0), select(vec4<f32>(0.0), vec4<f32>(0.6, 0.5, 0.4, 1.0), reflection_probe),
-                     vec3<f32>(0.1));
+                     vec3<f32>(0.1), vec3<f32>(0.6, 0.5, 0.4));
 }
 fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> { return vec4<f32>(0.0); }
 fn band_sky_reflected(surface: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }

@@ -63,6 +63,26 @@ struct ProbeSet {
 };
 // probes: end
 
+// Distance bands of what the probes show, for a lookup whose picture carries
+// the bands itself (rt_reflect.wgsl, a mirror ray that met nothing): while
+// `near.w` is set, `probes_along` gives each probe's radiance the band of
+// where that probe sees, as `probe_band` (common.wgsl) takes it.
+struct ProbeBands {
+    camera: vec4<f32>,
+    edges: vec4<f32>,
+    near: vec4<f32>,
+    mid: vec4<f32>,
+    far: vec4<f32>,
+}
+var<private> probe_bands: ProbeBands;
+
+fn probe_bands_gain(p: vec3<f32>) -> vec3<f32> {
+    let d = distance(p, probe_bands.camera.xyz);
+    let e = probe_bands.edges;
+    let w = vec2<f32>(smoothstep(e.x, e.y, d), smoothstep(e.z, e.w, d));
+    return mix(mix(probe_bands.near.rgb, probe_bands.mid.rgb, w.x), probe_bands.far.rgb, w.y);
+}
+
 // What the probes give at `pos` along `dir`: their radiance at mip `lod`,
 // or with `irradiance` their irradiance, each probe's mixed with `amblit`
 // by its ambiance. `covered` false when no probe covers `pos`.
@@ -154,6 +174,22 @@ fn probes_along(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, ambl
             lit = texel.rgb * share * scale.x * min(scale.x, 1.0);
         } else {
             refcol = textureSampleLevel(probe_tex, probe_sampler, v, slot, lod).rgb * scale.y;
+            if (probe_bands.near.w > 0.5) {
+                // (the default probe sees the sky and the land from afar; an
+                // automatic one what stands at its sphere)
+                var seen = probe_bands.far.rgb;
+                if (i != 0u) {
+                    var at = c + v;
+                    if (!manual) {
+                        let l = c - pos;
+                        let tca = dot(l, dir);
+                        let d2 = dot(l, l) - tca * tca;
+                        at = pos + dir * (tca + sqrt(max(sphere.w * sphere.w - d2, 0.0)));
+                    }
+                    seen = probe_bands_gain(at);
+                }
+                refcol *= seen;
+            }
         }
         if (manual) {
             col1 += refcol * w;
@@ -224,7 +260,10 @@ fn larger_of(p: vec3<f32>, t: vec3<f32>, base: vec3<f32>) -> vec3<f32> {
 // the probes' radiance (`shade_pbr`'s `env`), the sky's (rt_light.wgsl
 // `sky_mirrored`) without probes.
 fn mirrored_at(lit: HitLight, p: vec3<f32>, r: vec3<f32>, roughness: f32) -> vec3<f32> {
-    let sky = sky_mirrored(lit, r, roughness);
+    var sky = sky_mirrored(lit, r, roughness);
+    if (probe_bands.near.w > 0.5) {
+        sky *= probe_bands.far.rgb;
+    }
     if (probe_set.enabled == 0u) {
         return sky;
     }

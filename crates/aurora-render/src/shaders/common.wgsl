@@ -1011,6 +1011,23 @@ fn band_unbanded(surface: vec3<f32>) -> vec3<f32> {
     return vec3<f32>(1.0) / max(band_gain(surface), vec3<f32>(1e-3));
 }
 
+// The sky's own light, always Far: taken before the water's fog, so that
+// under water the void fades into the same fog colour as the things in it,
+// and by what the underside of the water shows of the sky.
+fn band_sky(col: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return col; }
+    return col * frame.band_far.rgb;
+}
+
+// The water's sun glint and glitter over `base` (what the surface reflects and
+// lets through, banded already): held to white first, then given the band, so
+// a dimmed sea has no white sparkles and a brightened one no gray ones. `base`
+// brighter than the band (a lamp behind dimmed water) stays.
+fn band_glint(base: vec3<f32>, glint: vec3<f32>, band: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return base + glint; }
+    return base + min(glint * band, max(band - base, vec3<f32>(0.0)));
+}
+
 // The water's own brightness at its surface, over the bands: the whole water,
 // what shows through it included (waterF.glsl's ks_band_water_gain).
 fn band_water_gain(world_pos: vec3<f32>) -> f32 {
@@ -1213,6 +1230,8 @@ fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, 
     var col1 = vec3<f32>(0.0);
     var lit0 = vec3<f32>(0.0);
     var lit1 = vec3<f32>(0.0);
+    var plain0 = vec3<f32>(0.0);
+    var plain1 = vec3<f32>(0.0);
     var w0 = 0.0;
     var w1 = 0.0;
     var dw1 = 0.0;
@@ -1266,6 +1285,7 @@ fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, 
             w = base * atten;
         }
         var refcol: vec3<f32>;
+        var plain = vec3<f32>(0.0);
         if (irradiance) {
             let texel = textureSampleLevel(probe_irr_tex, probe_sampler, v, i32(p.slot.x), 0.0);
             let irr = texel.rgb * p.params.x;
@@ -1273,21 +1293,26 @@ fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, 
             let lit = irradiance_lit(texel) * p.params.x * min(p.params.x, 1.0) * w;
             if (manual) { lit1 += lit; } else { lit0 += lit; }
         } else {
-            refcol = textureSampleLevel(probe_tex, probe_sampler, v, i32(p.slot.x), lod).rgb * p.params.y * probe_band(i, pos, v, dir);
+            plain = textureSampleLevel(probe_tex, probe_sampler, v, i32(p.slot.x), lod).rgb * p.params.y;
+            refcol = plain * probe_band(i, pos, v, dir);
             if (i == 0u) {
                 refcol = mix(outside.rgb, refcol, outside.a);
+                plain = mix(outside.rgb, plain, outside.a);
             }
         }
         if (manual) {
             col1 += refcol * w;
+            plain1 += plain * w;
             w1 += w;
             dw1 += dw;
         } else {
             col0 += refcol * w;
+            plain0 += plain * w;
             w0 += w;
         }
     }
     walk_lit = probe_mix(lit0, lit1, w0, w1, dw1, sample_automatic).rgb;
+    probe_mixed_plain = probe_mix(plain0, plain1, w0, w1, dw1, sample_automatic).rgb;
     // mix automatic and manual probes
     if (sample_automatic && w0 > 0.0) {
         col0 /= w0;
@@ -1316,6 +1341,8 @@ struct ProbePair {
     // the part of `a`, an irradiance, that comes from what is lit in the
     // place (the sun's bounce, lamps, glow), the rest being the sky's
     lit: vec3<f32>,
+    // `b` without the distance bands (a radiance lookup)
+    b_plain: vec3<f32>,
 }
 
 // The luminance of a linear colour.
@@ -1335,6 +1362,11 @@ fn irradiance_lit(texel: vec4<f32>) -> vec3<f32> {
 var<private> tap_lit: vec3<f32> = vec3<f32>(0.0);
 var<private> walk_lit: vec3<f32> = vec3<f32>(0.0);
 
+// The last `probe_tap`'s radiance, and the last `sample_probes_ex`'s, without
+// the distance bands (`probe_band`).
+var<private> probe_tapped_plain: vec3<f32>;
+var<private> probe_mixed_plain: vec3<f32>;
+
 // A probe's contribution to a lookup, along `v` in its cube (tapRefMap,
 // tapIrradianceMap); `outside` as `default_probe_outside`'s.
 fn probe_tap(i: u32, pos: vec3<f32>, v: vec3<f32>, lookup: ProbeLookup, amblit: vec3<f32>, outside: vec4<f32>) -> vec3<f32> {
@@ -1346,10 +1378,13 @@ fn probe_tap(i: u32, pos: vec3<f32>, v: vec3<f32>, lookup: ProbeLookup, amblit: 
         tap_lit = irradiance_lit(texel) * scale.x * min(scale.x, 1.0);
         return mix(amblit, irr, min(scale.x, 1.0));
     }
-    let rad = textureSampleLevel(probe_tex, probe_sampler, v, slot, lookup.lod).rgb * scale.y * probe_band(i, pos, v, lookup.dir);
+    let plain = textureSampleLevel(probe_tex, probe_sampler, v, slot, lookup.lod).rgb * scale.y;
+    let rad = plain * probe_band(i, pos, v, lookup.dir);
     if (i == 0u) {
+        probe_tapped_plain = mix(outside.rgb, plain, outside.a);
         return mix(outside.rgb, rad, outside.a);
     }
+    probe_tapped_plain = plain;
     return rad;
 }
 
@@ -1463,12 +1498,14 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
         out.lit = walk_lit;
         if (want_b) {
             out.b = sample_probes_ex(pos, b.dir, b.lod, b.irradiance, amblit, !automatic, outside);
+            out.b_plain = probe_mixed_plain;
         }
         return out;
     }
     if (walk == PROBE_WALK_CHECK && probe_tiles_miss(pos, frag)) {
         out.a = vec4<f32>(4.0, 0.0, 4.0, 1.0);
         out.b = out.a;
+        out.b_plain = out.a.rgb;
         return out;
     }
     // the probes of the fragment's sets or, without the sets, the list
@@ -1500,6 +1537,8 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
     var b1 = vec3<f32>(0.0);
     var lit0 = vec3<f32>(0.0);
     var lit1 = vec3<f32>(0.0);
+    var plain0 = vec3<f32>(0.0);
+    var plain1 = vec3<f32>(0.0);
     var w0 = 0.0;
     var w1 = 0.0;
     var dw1 = 0.0;
@@ -1555,19 +1594,23 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
             let ca = probe_tap(i, pos, va, a, amblit, outside) * w;
             let la = tap_lit * w;
             var cb = vec3<f32>(0.0);
+            var plain = vec3<f32>(0.0);
             if (want_b) {
                 cb = probe_tap(i, pos, vb, b, amblit, outside) * w;
+                plain = probe_tapped_plain * w;
             }
             if (manual) {
                 a1 += ca;
                 b1 += cb;
                 lit1 += la;
+                plain1 += plain;
                 w1 += w;
                 dw1 += dw;
             } else {
                 a0 += ca;
                 b0 += cb;
                 lit0 += la;
+                plain0 += plain;
                 w0 += w;
             }
         }
@@ -1576,6 +1619,7 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
     out.lit = probe_mix(lit0, lit1, w0, w1, dw1, sample_automatic).rgb;
     if (want_b) {
         out.b = probe_mix(b0, b1, w0, w1, dw1, sample_automatic);
+        out.b_plain = probe_mix(plain0, plain1, w0, w1, dw1, sample_automatic).rgb;
     }
     return out;
 }
