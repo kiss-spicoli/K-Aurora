@@ -34,10 +34,10 @@ pub mod adapter_choice;
 mod alpha_mask_tests;
 pub mod arena;
 mod aurora_map;
-pub mod bc7;
-mod blend_exact;
 #[cfg(test)]
 mod band_tests;
+pub mod bc7;
+mod blend_exact;
 #[cfg(test)]
 mod blend_exact_tests;
 #[cfg(test)]

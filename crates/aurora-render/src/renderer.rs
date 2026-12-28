@@ -14821,7 +14821,8 @@ impl Backend {
         }
         // and so does its screen-space one
         if let (Some(t), Some(clip_from_world)) = (&self.targets.gtao, self.prev_view_proj) {
-            self.gtao.keep_screen(t, &self.targets.scene_copy, clip_from_world, self.targets.scene_tinted.get());
+            self.gtao
+                .keep_screen(t, &self.targets.scene_copy, clip_from_world, self.targets.scene_tinted.get());
         }
         self.config.width = s.width;
         self.config.height = s.height;
@@ -17629,7 +17630,10 @@ impl Backend {
         let bands_shown = main.band_mid[3] > 1.5;
         // (the readers of last frame's picture take its tint out, not this
         // frame's: `scene_tinted` is set where that picture is copied)
-        let traced_bands = crate::gtao::bands_read([main.band_edges, main.band_near, main.band_mid, main.band_far], self.targets.scene_tinted.get());
+        let traced_bands = crate::gtao::bands_read(
+            [main.band_edges, main.band_near, main.band_mid, main.band_far],
+            self.targets.scene_tinted.get(),
+        );
         let fu_band_water = main.band_water;
         // the lying snow, where the traced rays land (rt_snow.wgsl): what
         // the view's pixels take it from
@@ -18126,8 +18130,18 @@ impl Backend {
             let reproj = lit.reprojection(f.view, crate::gtao::reprojection_from(&now, &before));
             let photo = (f.photo_tile != Mat4::IDENTITY).then(|| photo_part(f.photo_tile));
             let context = f.photo_context == crate::types::PhotoContext::Use;
-            self.gtao
-                .write(&self.queue, t, f.proj, reproj, intensity, frame, normals, photo, context, traced_bands);
+            self.gtao.write(
+                &self.queue,
+                t,
+                f.proj,
+                reproj,
+                intensity,
+                frame,
+                normals,
+                photo,
+                context,
+                traced_bands,
+            );
         } else if self.targets.ao.is_some() {
             let samples = if self.settings.ssao >= 2 { 16.0 } else { 8.0 };
             let u = SsaoU {
@@ -22753,7 +22767,10 @@ impl Backend {
         // Far), times their own. Far's -2 stops left the glow under the
         // mask's threshold and the rays went (demo sunset, 2026-12-10).
         let (rays_gain, rays_sky) = match &f.bands {
-            Some(b) => (b.rays_gain.max(0.0), crate::sun_shafts::band_sky_source(b.far_gain, bands_shown, f.camera_pos.z < camera_water_level)),
+            Some(b) => (
+                b.rays_gain.max(0.0),
+                crate::sun_shafts::band_sky_source(b.far_gain, bands_shown, f.camera_pos.z < camera_water_level),
+            ),
             None => (1.0, (Vec3::ONE, Vec3::ZERO)),
         };
         let debug_view = f.debug_glow || f.debug.shadows || f.debug.ambient_occlusion;

@@ -505,7 +505,10 @@ mod tests {
             // under water the fog carries no Far
             let fog = if shown { own.lerp(tint, 0.4) } else { own };
             let (scale, take) = band_sky_source(far, shown, true);
-            assert!(((fog - take) * scale - own).abs().max_element() < 1e-5, "under water, shown {shown}");
+            assert!(
+                ((fog - take) * scale - own).abs().max_element() < 1e-5,
+                "under water, shown {shown}"
+            );
         }
     }
 }
