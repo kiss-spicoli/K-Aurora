@@ -524,6 +524,8 @@ struct ShaftsParams {
     // rgb what the sky is multiplied by first: the distance bands' Far gain
     // taken back out, so the rays keep their own brightness
     sky: vec4<f32>,
+    // rgb what is taken from the sky before that: Show bands' tint
+    tint: vec4<f32>,
 };
 @group(2) @binding(0) var shafts_depth: texture_depth_2d;
 @group(2) @binding(1) var shafts_src: texture_2d<f32>;
@@ -550,7 +552,8 @@ fn fs_shafts_mask(in: Out) -> @location(0) vec4<f32> {
     if (d > 0.0) {
         return vec4<f32>(0.0, 0.0, 0.0, 1.0);
     }
-    let sky = min(textureSampleLevel(hdr, hdr_sampler, in.uv, 0.0).rgb * shafts.sky.rgb * exposure(), vec3<f32>(shafts.shape.z));
+    let own = max(textureSampleLevel(hdr, hdr_sampler, in.uv, 0.0).rgb - shafts.tint.rgb, vec3<f32>(0.0));
+    let sky = min(own * shafts.sky.rgb * exposure(), vec3<f32>(shafts.shape.z));
     // the glow around the light, not the whole sky: what passes the
     // threshold, in the sky's own colour
     let lit = max(sky.r, max(sky.g, sky.b));

@@ -90,6 +90,10 @@ fn band_gain(uv: vec2<f32>) -> vec3<f32> {
         }
     }
     if (far < 0.0) {
+        // (under water the void is the water's fog, which takes no band)
+        if (p.water.w < 0.0) {
+            return vec3<f32>(1.0);
+        }
         return p.band_far.rgb;
     }
     let e = p.band_edges;

@@ -725,7 +725,11 @@ fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
         // not. Here it brings that image itself, to be averaged with the
         // hits of the frames before.
         if (now.a <= 0.0 && frames > 1.0) {
+            // (in the bands of what it shows, as the hits are)
+            probe_bands = ProbeBands(params.camera, params.band_edges,
+                vec4<f32>(params.band_near.rgb, params.band_mid.w), params.band_mid, params.band_far);
             now = vec4<f32>(mirrored_at(params.lit, world, r, 0.0), 1.0);
+            probe_bands = ProbeBands();
         }
         let kept = mirror_kept(back);
         if (now.a > 0.0 && kept.a > 0.0) {

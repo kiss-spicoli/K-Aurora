@@ -459,7 +459,15 @@ fn unband(light: vec3<f32>, d: f32) -> vec3<f32> {
     let e = params.band_edges;
     let w = vec2<f32>(smoothstep(e.x, e.y, d), smoothstep(e.z, e.w, d));
     let gain = mix(mix(params.band_near.rgb, params.band_mid.rgb, w.x), params.band_far.rgb, w.y);
-    return light / max(gain, vec3<f32>(0.0625));
+    var own = light;
+    // Show bands: what is read was tinted (common.wgsl `band_shown`), and
+    // the tint is no light
+    if (params.band_mid.w > 1.5) {
+        let tint = mix(vec3<f32>(1.0, 0.32, 0.01), vec3<f32>(0.03, 0.21, 1.0), w.y);
+        let k = 0.4 * max(w.x, w.y);
+        own = max(light - tint * k, vec3<f32>(0.0)) / (1.0 - k);
+    }
+    return own / max(gain, vec3<f32>(0.0625));
 }
 
 fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {

@@ -1567,6 +1567,9 @@ struct ReflTarget {
 }
 
 struct Targets {
+    /// `scene_copy` holds a picture drawn with Show bands' tint: what reads
+    /// it takes the tint back out (`gtao::bands_read`).
+    scene_tinted: std::cell::Cell<bool>,
     color_msaa: Option<wgpu::TextureView>,
     color_tex: wgpu::Texture,
     color: wgpu::TextureView,
@@ -10996,6 +10999,7 @@ impl Backend {
             ],
         });
         let targets = Targets {
+            scene_tinted: Default::default(),
             color_msaa,
             color_tex,
             color,
@@ -14813,11 +14817,11 @@ impl Backend {
         // the view's last lit frame outlives its targets: the photo's
         // traced indirect light reads it
         if let (Some(rt), Some(t)) = (&mut self.rt, &self.targets.rt) {
-            rt.hold_screen(t, &self.targets.scene_copy, &self.targets.depth_ss);
+            rt.hold_screen(t, &self.targets.scene_copy, &self.targets.depth_ss, self.targets.scene_tinted.get());
         }
         // and so does its screen-space one
         if let (Some(t), Some(clip_from_world)) = (&self.targets.gtao, self.prev_view_proj) {
-            self.gtao.keep_screen(t, &self.targets.scene_copy, clip_from_world);
+            self.gtao.keep_screen(t, &self.targets.scene_copy, clip_from_world, self.targets.scene_tinted.get());
         }
         self.config.width = s.width;
         self.config.height = s.height;
@@ -17210,6 +17214,11 @@ impl Backend {
             let mut air = self.frame_uniforms(&rf, view, None, &cascades, &splits);
             air.misc = [0.0, 0.0, 0.0, 1.0];
             air.clip_plane = [0.0, 0.0, 1.0, -f.water_height];
+            // Distance bands: the world above the water, seen from under it
+            if let Some(bands) = &f.bands {
+                [air.band_edges, air.band_mid, air.band_far, air.band_water, air.band_near] = bands.uniform(false);
+                air.band_origin = main.band_origin;
+            }
             paths |= paths_used(&air);
             self.queue.write_buffer(&self.refl_buffers[7], 0, bytemuck::bytes_of(&air));
         }
@@ -17617,7 +17626,10 @@ impl Backend {
         let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1]);
         // the distance bands, for the reflected hits the view does not show
         // (rt_reflect.wgsl `hit_band`)
-        let traced_bands = [main.band_edges, main.band_near, main.band_mid, main.band_far];
+        let bands_shown = main.band_mid[3] > 1.5;
+        // (the readers of last frame's picture take its tint out, not this
+        // frame's: `scene_tinted` is set where that picture is copied)
+        let traced_bands = crate::gtao::bands_read([main.band_edges, main.band_near, main.band_mid, main.band_far], self.targets.scene_tinted.get());
         let fu_band_water = main.band_water;
         // the lying snow, where the traced rays land (rt_snow.wgsl): what
         // the view's pixels take it from
@@ -21425,6 +21437,7 @@ impl Backend {
             },
             size,
         );
+        self.targets.scene_tinted.set(bands_shown);
         // the traced reflections, in SSR's place: they read the copy where
         // the view sees what they hit
         let rt_reflect = self.settings.ssr && self.rt_now && self.pipelines.ssr_rt.is_some();
@@ -22740,8 +22753,8 @@ impl Backend {
         // Far), times their own. Far's -2 stops left the glow under the
         // mask's threshold and the rays went (demo sunset, 2026-12-10).
         let (rays_gain, rays_sky) = match &f.bands {
-            Some(b) => (b.rays_gain.max(0.0), Vec3::ONE / b.far_gain.max(Vec3::splat(1e-3))),
-            None => (1.0, Vec3::ONE),
+            Some(b) => (b.rays_gain.max(0.0), crate::sun_shafts::band_sky_source(b.far_gain, bands_shown, f.camera_pos.z < camera_water_level)),
+            None => (1.0, (Vec3::ONE, Vec3::ZERO)),
         };
         let debug_view = f.debug_glow || f.debug.shadows || f.debug.ambient_occlusion;
         if shafts > 0.0 && !debug_view && !f.cutout && f.photo_tile == Mat4::IDENTITY {

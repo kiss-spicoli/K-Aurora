@@ -37,6 +37,8 @@ mod aurora_map;
 pub mod bc7;
 mod blend_exact;
 #[cfg(test)]
+mod band_tests;
+#[cfg(test)]
 mod blend_exact_tests;
 #[cfg(test)]
 mod blend_tests;
