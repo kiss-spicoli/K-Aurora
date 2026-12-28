@@ -34,6 +34,8 @@ pub mod adapter_choice;
 mod alpha_mask_tests;
 pub mod arena;
 mod aurora_map;
+#[cfg(test)]
+mod band_tests;
 pub mod bc7;
 mod blend_exact;
 #[cfg(test)]

@@ -560,8 +560,21 @@ pub(crate) fn mip_count(w: u32, h: u32) -> u32 {
     (32 - w.max(h).max(1).leading_zeros()).min(MIP_LEVELS)
 }
 
+/// The distance bands' constants for a pass that reads a drawn picture back:
+/// Mid's w 2 where that picture carries Show bands' tint, 1 where it does
+/// not, 0 with the bands off. The picture decides, not the setting: a photo
+/// or a film frame has no tint, but may read the view's picture, which has.
+pub(crate) fn bands_read(mut bands: [[f32; 4]; 4], tinted: bool) -> [[f32; 4]; 4] {
+    if bands[2][3] > 0.5 {
+        bands[2][3] = if tinted { 2.0 } else { 1.0 };
+    }
+    bands
+}
+
 /// The view's last lit frame, kept through a photo (`Gtao::keep_screen`).
 struct KeptScreen {
+    /// It carries Show bands' tint.
+    tinted: bool,
     view: wgpu::TextureView,
     clip_from_world: Mat4,
 }
@@ -1206,9 +1219,10 @@ impl Gtao {
     /// photo counts (its tiles follow one another with no frame of the view
     /// between them); nothing is kept unless the view's frame, drawn with
     /// `t`, had the indirect light's targets.
-    pub(crate) fn keep_screen(&mut self, t: &Targets, scene_copy: &wgpu::TextureView, clip_from_world: Mat4) {
+    pub(crate) fn keep_screen(&mut self, t: &Targets, scene_copy: &wgpu::TextureView, clip_from_world: Mat4, tinted: bool) {
         if self.kept.is_none() && t.drawn && t.indirect.is_some() {
             self.kept = Some(KeptScreen {
+                tinted,
                 view: scene_copy.clone(),
                 clip_from_world,
             });
@@ -1275,7 +1289,9 @@ impl Gtao {
         if context && t.context {
             u.context[0] = 1.0;
         }
-        u.bands = bands;
+        // (`lit` leaves `main_kept` only on a frame that reads the kept view)
+        let kept = t.indirect.as_ref().and_then(|il| il.main_kept.as_ref()).and(self.kept.as_ref());
+        u.bands = kept.map_or(bands, |k| bands_read(bands, k.tinted));
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
     }
 

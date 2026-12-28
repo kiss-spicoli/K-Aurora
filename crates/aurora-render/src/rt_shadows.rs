@@ -5993,6 +5993,8 @@ pub(crate) fn put(
 /// The view's last lit frame, kept through a photo for the hits of its
 /// indirect light and of the view's next frame (`RtShadows::hold_screen`).
 struct HeldScreen {
+    /// The view carries Show bands' tint.
+    tinted: bool,
     view: wgpu::TextureView,
     /// The depth it was drawn with: what it shows of a hit is told by it,
     /// the same in every tile of a photo.
@@ -8739,12 +8741,13 @@ impl RtShadows {
     /// counts (its tiles and faces follow one another with no frame of the
     /// view between them); nothing is kept unless the indirect light was
     /// traced into `t` last frame, which is when that view is known.
-    pub(crate) fn hold_screen(&mut self, t: &Targets, scene_copy: &wgpu::TextureView, depth: &wgpu::TextureView) {
+    pub(crate) fn hold_screen(&mut self, t: &Targets, scene_copy: &wgpu::TextureView, depth: &wgpu::TextureView, tinted: bool) {
         if let Some(g) = self.gi.as_mut()
             && g.screen.is_none()
             && g.history_for == Some(t.serial)
         {
             g.screen = Some(HeldScreen {
+                tinted,
                 view: scene_copy.clone(),
                 depth: depth.clone(),
                 clip_from_world: g.prev_clip_from_world,
@@ -8879,6 +8882,10 @@ impl RtShadows {
             (None, true) => (scene_copy, None, g.prev_clip_from_world, None),
             (_, false) => (scene_copy, None, g.prev_clip_from_world, Some(t.size)),
         };
+        let unband = match (&g.screen, round.still() || !valid) {
+            (Some(s), true) => crate::gtao::bands_read(light.unband, s.tinted),
+            _ => light.unband,
+        };
         let history_frames = gi_history_frames(g.frame_seconds);
         let changed = g.changes.update(
             point_lights,
@@ -8893,7 +8900,7 @@ impl RtShadows {
             fibers.copy_from_slice(&self.fibers);
         }
         let u = GiU {
-            bands: light.unband,
+            bands: unband,
             band_light: light.band_light,
             clip_from_world: light.clip_from_world.to_cols_array_2d(),
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
