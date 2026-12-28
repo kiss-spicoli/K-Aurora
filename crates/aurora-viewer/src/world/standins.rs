@@ -2159,6 +2159,26 @@ mod tests {
     }
 
     #[test]
+    fn the_last_save_tries_a_failed_outfit_without_waiting() {
+        let (accounts, _, file, id, _) = kept_on_disk(&mut outfits::Keeper::with(key(1), true));
+        let (folder, cache) = (file.parent().and_then(Path::parent).expect("folder"), accounts.join("cache"));
+        let worn = [outfits::Keeper::with(key(1), true).read(folder, &cache, id).expect("read")];
+        // a file where the folder should be: the write fails
+        let blocked = accounts.join("blocked");
+        std::fs::write(&blocked, b"").expect("blocked");
+        let mut keeper = outfits::Keeper::with(key(1), true);
+        keeper.keep(&blocked, &cache, &worn);
+        std::fs::remove_file(&blocked).expect("unblocked");
+        keeper.keep(&blocked, &cache, &worn);
+        assert!(!blocked.exists(), "waits before trying again");
+        assert!(keeper.try_again());
+        keeper.keep(&blocked, &cache, &worn);
+        assert!(blocked.join(id.to_string()).is_dir());
+        assert!(!keeper.try_again());
+        let _ = std::fs::remove_dir_all(accounts);
+    }
+
+    #[test]
     fn a_duplicate_of_one_that_does_not_open_shares_its_outfit_and_keeps_it() {
         let (accounts, _, file, id, saved) = kept_on_disk(&mut outfits::Keeper::with(key(1), true));
         let (folder, cache) = (file.parent().and_then(Path::parent).expect("folder"), accounts.join("cache"));

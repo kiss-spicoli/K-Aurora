@@ -2535,7 +2535,7 @@ impl App {
             skin,
             palette,
             net,
-            standins: Default::default(),
+            standins: standins::StandInSession::new(),
             gfx: None,
             fullscreen_restore: None,
             fullscreen_applied: false,

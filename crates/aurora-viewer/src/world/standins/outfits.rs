@@ -141,6 +141,7 @@ impl Keeper {
                 match write(&dir, outfit, &key) {
                     Ok(()) => {
                         self.written.insert(outfit.id);
+                        self.failed.remove(&outfit.id);
                     }
                     Err(e) => {
                         log::warn!("outfit of a stand-in not saved: {e}");

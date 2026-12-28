@@ -98,8 +98,9 @@ pub(super) struct StandInSession {
     waiting_said: bool,
     /// Their outfits on disk.
     outfits: outfits::Keeper,
-    /// The plain outfit files of earlier builds have been sealed (once a run).
-    sealed: bool,
+    /// The sealing of earlier builds' plain outfit files, started with the
+    /// viewer; taken once waited for.
+    sealing: Option<std::thread::JoinHandle<()>>,
     /// Said this login that outfits are not saved.
     unsaved_said: bool,
     /// A right click the scenario asks for (pixels).
@@ -131,6 +132,23 @@ pub(super) struct StandInSession {
     demo: Demo,
     /// Poses loaded onto them, and what their held ones draw.
     poses: crate::ik_edit::poser::StandInPoses,
+}
+
+impl StandInSession {
+    /// Once a run, and off the frame thread: the outfit files earlier builds
+    /// left plain are sealed. A login takes far longer than the pass, so
+    /// that it is over before any stand-in is brought in.
+    pub(super) fn new() -> Self {
+        let sealing = std::thread::Builder::new()
+            .name("standin-seal".into())
+            .spawn(|| outfits::seal_all(&crate::settings::accounts_dir(), crate::cache::key(), crate::cache::key_kept()))
+            .map_err(|e| log::warn!("outfits of stand-ins not sealed: {e}"))
+            .ok();
+        Self {
+            sealing,
+            ..Default::default()
+        }
+    }
 }
 
 #[derive(Default)]
@@ -1247,8 +1265,8 @@ impl App {
         self.standins.outfits = outfits::Keeper::default();
         self.standins.unsaved_said = false;
         // before any outfit is read
-        if !std::mem::replace(&mut self.standins.sealed, true) {
-            outfits::seal_all(&crate::settings::accounts_dir(), crate::cache::key(), crate::cache::key_kept());
+        if self.standins.sealing.take().is_some_and(|pass| pass.join().is_err()) {
+            log::warn!("outfits of stand-ins: the sealing stopped short");
         }
         let mut kept = Saved::default();
         if self.standin_persists() {
