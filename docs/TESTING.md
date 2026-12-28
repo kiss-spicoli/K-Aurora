@@ -12213,7 +12213,9 @@ Viewer's upload window.
   2230. The log gives the file and the view each time: level once the free
   camera has ended, tilted as the file whenever restored. The camera glides for
   up to a second: run it with `AURORA_FPS_LIMIT=60` or less. Stills:
-  `AURORA_CAPTURE_FRAMES=750,870,990,1110,1370,1530,1650,1770,2070`.
+  `AURORA_CAPTURE_FRAMES=750,870,990,1110,1370,1530,1650,1770,2070`. None of
+  the three launches saves settings: their lens, draw distance and photo
+  window end with them.
 - **`AURORA_DEMO_SCENES=files`** (`app/scenes.rs`), a launch after `=1`: the
   panel that says what a Scene file holds (660 to 760), then "Demo view" saved
   to a file in the demo's folder, deleted, loaded twice (the second load gets

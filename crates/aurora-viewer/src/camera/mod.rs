@@ -580,10 +580,12 @@ pub struct Camera {
     pub roll: f32,
     /// The tilt a saved view gave the free camera (`go_to_view`).
     free_view_roll: Option<f32>,
-    /// A saved view the avatar's camera went to: its focus point, the
-    /// camera's offset from it and its tilt. It shows as long as nothing
-    /// moves them (`shown_saved_view`).
-    saved_view: Option<(Vec3, Vec3, f32)>,
+    /// The tilt of the avatar's camera when the free camera started.
+    roll_under_free: f32,
+    /// A saved view the avatar's camera went to: its focus point and the
+    /// camera's offset from it, as long as nothing moves them
+    /// (`shows_saved_view`).
+    saved_view: Option<(Vec3, Vec3)>,
     /// A view imposed for one frame (a face of the 360° snapshot,
     /// `app/capture_360.rs`): the eye where the camera is, the view along
     /// `forward` with `up`, `fov_y` high; nothing else of the camera moves,
@@ -731,6 +733,7 @@ impl Default for Camera {
             shake: Vec3::ZERO,
             roll: 0.0,
             free_view_roll: None,
+            roll_under_free: 0.0,
             saved_view: None,
             track: None,
             rlva_at_min: false,
@@ -1835,7 +1838,7 @@ impl Camera {
             }
             None => {
                 self.set_view(eye, at, agent, s);
-                self.saved_view = Some((self.focus_target, self.focus_offset_target, roll));
+                self.saved_view = Some((self.focus_target, self.focus_offset_target));
             }
         }
         self.roll = roll;
@@ -1845,14 +1848,20 @@ impl Camera {
         }
     }
 
-    /// The free camera ends: the tilt a saved view gave it goes with it, for
-    /// the level view of the avatar or for a saved view that shows again; one
-    /// the user has set since, by hand or in the photo mode, stays.
+    /// The tilt set on purpose: no saved view's comes or goes after it.
+    pub fn set_roll(&mut self, roll: f32) {
+        self.roll = roll;
+        self.free_view_roll = None;
+    }
+
+    /// The free camera ends: the tilt a saved view gave it goes with it, and
+    /// the avatar's camera has the one it had before; one the user has set
+    /// since, by hand or in the photo mode, stays.
     fn drop_free_view_roll(&mut self) {
         let Some(given) = self.free_view_roll.take().filter(|_| self.free.is_some()) else {
             return;
         };
-        let under = self.shown_saved_view().unwrap_or(0.0);
+        let under = self.roll_under_free;
         if self.roll == given {
             self.roll = under;
         }
@@ -1862,12 +1871,10 @@ impl Camera {
     }
 
     /// The avatar's camera stands where a saved view put it, moved by nothing
-    /// since: the tilt of that view. It may have been taken by the flycam or
-    /// the free camera, which the ground does not stop.
-    fn shown_saved_view(&self) -> Option<f32> {
-        let (focus, offset, roll) = self.saved_view?;
-        let shows = !self.focus_on_avatar && !self.mouselook() && (focus, offset) == (self.focus_target, self.focus_offset_target);
-        shows.then_some(roll)
+    /// since. It may have been taken by the flycam or the free camera, which
+    /// the ground does not stop.
+    fn shows_saved_view(&self) -> bool {
+        !self.focus_on_avatar && !self.mouselook() && self.saved_view == Some((self.focus_target, self.focus_offset_target))
     }
 
     /// On toggle-off the normal camera takes the exact view back, still
@@ -1910,6 +1917,8 @@ impl Camera {
         }
         self.free = Some(FreeCamera::from_view(self.position, self.target));
         self.free_view_roll = None;
+        // (while the Director's track has the view, `roll` is its pose's)
+        self.roll_under_free = self.track.map_or(self.roll, |(_, after)| after);
     }
 
     /// Back to the avatar, gliding from where the free camera was.
@@ -2021,7 +2030,7 @@ impl Camera {
         if let Some(f) = &mut self.focus_geom {
             f.position += delta;
         }
-        if let Some((focus, ..)) = &mut self.saved_view {
+        if let Some((focus, _)) = &mut self.saved_view {
             *focus += delta;
         }
         // a 360° capture crossing a border goes on from the same place
@@ -3487,7 +3496,7 @@ impl Camera {
         // not underground (getCameraMinOffGround)
         let min_off_ground = if self.mouselook() {
             0.0
-        } else if s.disable_constraints || self.shown_saved_view().is_some() {
+        } else if s.disable_constraints || self.shows_saved_view() {
             -1000.0
         } else {
             0.5
@@ -5841,12 +5850,23 @@ mod tests {
         assert_eq!(cam.roll, 0.3, "the view under the free camera");
         cam.handle_reset_view(&mut w.agent, &s);
         settle(&mut cam, &mut w, &s);
-        // a level one leaves no older tilt behind, nor the track's
-        cam.roll = 0.3;
+        // one levelled since is not tilted again
+        cam.go_to_view(eye, forward, 0.3, &mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        cam.set_roll(0.0);
+        cam.start_free(&mut w.agent, &s);
+        cam.go_to_view(eye + Vec3::X, forward, roll, &mut w.agent, &s);
+        cam.end_free(&s);
+        assert_eq!(cam.roll, 0.0, "levelled before the flight");
+        cam.set_roll(0.3);
         cam.start_free(&mut w.agent, &s);
         cam.go_to_view(eye, forward, 0.0, &mut w.agent, &s);
+        cam.set_roll(0.0);
         cam.end_free(&s);
-        assert_eq!(cam.roll, 0.0, "a level view");
+        assert_eq!(cam.roll, 0.0, "levelled in the flight");
+        cam.handle_reset_view(&mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        // nor given the tilt of the Director's track
         cam.start_free(&mut w.agent, &s);
         cam.set_track_view(Some(track::Pose::from_angles(Vec3::ZERO, 0.0, 0.0, 0.4, 1.0)));
         settle(&mut cam, &mut w, &s);
@@ -7847,7 +7867,7 @@ mod tests {
             // over a region border too
             let delta = Vec3::new(256.0, 0.0, 0.0);
             camera.shift(delta);
-            assert!(camera.shown_saved_view().is_some());
+            assert!(camera.shows_saved_view());
             camera.shift(-delta);
             camera.orbit_drag(120.0, 0.0, 1.0, &mut world.agent);
             settle(&mut camera, &mut world, &settings);

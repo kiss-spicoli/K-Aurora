@@ -151,7 +151,7 @@ impl App {
                     self.camera.roll += delta;
                 }
             }
-            ControlAction::LevelRoll => self.camera.roll = 0.0,
+            ControlAction::LevelRoll => self.camera.set_roll(0.0),
             ControlAction::Zoom(fraction) => self.camera.set_zoom_fraction(fraction),
             ControlAction::Mouselook => self.toggle_mouselook(),
             ControlAction::ObjectView => self.object_view = !self.object_view,

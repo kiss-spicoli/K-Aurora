@@ -1249,8 +1249,6 @@ pub struct App {
     debug_settings_ui: ui::debug_settings::DebugSettingsUi,
     camera_position_ui: ui::camera_position::CameraPositionUi,
     scenes_ui: ui::scenes::ScenesUi,
-    /// AURORA_DEMO_SCENES: the lens to put back.
-    demo_own_lens: Option<f32>,
     scene_store: crate::scenes::Store,
     debug_settings_demo_done: bool,
     /// Phototools (the toolbar's `phototools`).
@@ -2871,7 +2869,6 @@ impl App {
             debug_settings_ui: Default::default(),
             camera_position_ui: Default::default(),
             scenes_ui: Default::default(),
-            demo_own_lens: None,
             scene_store: Default::default(),
             debug_settings_demo_done: false,
             phototools_ui: Default::default(),
@@ -9218,7 +9215,6 @@ impl App {
         // the system gives no save thread, as the saves' wait does)
         let saves_wait = Duration::from_secs(5);
         let spent = self.settle_safe_graphics_before_exit(saves_wait);
-        self.scenes_demo_lens_back();
         self.settings.save();
         // the copies of the script editors closed just before (ui/scripts/backup.rs)
         self.script_editors.back_up_before_exit();
