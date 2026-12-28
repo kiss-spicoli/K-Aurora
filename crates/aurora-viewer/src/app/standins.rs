@@ -1189,7 +1189,7 @@ impl App {
     pub(super) fn end_standin_session(&mut self) {
         let adopted = self.world.release_standin().is_some();
         self.standin_restore();
-        if adopted {
+        if self.standins.outfits.try_again() || adopted {
             self.standin_save();
         }
     }

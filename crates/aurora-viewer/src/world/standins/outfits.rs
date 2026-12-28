@@ -98,6 +98,13 @@ impl Keeper {
         }
     }
 
+    /// The last save of a session does not wait: true when a write was.
+    pub fn try_again(&mut self) -> bool {
+        let waiting = !self.failed.is_empty();
+        self.failed.clear();
+        waiting
+    }
+
     /// The list as it may be written: it names only outfits that are on disk.
     /// One that could not be written leaves the stand-in with the one it had.
     pub fn name(&mut self, list: &mut Saved) {
