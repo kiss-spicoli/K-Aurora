@@ -1761,7 +1761,11 @@ mod tests {
         };
         let (west, east) = (from(-Vec3::X), from(Vec3::X));
         assert_eq!((seen(&west), seen(&east)), (vec![near_key], vec![far_key]), "the view's");
-        assert_eq!((probe(&west, 64.0), probe(&east, 64.0)), (vec![near_key], vec![near_key]), "the probe's");
+        assert_eq!(
+            (probe(&west, 64.0), probe(&east, 64.0)),
+            (vec![near_key], vec![near_key]),
+            "the probe's"
+        );
         let away = LightView {
             eye: Vec3::new(240.0, 100.0, 25.0),
             range: 64.0,
@@ -1823,7 +1827,9 @@ mod tests {
         assert_eq!(held(&scene), Default::default(), "the stage starts with none");
         scene.spot_shadows.lights = vec![k(usize::MAX - 1)];
         scene.spot_shadows.fade = vec![0.5];
-        scene.light_textures.insert(LightKey::Object(usize::MAX - 1), (Uuid::from_u128(6), 8));
+        scene
+            .light_textures
+            .insert(LightKey::Object(usize::MAX - 1), (Uuid::from_u128(6), 8));
         let stage = held(&scene);
         scene.light_stage(true);
         assert_eq!(held(&scene), stage, "still open");

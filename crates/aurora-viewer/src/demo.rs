@@ -10691,7 +10691,10 @@ pub fn sun_override() -> Option<Vec3> {
     static SUN: std::sync::OnceLock<Option<Vec3>> = std::sync::OnceLock::new();
     *SUN.get_or_init(|| match std::env::var("AURORA_DEMO_SUN").ok() {
         Some(v) => parse_sun(&v),
-        None => fog::sun().or_else(light_pillars::sun).or_else(soft_shadows::sun).or_else(my_lights::sun),
+        None => fog::sun()
+            .or_else(light_pillars::sun)
+            .or_else(soft_shadows::sun)
+            .or_else(my_lights::sun),
     })
 }
 
