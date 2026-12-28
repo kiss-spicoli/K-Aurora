@@ -497,7 +497,7 @@ impl App {
     /// back by Escape and by walking, and is moved there from mouselook and in
     /// the photo mode, on the free camera and off it.
     fn scenes_restore_demo(&mut self, size: (u32, u32)) {
-        // a setting that differs from the Scene's, in memory only
+        // a setting that differs from the Scene's, for this launch alone
         const OWN: f32 = 200.0;
         let restore = |app: &mut App| {
             let found = app.scene_store.entries().iter().find(|e| e.scene.name == "Demo view");
@@ -523,13 +523,12 @@ impl App {
                 self.panels.scenes = true;
             }
             640 => {
-                self.demo_own_view = Some((self.settings.camera.fov, self.settings.draw_distance));
-                self.settings.draw_distance = OWN;
-                // (the full-screen viewfinder hides every window)
-                self.demo_own_photo = Some(std::mem::replace(
-                    &mut self.settings.photo_window,
-                    crate::settings::PhotoWindowStyle::Panel,
-                ));
+                self.demo_own_lens = Some(self.settings.camera.fov);
+                self.settings.for_this_launch(|s| {
+                    s.draw_distance = OWN;
+                    // (the full-screen viewfinder hides every window)
+                    s.photo_window = crate::settings::PhotoWindowStyle::Panel;
+                });
                 // so that restoring moves and turns the camera, not only
                 // its lens
                 self.switch_camera_view(crate::camera::CameraPreset::Front);
@@ -601,7 +600,8 @@ impl App {
             2111 => key(self, Escape, false),
             2220 => {
                 self.log_demo_view("photo mode closed, after Escape", size);
-                self.scenes_demo_view_back();
+                self.scenes_demo_lens_back();
+                self.switch_camera_view(crate::camera::CameraPreset::Rear);
             }
             2230 => {
                 log::info!("demo scenes: quitting");
@@ -611,15 +611,10 @@ impl App {
         }
     }
 
-    /// The demo's settings as it found them.
-    fn scenes_demo_view_back(&mut self) {
-        self.switch_camera_view(crate::camera::CameraPreset::Rear);
-        if let Some((fov, draw_distance)) = self.demo_own_view.take() {
+    /// The demo's lens as it found it, at its end and at any exit before.
+    pub(super) fn scenes_demo_lens_back(&mut self) {
+        if let Some(fov) = self.demo_own_lens.take() {
             self.settings.camera.fov = fov;
-            self.settings.draw_distance = draw_distance;
-        }
-        if let Some(style) = self.demo_own_photo.take() {
-            self.settings.photo_window = style;
         }
     }
 
@@ -675,9 +670,9 @@ impl App {
             820 | 860 => self.scene_take_in(scenes::from_file(&path).map(Box::new)),
             900 => self.log_demo_scenes("after two loads"),
             920 => {
-                self.demo_own_view = Some((self.settings.camera.fov, self.settings.draw_distance));
+                self.demo_own_lens = Some(self.settings.camera.fov);
                 // another one than the file's, which must not come with it
-                self.settings.draw_distance = 200.0;
+                self.settings.for_this_launch(|s| s.draw_distance = 200.0);
                 self.switch_camera_view(crate::camera::CameraPreset::Front);
             }
             1040 => match file_of(self, KEPT) {
@@ -686,7 +681,8 @@ impl App {
             },
             1160 => self.log_demo_view("restored from the file", size),
             1200 => {
-                self.scenes_demo_view_back();
+                self.scenes_demo_lens_back();
+                self.switch_camera_view(crate::camera::CameraPreset::Rear);
                 // the demo's folder as the =1 launch left it
                 if let Some(file) = file_of(self, TAKEN) {
                     self.scenes_action(Action::Delete { file }, size);
