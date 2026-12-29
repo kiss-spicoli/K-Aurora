@@ -15,6 +15,16 @@ const REFERENCE: &str = include_str!("reference.json");
 /// A sun or ambient gain stays in this range.
 pub const GAIN_RANGE: std::ops::RangeInclusive<f32> = 0.0..=3.0;
 
+/// "Light balance"'s gains of sunlight, ambient light and reflections as
+/// drawn: within their range, and none while @setenv holds the environment
+/// (`held`), as the distances.
+pub fn drawn_gains(set: [f32; 3], held: bool) -> [f32; 3] {
+    if held {
+        return [1.0; 3];
+    }
+    set.map(|gain| gain.clamp(0.0, *GAIN_RANGE.end()))
+}
+
 macro_rules! look_fields {
     ($($field:ident),* $(,)?) => {
         /// The settings a look holds.
@@ -396,6 +406,12 @@ pub fn contrast_stops(sun: f32, ambient: f32) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn light_balance_is_held_with_the_environment() {
+        assert_eq!(super::drawn_gains([2.0, 0.5, 9.0], false), [2.0, 0.5, *super::GAIN_RANGE.end()]);
+        assert_eq!(super::drawn_gains([2.0, 0.5, 3.0], true), [1.0; 3]);
+    }
 
     #[test]
     fn the_reference_is_complete_and_valid() {

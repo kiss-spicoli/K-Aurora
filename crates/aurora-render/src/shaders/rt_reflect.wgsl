@@ -90,7 +90,34 @@ struct Params {
     band_near: vec4<f32>,
     band_mid: vec4<f32>,
     band_far: vec4<f32>,
+    // Sun [0..3] and received indirect light [3..6] by distance, Near, Mid,
+    // Far (common.wgsl `frame.band_light`); [0].w 0: neither differs.
+    band_light: array<vec4<f32>, 6>,
 };
+// The hit's light as the view has it at the distance of `p` (common.wgsl
+// `frame.band_light`): the sun and the sky's ambient of that distance.
+fn hit_light_at(p: vec3<f32>) -> HitLight {
+    var lit = params.lit;
+    if (params.band_light[0].w > 0.5) {
+        let sun = hit_band_light(0u, p);
+        let amb = hit_band_light(3u, p);
+        lit.sun_color = vec4<f32>(lit.sun_color.rgb * sun, lit.sun_color.w);
+        lit.sunlit = vec4<f32>(lit.sunlit.rgb * pow(sun, vec3<f32>(1.0 / 2.2)), lit.sunlit.w);
+        lit.amblit = vec4<f32>(lit.amblit.rgb * pow(amb, vec3<f32>(1.0 / 2.2)), lit.amblit.w);
+    }
+    return lit;
+}
+
+fn hit_band_light(first: u32, p: vec3<f32>) -> vec3<f32> {
+    if (params.band_light[0].w < 0.5) {
+        return vec3<f32>(1.0);
+    }
+    let e = params.band_edges;
+    let d = distance(p, params.camera.xyz);
+    return mix(mix(params.band_light[first].rgb, params.band_light[first + 1u].rgb, smoothstep(e.x, e.y, d)),
+               params.band_light[first + 2u].rgb, smoothstep(e.z, e.w, d));
+}
+
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
@@ -479,20 +506,23 @@ fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, material: f3
     }
     let open = sky_reach(params.lit, sky) * occlusion;
     let direct = hit_direct(params.lit, s, hit, offset, params.mode.x, params.mode.y > 0.5, lamps);
+    let gain = hit_band_light(3u, hit);
+    let lit = hit_light_at(hit);
     let ambient = ambient_at(params.lit, hit, s.normal);
     var around = bounce * (occlusion * bounced_share(params.lit));
     if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {
-        let lit = ambient.lit * open;
-        around = larger_of(lit, around, base) - lit;
+        let probe_lit = ambient.lit * open;
+        around = larger_of(probe_lit, around, base) - probe_lit;
     }
-    let full = hit_diffuse(params.lit, base, metallic, pbr, s.normal, -normalize(ray), direct,
-                           ambient.rgb * open, open, around);
+    around *= gain;
+    let full = hit_diffuse(lit, base, metallic, pbr, s.normal, -normalize(ray), direct,
+                           ambient.rgb * open * gain, open, around);
     hit_lamps = vec3<f32>(0.0);
     if (params.band_mid.w > 0.5) {
         var unlit = direct;
         unlit.lamps = vec3<f32>(0.0);
-        hit_lamps = full - hit_diffuse(params.lit, base, metallic, pbr, s.normal, -normalize(ray), unlit,
-                                       ambient.rgb * open, open, around);
+        hit_lamps = full - hit_diffuse(lit, base, metallic, pbr, s.normal, -normalize(ray), unlit,
+                                       ambient.rgb * open * gain, open, around);
     }
     return full;
 }
@@ -1036,7 +1066,11 @@ fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
         // not. Here it brings that image itself, to be averaged with the
         // hits of the frames before.
         if (now.a <= 0.0 && frames > 1.0) {
+            // (in the bands of what it shows, as the hits are)
+            probe_bands = ProbeBands(params.camera, params.band_edges,
+                vec4<f32>(params.band_near.rgb, params.band_mid.w), params.band_mid, params.band_far);
             now = vec4<f32>(mirrored_at(params.lit, world, r, 0.0), 1.0);
+            probe_bands = ProbeBands();
         }
         let kept = mirror_kept(back);
         if (now.a > 0.0 && kept.a > 0.0) {
