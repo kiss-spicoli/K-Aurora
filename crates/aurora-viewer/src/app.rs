@@ -602,6 +602,9 @@ const FLY_TIME: f32 = 0.5;
 /// Radians: a change of the viewing angle below this is not sent in AgentFOV
 /// (an eased FOV zoom creeps toward its target for ever).
 const FOV_SEND_EPSILON: f32 = 1e-3;
+/// Frames without the colours of "Show the distances" before a picture is
+/// read from the window (`pictures_wait`).
+const PICTURE_BARE_FRAMES: u8 = 30;
 /// RenderResolutionDivisor while the 3D drawing is paused behind (the 3D
 /// targets of a 3840 x 2054 window at 240 x 128; texture_budget::Background).
 const PAUSED_RESOLUTION_DIVISOR: u32 = 16;
@@ -1182,6 +1185,10 @@ pub struct App {
     /// Capture the 3D view on the next frame; a capture is on its way.
     want_scene_capture: bool,
     scene_capture_pending: bool,
+    /// Frames drawn without the colours of "Show the distances" since a
+    /// picture read from the window was asked for, and whether it still waits.
+    picture_bare_frames: u8,
+    pictures_wait: bool,
     scene_capture_place: Option<(crate::login_accounts::Account, String)>,
     /// Teleport screen: start, end (fade out), destination.
     tp_overlay: Option<TpOverlay>,
@@ -2898,6 +2905,8 @@ impl App {
             backdrop,
             want_scene_capture: false,
             scene_capture_pending: false,
+            picture_bare_frames: 0,
+            pictures_wait: false,
             scene_capture_place: None,
             tp_overlay: None,
             was_teleporting: false,
@@ -16677,7 +16686,27 @@ impl App {
         //         gfx.renderer.capture_scene = true;
         //     }
         // }
-        self.report_abuse_capture(&mut gfx.renderer);
+        // "Show the distances" colours the window, never a picture read from
+        // it (an item's, an abuse report's, a loading screen's, a thumbnail):
+        // while one is asked for the colours are off, and it is taken once
+        // the anti-aliasing's history has let go of them
+        let asked = self.want_scene_capture
+            || self.inventory_images.capture.is_some()
+            || self.report_abuse.capture_at.is_some()
+            || self.director.thumbnail_wanted();
+        let colored = fp.bands.as_ref().is_some_and(|b| b.show);
+        self.picture_bare_frames = if asked && colored {
+            self.picture_bare_frames.saturating_add(1)
+        } else {
+            0
+        };
+        self.pictures_wait = colored && self.picture_bare_frames <= PICTURE_BARE_FRAMES;
+        if asked && let Some(bands) = &mut fp.bands {
+            bands.show = false;
+        }
+        if !self.pictures_wait {
+            self.report_abuse_capture(&mut gfx.renderer);
+        }
         // Control is Command for key events on macOS. Leave pointer
         // modifiers and ModifiersChanged alone (Command-click stays distinct).
         crate::keybinds::adopt_mac_control_keys(&mut raw.events, cfg!(target_os = "macos"));
@@ -17253,7 +17282,9 @@ impl App {
         self.poll_key_to_name();
 
         self.poll_outfit_photo(&gfx.renderer);
-        if let Some(request) = self.inventory_images.capture.take() {
+        if !self.pictures_wait
+            && let Some(request) = self.inventory_images.capture.take()
+        {
             if !gfx.renderer.can_capture() {
                 // a surface that cannot be read back never answers: refused
                 // before anything is staged, so the world's overlays stay
@@ -17283,6 +17314,7 @@ impl App {
             }
         }
         if self.want_scene_capture
+            && !self.pictures_wait
             && !self.scene_capture_pending
             && self.inventory_images.capturing.is_none()
             && !self.inventory_images.staged

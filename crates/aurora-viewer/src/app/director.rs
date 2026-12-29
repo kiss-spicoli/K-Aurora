@@ -175,6 +175,11 @@ fn moved(old: (u32, u32), new: (u32, u32)) -> Vec3 {
 }
 
 impl DirectorState {
+    /// A thumbnail is still to be asked of the renderer.
+    pub(super) fn thumbnail_wanted(&self) -> bool {
+        self.library.thumbnail_wanted()
+    }
+
     /// Undo the track's last change, or do it again (`redo`).
     fn step(&mut self, redo: bool) {
         self.steps = self.steps.wrapping_add(1);
