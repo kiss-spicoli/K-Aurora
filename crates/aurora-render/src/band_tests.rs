@@ -13,7 +13,7 @@ fn function(source: &str, name: &str) -> String {
 /// Each of `cases` (WGSL statements setting `frame` and then `out`) run with
 /// the production `functions` of common.wgsl. `None` without a card.
 fn run(functions: &[&str], cases: &[String]) -> Option<Vec<[f32; 4]>> {
-    run_in(&crate::common_wgsl(), functions, cases)
+    run_in(crate::common_wgsl(), functions, cases)
 }
 
 /// `run` with the functions of another shader's `source`.
