@@ -2720,7 +2720,7 @@ impl App {
     /// The camera starts for another view: a preview of where it arrives, not
     /// of the way there.
     pub(super) fn preview_at_rest(&mut self) {
-        self.snapshots.ask_at_rest(Instant::now());
+        self.snapshots.ask_at_rest(self.panels.snapshot, Instant::now());
     }
 
     /// Every frame: the saves, thumbnails, dialogs and preview to follow.
@@ -4826,9 +4826,12 @@ fn freeze_world_kept(window_open: bool, in_world: bool, teleport: bool) -> bool 
 }
 
 impl Snapshots {
-    fn ask_at_rest(&mut self, time: Instant) {
-        self.preview_at_rest = true;
-        self.camera_moved = Some(time);
+    /// (`open`: the photo window, whose opening draws a preview by itself.)
+    fn ask_at_rest(&mut self, open: bool, time: Instant) {
+        if open {
+            self.preview_at_rest = true;
+            self.camera_moved = Some(time);
+        }
     }
 
     /// Where the camera is this frame: at rest for `SETTLE`, it is drawn when
@@ -5259,7 +5262,11 @@ mod tests {
         s.follow_camera(place(0.0), false, at(0));
         s.follow_camera(place(0.0), false, at(1000));
         assert!(!s.preview_wanted, "nobody asked");
-        s.ask_at_rest(at(1000));
+        s.ask_at_rest(false, at(1000));
+        s.follow_camera(place(0.0), false, at(1000));
+        s.follow_camera(place(0.0), false, at(1300));
+        assert!(!s.preview_wanted, "the window is closed");
+        s.ask_at_rest(true, at(1000));
         for step in 1..=5 {
             s.follow_camera(place(step as f32), false, at(1000 + step * 300));
             assert!(!s.preview_wanted, "still on its way");
@@ -5272,7 +5279,7 @@ mod tests {
         s.follow_camera(place(6.0), false, at(4000));
         assert!(!s.preview_wanted, "asked once");
         // a jump the camera has made already
-        s.ask_at_rest(at(5000));
+        s.ask_at_rest(true, at(5000));
         s.follow_camera(place(6.0), false, at(5300));
         assert!(s.preview_wanted, "it stands there");
     }

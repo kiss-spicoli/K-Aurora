@@ -12291,11 +12291,15 @@ Viewer's upload window.
   then turned by hand (900), goes back by Escape (1000) and, restored again, by
   walking (1240); it is restored from mouselook (1420) and, in photo mode (as
   the side panel, for this launch), by the free camera (1660), which then flies
-  on and ends (1840), and by the avatar's camera (1960). The viewer quits at
-  2230. The log gives the file and the view each time: level once the free
-  camera has ended, tilted as the file whenever restored. The camera glides for
+  on and ends (1840), and by the avatar's camera (1960). Then the Director
+  opens over the restored view (2340), Escape resets the view under it (2360)
+  and it closes (2460); it opens again (2490), the Scene is restored under it
+  (2510) and it closes (2630). The viewer quits at 2660. The log gives the
+  file and the view each time: level once the free camera has ended and once
+  the Director has closed after Escape, tilted as the file whenever restored,
+  also once the Director has closed. The camera glides for
   up to a second: run it with `AURORA_FPS_LIMIT=60` or less. Stills:
-  `AURORA_CAPTURE_FRAMES=750,870,990,1110,1370,1530,1650,1770,2070`. None of
+  `AURORA_CAPTURE_FRAMES=750,870,990,1110,1370,1530,1650,1770,2070,2455,2655`. None of
   the three launches saves settings: their lens, draw distance and photo
   window end with them.
 - **`AURORA_DEMO_SCENES=files`** (`app/scenes.rs`), a launch after `=1`: the
