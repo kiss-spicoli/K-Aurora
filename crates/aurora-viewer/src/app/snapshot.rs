@@ -453,6 +453,9 @@ pub(super) struct Snapshots {
     was_open: bool,
     camera: Option<[f32; 7]>,
     camera_moved: Option<Instant>,
+    /// A preview asked for once the camera has come to rest
+    /// (`preview_at_rest`), whatever `auto_refresh` says.
+    preview_at_rest: bool,
     saving: Option<save::Saving>,
     pub(super) message: Option<(String, bool)>,
     /// Counts the messages said: each one is new, the same text said again
@@ -590,12 +593,19 @@ pub(super) struct Snapshots {
     /// (`photo_paths`) and the projectors' shadow maps last given to the
     /// renderer (`photo_render_settings`).
     pub(super) quality_drawn: Option<(u8, u8, bool, u8)>,
-    /// The studio lights lit the world last frame (`app::placed_lights`).
-    pub(super) placed_lit: bool,
+    /// The studio lights that lit the world last frame, by their
+    /// `source_id` (`app::placed_lights`).
+    pub(super) placed_lit: Vec<u32>,
+    /// Their window was open in the world when the Avatar Studio opened: it is
+    /// back as the Studio closes.
+    pub(super) placed_window: bool,
+    /// The file of those kept on.
+    pub(super) placed_kept: crate::snapshot::kept_lights::KeptFile,
     /// The world's lights were left out last frame (`App::placed_only`).
     pub(super) world_out: bool,
     /// The move handles of the studio light the panel shows, and where the
-    /// light was when they were grabbed (its slot, global metres).
+    /// light was when they were grabbed (its slot, in the space of what it
+    /// stays with).
     pub(super) placed_gizmo: crate::ik_edit::gizmo::Gizmo,
     pub(super) placed_from: Option<(u8, [f64; 3])>,
     /// The viewfinder's tilt (radians) when it last closed: the view is
@@ -652,6 +662,17 @@ impl Snapshots {
     /// A photo is being drawn (the crash report's effects list).
     pub(super) fn drawing(&self) -> bool {
         self.job.is_some()
+    }
+
+    /// The number of the photo begun last.
+    pub(super) fn begun(&self) -> u64 {
+        self.jobs
+    }
+
+    /// A part of the photo under way is asked of the renderer: false for a
+    /// photo that has just taken another's place, whose part is still there.
+    pub(super) fn part_asked(&self) -> bool {
+        self.job.as_ref().is_some_and(|job| job.asked)
     }
 
     /// After a GPU recovery (gpu_recovery.rs): a photo under way is given up,
@@ -907,6 +928,8 @@ struct DemoViewfinder {
     inventory: bool,
     /// Edit on, with an object selected (the dock's Edit).
     edit: bool,
+    /// The dock's right-click menu open.
+    dock_menu: bool,
     /// The photo's "Interface" on: a photo from the viewfinder has none.
     interface: bool,
     /// The warning of a first "Photo quality" shown (`qualitywarn`).
@@ -1038,6 +1061,7 @@ impl Default for Snapshots {
             was_open: false,
             camera: None,
             camera_moved: None,
+            preview_at_rest: false,
             saving: None,
             message: None,
             message_seq: 0,
@@ -1091,7 +1115,9 @@ impl Default for Snapshots {
             click: None,
             vf_tick_slot: None,
             quality_drawn: None,
-            placed_lit: false,
+            placed_lit: Vec::new(),
+            placed_window: false,
+            placed_kept: Default::default(),
             world_out: false,
             placed_gizmo: Default::default(),
             placed_from: None,
@@ -1278,6 +1304,7 @@ impl App {
                 photo: (width, height),
                 cube: None,
                 id: job.timed(),
+                preview: job.purpose.quiet(),
             };
             if !job.asked {
                 job.note_step(crash_photo::Step::Depth, (width, height), per_pixel, &s.gpu_cost);
@@ -1309,6 +1336,7 @@ impl App {
             photo: job.size,
             cube: None,
             id: job.timed(),
+            preview: job.purpose.quiet(),
         };
         if !job.asked {
             let part = crash_photo::Step::Part(job.next as u32 + 1);
@@ -1471,6 +1499,7 @@ impl App {
             return;
         };
         crash_photo::ended(job.purpose.quiet(), crash_photo::End::Drawn);
+        self.picture_order_drawn(job.purpose.quiet(), job.purpose.outfit() && self.outfit_batch.is_some());
         let render_ms = job.started.elapsed().as_millis();
         if !job.purpose.quiet() {
             log::info!(
@@ -2688,6 +2717,12 @@ impl App {
         self.gfx = Some(gfx);
     }
 
+    /// The camera starts for another view: a preview of where it arrives, not
+    /// of the way there.
+    pub(super) fn preview_at_rest(&mut self) {
+        self.snapshots.ask_at_rest(self.panels.snapshot, Instant::now());
+    }
+
     /// Every frame: the saves, thumbnails, dialogs and preview to follow.
     pub(super) fn photo_update(&mut self, renderer: &mut Renderer) {
         let (full_frame, facts) = (self.photo_full_frame(), self.photo_inventory_facts());
@@ -2901,13 +2936,7 @@ impl App {
             cam.target.z,
             cam.fov_y,
         ];
-        if s.camera != Some(now) {
-            s.camera = Some(now);
-            s.camera_moved = Some(Instant::now());
-        } else if self.settings.snapshot.auto_refresh && s.camera_moved.is_some_and(|t| t.elapsed() >= SETTLE) {
-            s.camera_moved = None;
-            s.preview_wanted = true;
-        }
+        s.follow_camera(now, self.settings.snapshot.auto_refresh, Instant::now());
         // (a 360° panorama has no preview to draw: its picture is the last panorama)
         if s.preview_wanted && s.job.is_none() && in_world && !self.capture_360.capturing() && !s.ui.pano {
             s.preview_wanted = false;
@@ -3774,12 +3803,27 @@ LUT_3D_SIZE {n}
         crate::ui::widgets::closed_by_user(&self.egui_ctx, photo_window_id(self.photo_style()));
     }
 
+    /// Escape closes the right-click menu of the viewfinder's dock; true
+    /// when it was open.
+    pub(super) fn dock_menu_escape(&mut self) -> bool {
+        if !self.viewfinder_on() {
+            return false;
+        }
+        let events = self.gfx.as_mut().map(|g| &mut g.egui_state.egui_input_mut().events);
+        self.snapshots.vf.escape_dock_menu(events)
+    }
+
     /// Escape leaves the full-frame view, then brings the free camera back,
-    /// instead of resetting the camera. In the viewfinder: a menu open
+    /// instead of resetting the camera. In the viewfinder: the dock's
+    /// right-click menu closes, before what Edit shows, then a menu open
     /// closes, then the edit of a My Light, the selection, Edit and the
     /// inventory over the picture, the free camera comes back, the first
     /// person view ends, then the photo mode closes.
     pub(super) fn photo_escape(&mut self) -> bool {
+        // (again here for a key other than Escape bound to this)
+        if self.dock_menu_escape() {
+            return true;
+        }
         if self.photo_edit_asks() {
             self.my_lights_ui.escape_taken(&self.egui_ctx, true);
             return true;
@@ -4474,6 +4518,7 @@ LUT_3D_SIZE {n}
                     poser: has("poser"),
                     inventory: has("inventory"),
                     edit: has("edit"),
+                    dock_menu: has("dockmenu"),
                     interface: has("interface"),
                     quality_warning: has("qualitywarn"),
                 }
@@ -4608,6 +4653,10 @@ LUT_3D_SIZE {n}
                 self.snapshots.ui.freeze_world = v.frozen;
                 self.snapshots.ui.tab = v.tab;
                 self.snapshots.ui.set_pano(v.pano);
+                let screen = self.egui_ctx.content_rect();
+                let (inventory, edit) = (self.photo_inventory_facts().button(), self.photo_edit_button());
+                let room = crate::ui::viewfinder::windows_room(screen, &self.settings.snapshot.viewfinder, inventory, edit);
+                let dock_left_top = room.right_top() + egui::Vec2::Y * 260.0;
                 let vf = &mut self.snapshots.vf;
                 vf.ae_lock = v.ael;
                 vf.menu = v.menu;
@@ -4617,6 +4666,10 @@ LUT_3D_SIZE {n}
                     vf.dial = crate::ui::viewfinder::Dial::Aperture;
                 }
                 vf.light = v.light;
+                if v.dock_menu {
+                    // (where a right click near its top asks it)
+                    vf.dock_menu = Some(dock_left_top);
+                }
                 vf.hinted = v.menu || v.help || v.drawer || vf.looks || v.light;
                 if v.poser && self.ik_editor.toggle_poser(&self.egui_ctx) {
                     // the window in its mode (the compact one by default)
@@ -4770,6 +4823,29 @@ fn photo_shortcut(open: bool, style: crate::settings::PhotoWindowStyle) -> Photo
 /// otherwise stay held where it left.
 fn freeze_world_kept(window_open: bool, in_world: bool, teleport: bool) -> bool {
     window_open && in_world && !teleport
+}
+
+impl Snapshots {
+    /// (`open`: the photo window, whose opening draws a preview by itself.)
+    fn ask_at_rest(&mut self, open: bool, time: Instant) {
+        if open {
+            self.preview_at_rest = true;
+            self.camera_moved = Some(time);
+        }
+    }
+
+    /// Where the camera is this frame: at rest for `SETTLE`, it is drawn when
+    /// the preview follows it (`auto`) or was asked for its rest.
+    fn follow_camera(&mut self, now: [f32; 7], auto: bool, time: Instant) {
+        if self.camera != Some(now) {
+            self.camera = Some(now);
+            self.camera_moved = Some(time);
+        } else if (auto || self.preview_at_rest) && self.camera_moved.is_some_and(|t| time.duration_since(t) >= SETTLE) {
+            self.camera_moved = None;
+            self.preview_at_rest = false;
+            self.preview_wanted = true;
+        }
+    }
 }
 
 /// `open` rose since the last frame; `was` follows it.
@@ -5173,6 +5249,39 @@ mod tests {
         assert!(!freeze_world_kept(true, true, true), "teleport");
         assert!(!freeze_world_kept(false, true, false), "windows closed");
         assert!(!freeze_world_kept(true, false, false), "not in-world");
+    }
+
+    /// A preview asked for the camera's rest shows where it arrives: none
+    /// while it glides, one once it stands, and no more after that.
+    #[test]
+    fn a_preview_at_rest_waits_for_the_camera() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let place = |x: f32| [x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let mut s = Snapshots::default();
+        s.follow_camera(place(0.0), false, at(0));
+        s.follow_camera(place(0.0), false, at(1000));
+        assert!(!s.preview_wanted, "nobody asked");
+        s.ask_at_rest(false, at(1000));
+        s.follow_camera(place(0.0), false, at(1000));
+        s.follow_camera(place(0.0), false, at(1300));
+        assert!(!s.preview_wanted, "the window is closed");
+        s.ask_at_rest(true, at(1000));
+        for step in 1..=5 {
+            s.follow_camera(place(step as f32), false, at(1000 + step * 300));
+            assert!(!s.preview_wanted, "still on its way");
+        }
+        s.follow_camera(place(5.0), false, at(2600));
+        assert!(!s.preview_wanted, "not yet at rest");
+        s.follow_camera(place(5.0), false, at(2800));
+        assert!(std::mem::take(&mut s.preview_wanted), "at rest");
+        s.follow_camera(place(6.0), false, at(3000));
+        s.follow_camera(place(6.0), false, at(4000));
+        assert!(!s.preview_wanted, "asked once");
+        // a jump the camera has made already
+        s.ask_at_rest(true, at(5000));
+        s.follow_camera(place(6.0), false, at(5300));
+        assert!(s.preview_wanted, "it stands there");
     }
 
     /// Only the frame the window opens asks a preview (#4625: the toolbar's
