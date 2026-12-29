@@ -887,6 +887,11 @@ pub struct Floater<'a> {
     /// Resized in height only: its width is the one it opens with
     /// (Performance's full view, lined up under the system island).
     pub height_only: bool,
+    /// A `height_only` window whose earlier heights mean nothing to it (it
+    /// was sized by its content before, or by another rule): the first time
+    /// it opens under a new number here it takes its default height, then
+    /// keeps what the user drags it to. 0: never.
+    pub height_rule: u8,
     /// Resized in width only, its height following its content (see
     /// `width_only`).
     pub width_only: bool,
@@ -957,6 +962,7 @@ impl<'a> Floater<'a> {
             min_size: Vec2::new(220.0, 120.0),
             resizable: true,
             height_only: false,
+            height_rule: 0,
             width_only: false,
             help: None,
             actions: Vec::new(),
@@ -1539,6 +1545,15 @@ impl<'a> Floater<'a> {
             .and_then(|s| s.size)
             .filter(|s| resizable && !self.width_only && resize_drag.is_none() && (s.x > work.width() + 0.5 || s.y > work.height() + 0.5))
             .map(|s| s.min(work.size()));
+        // (`height_rule`: a height kept under an older rule is not this one's)
+        let rule_id = window_id.with("height_rule");
+        let new_height = self.height_only
+            && !minimized
+            && self.height_rule != 0
+            && ctx.data_mut(|d| d.get_persisted::<u8>(rule_id)) != Some(self.height_rule);
+        if new_height {
+            ctx.data_mut(|d| d.insert_persisted(rule_id, self.height_rule));
+        }
         // a window is never the bars' (`bar_scale`), whatever they paint on it
         crate::ui::bar_scale::window_layer(ctx, egui::LayerId::new(self.order, window_id));
         // Our handles clamp both geometry and position at the minimum, while
@@ -1617,6 +1632,8 @@ impl<'a> Floater<'a> {
             ));
         } else if let Some(size) = group_size {
             w = w.fixed_size(size);
+        } else if new_height {
+            w = w.fixed_size(self.default_size);
         } else if restore && !self.auto_height {
             w = w.fixed_size(expanded.min(work.size()));
         } else if let Some(size) = shrink {
@@ -1659,8 +1676,10 @@ impl<'a> Floater<'a> {
         // not the one it had: egui constrains with the last frame's size, and
         // a window left larger than its default was pushed off its default
         // place by that excess, a second reset needed to bring it there.
-        let reset_size = reset.then(|| {
-            if let Some(size) = group_size {
+        let reset_size = (reset || new_height).then(|| {
+            if new_height {
+                self.default_size
+            } else if let Some(size) = group_size {
                 size
             } else if restore && !self.auto_height {
                 expanded.min(work.size())

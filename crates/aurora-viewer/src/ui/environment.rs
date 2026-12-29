@@ -573,15 +573,20 @@ impl EnvironmentUi {
         let mut out = None;
         let screen = ctx.content_rect();
         let pos = egui::pos2(screen.right() - 1150.0, screen.top() + 90.0);
-        Floater::new(
+        let mut floater = Floater::new(
             LIGHTING_WINDOW,
             aurora_i18n::tr!("ui-environment-personal-lighting"),
             pos,
-            Vec2::new(400.0, 640.0),
+            Vec2::new(400.0, 560.0),
         )
-        .fixed()
-        .help(aurora_i18n::tr!("ui-environment-adjusts-the-sky-for-your-view-only-other-people"))
-        .show(ctx, p, open, |ui| {
+        .help(aurora_i18n::tr!("ui-environment-adjusts-the-sky-for-your-view-only-other-people"));
+        // its body scrolls: a fixed window taller than the viewer swung
+        // between its own scroll bar and the floater's, frame by frame
+        floater.height_only = true;
+        // (builds before this one kept it as tall as all its rows)
+        floater.height_rule = 1;
+        floater.min_size = Vec2::new(400.0, 260.0);
+        floater.show(ctx, p, open, |ui| {
             // without a local sky the one shown is edited, and becomes the
             // local one at the first change: the distances work without
             // leaving the shared environment
@@ -1391,6 +1396,66 @@ mod tests {
             output.textures_delta.clear();
         }
         assert_eq!(gains, [1.234, 0.0, 2.999]);
+    }
+
+    /// The trial of 2026-12-29: the window grew past the viewer's height and
+    /// then swung, frame by frame, between two sizes and two contents with
+    /// nothing pressed.
+    #[test]
+    fn personal_lighting_holds_still_with_nothing_pressed() {
+        let p = crate::theme::Theme::default().palette();
+        let cases = [(1280.0, 720.0, 0.0), (1280.0, 720.0, 70.0), (2560.0, 1417.0, 70.0)];
+        // `older`: egui still holds the size of the window of an older build,
+        // which had no scroll area of its own and was as tall as its rows
+        for (width, height, bars, older) in cases.iter().flat_map(|c| [(c.0, c.1, c.2, false), (c.0, c.1, c.2, true)]) {
+            let ctx = egui::Context::default();
+            for _ in 0..if older { 4 } else { 0 } {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2560.0, 1417.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    Floater::new(LIGHTING_WINDOW, "Older", egui::pos2(100.0, 90.0), Vec2::new(400.0, 640.0))
+                        .fixed()
+                        .silent()
+                        .show(ui.ctx(), &p, &mut true, |ui| {
+                            ui.allocate_space(egui::vec2(380.0, 930.0));
+                        });
+                });
+                output.textures_delta.clear();
+            }
+            let mut eep = EnvSelector::default();
+            let mut window = EnvironmentUi::default();
+            let mut bands = DistanceBands::default();
+            let room = egui::Rect::from_min_max(egui::pos2(0.0, bars), egui::pos2(width, height - bars));
+            let mut seen = Vec::new();
+            for frame in 0..60 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))),
+                    time: Some(f64::from(frame) / 60.0),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    crate::ui::layout::set_move_area(ui.ctx(), room);
+                    window.show_lighting(ui.ctx(), &p, &mut eep, &mut bands, 256.0, None, &mut true);
+                });
+                output.textures_delta.clear();
+                let rect = ctx.memory(|m| m.area_rect(egui::Id::unique(LIGHTING_WINDOW)));
+                seen.push(rect.expect("shown"));
+            }
+            // the first frames measure it
+            let settled = &seen[10..];
+            assert!(
+                settled.iter().all(|r| *r == settled[0]),
+                "{width} x {height}, bars {bars}, older {older}: {:?}",
+                settled.iter().map(|r| r.height()).collect::<Vec<_>>()
+            );
+            assert!(
+                settled[0].height() <= 560.5,
+                "{width} x {height}, bars {bars}, older {older}: {} tall",
+                settled[0].height()
+            );
+        }
     }
 
     #[test]
