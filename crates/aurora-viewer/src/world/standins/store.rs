@@ -284,8 +284,9 @@ pub fn open_account(accounts: &Path, account: &Path, grid: &str, seals: &Seals, 
         return (Loaded::LeaveAlone, true);
     }
     let loaded = load(&current, seals);
-    // (only when a list was really read)
-    if matches!(loaded, Loaded::Ok(_)) {
+    // (only when a list was really read, and no other viewer may be in the
+    // middle of a copy)
+    if matches!(loaded, Loaded::Ok(_)) && !other_open {
         super::backup::expire(account, std::time::SystemTime::now(), |list| opens(list, seals));
     }
     (loaded, false)
@@ -690,7 +691,7 @@ mod tests {
         let folder = accounts.join("someone");
         let file = path(&folder, "agni");
         std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
-        std::fs::write(&file, br#"{"version":4,"grid":"agni","standins":[]}"#).expect("written");
+        std::fs::write(&file, br#"{"version":4,"grid":"agni","last_number":0,"standins":[]}"#).expect("written");
         (accounts, folder, file)
     }
 

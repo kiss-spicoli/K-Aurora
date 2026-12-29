@@ -134,7 +134,7 @@ fn set_aside(folder: &Path) -> io::Result<PathBuf> {
     if partial.exists() {
         remove_marked(&partial)?;
     }
-    std::fs::rename(folder, &partial)?;
+    rename_patiently(folder, &partial)?;
     Ok(partial)
 }
 
@@ -196,7 +196,11 @@ fn remove_kept_lists(account: &Path) -> io::Result<()> {
 /// Remove every copy, at the user's press.
 pub fn remove(account: &Path) -> io::Result<()> {
     remove_kept_lists(account)?;
-    for folder in copies(account).into_iter().chain(partials(account)) {
+    for folder in copies(account) {
+        remove_marked(&folder)?;
+    }
+    // (listed after: removing a copy clears a cut one of its name)
+    for folder in partials(account) {
         remove_marked(&folder)?;
     }
     Ok(())
