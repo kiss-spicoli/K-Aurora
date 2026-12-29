@@ -16,7 +16,7 @@ use aurora_assets::sealed::{Key, is_sealed};
 use uuid::Uuid;
 
 use super::Outfit;
-use super::store::Saved;
+use super::store::{Saved, Seals};
 
 const FILE: &str = "outfit.json";
 
@@ -61,6 +61,8 @@ pub struct Keeper {
     /// When a write failed. Flushing and retrying a refused one costs frames,
     /// so it waits before it is tried again.
     failed: HashMap<Uuid, Instant>,
+    /// A write failed since this was last asked.
+    broke: bool,
     /// The key, whether it is kept, and another that may open a file, when
     /// not the installation's.
     seal: Option<(Key, bool, Option<Key>)>,
@@ -105,6 +107,16 @@ impl Keeper {
         waiting
     }
 
+    /// Whether a write has failed since this was last asked.
+    pub fn take_failure(&mut self) -> bool {
+        std::mem::take(&mut self.broke)
+    }
+
+    /// Whether every write since the last failure has succeeded.
+    pub fn all_written(&self) -> bool {
+        self.failed.is_empty()
+    }
+
     /// The list as it may be written: it names only outfits that are on disk.
     /// One that could not be written leaves the stand-in with the one it had.
     pub fn name(&mut self, list: &mut Saved) {
@@ -126,6 +138,8 @@ impl Keeper {
     /// got since. False when one is not saved because no key is kept.
     pub fn keep(&mut self, folder: &Path, cache: &Path, outfits: &[Arc<Outfit>]) -> bool {
         let mut all = true;
+        // (one no longer worn is no longer waited for)
+        self.failed.retain(|id, _| outfits.iter().any(|o| o.id == *id));
         for outfit in outfits {
             let dir = folder.join(outfit.id.to_string());
             let (key, kept) = self.seal();
@@ -145,6 +159,7 @@ impl Keeper {
                     }
                     Err(e) => {
                         log::warn!("outfit of a stand-in not saved: {e}");
+                        self.broke = true;
                         self.failed.insert(outfit.id, Instant::now());
                         continue;
                     }
@@ -217,7 +232,12 @@ impl Keeper {
             }
         };
         // never sealed while an older build would still follow the list
-        let may_seal = || kept && super::store::make_current(&folder.with_extension("json"));
+        let seals = Seals {
+            key: key.clone(),
+            kept,
+            other: bake_other.clone(),
+        };
+        let may_seal = || kept && super::store::make_current(&folder.with_extension("json"), &seals);
         let outfit = serde_json::from_slice::<Outfit>(&plain)
             .map_err(|e| e.to_string())
             .and_then(|outfit| match outfit.id == id && outfit.parts.is_sound() {
@@ -264,7 +284,7 @@ fn write_sealed(path: &Path, plain: &[u8], key: &Key) -> std::io::Result<()> {
     if key.open(sealed.clone())? != plain {
         return Err(std::io::Error::other("what was sealed does not read back"));
     }
-    crate::atomic_file::write(path, &sealed)
+    super::store::put(path, &sealed)
 }
 
 /// Whether the file starts as a sealed one, without reading the rest.
@@ -290,8 +310,8 @@ fn seal_file(path: &Path, key: &Key) {
 /// `accounts`. Each list gets this version's number first
 /// ([`super::store::make_current`]). Nothing is touched without a kept key,
 /// nor, with another viewer open, under an earlier version's list.
-pub fn seal_all(accounts: &Path, key: &Key, kept: bool, other_open: bool) {
-    if !kept {
+pub fn seal_all(accounts: &Path, seals: &Seals, other_open: bool) {
+    if !seals.kept {
         log::warn!("outfits of stand-ins left as they are: no key could be kept");
         return;
     }
@@ -309,12 +329,12 @@ pub fn seal_all(accounts: &Path, key: &Key, kept: bool, other_open: bool) {
                 continue;
             }
             let list = outfits.with_extension("json");
-            if super::store::must_wait(&list, other_open) || !super::store::make_current(&list) {
+            if super::store::must_wait(&list, other_open) || !super::store::make_current(&list, seals) {
                 continue;
             }
             for dir in entries(&outfits) {
                 for name in DESCRIPTIONS {
-                    seal_file(&dir.join(name), key);
+                    seal_file(&dir.join(name), &seals.key);
                 }
             }
         }
@@ -378,9 +398,7 @@ fn restore_other_bake(cache: &Path, dir: &Path, texture: &Uuid, key: &Key, other
         let sealed = key.seal(&other.open(kept)?)?;
         to.parent().map_or(Ok(()), std::fs::create_dir_all)?;
         // (a cache file: whole or not there, not worth a flush on this thread)
-        let beside = to.with_extension("putting");
-        std::fs::write(&beside, &sealed)?;
-        std::fs::rename(&beside, &to)
+        crate::atomic_file::publish(&to, &sealed)
     });
     match put {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => log::warn!("a bake of a stand-in not put back: {e}"),

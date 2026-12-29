@@ -29,6 +29,7 @@ use super::{PlayingAnimation, RegionHandle, World};
 use crate::agent::{AgentState, MoveInput};
 use crate::own_motion::{ANIM_FLY, ANIM_HOVER, ANIM_RUN, ANIM_STAND, ANIM_WALK};
 
+pub mod backup;
 pub mod held;
 pub mod outfits;
 pub mod store;
@@ -1946,6 +1947,19 @@ mod tests {
         let _ = std::fs::remove_dir_all(base);
     }
 
+    fn seals(n: u8) -> store::Seals {
+        store::Seals {
+            key: key(n),
+            kept: true,
+            other: None,
+        }
+    }
+
+    fn write_list(path: &Path, text: &str) {
+        std::fs::create_dir_all(path.parent().expect("folder")).expect("made");
+        std::fs::write(path, text).expect("list");
+    }
+
     const BAKE: Uuid = Uuid::from_u128(0x5EA1_BA4E_5EA1_BA4E_5EA1_BA4E_5EA1_BA4E);
 
     fn key(n: u8) -> aurora_assets::sealed::Key {
@@ -1976,7 +1990,7 @@ mod tests {
         let sealed = std::fs::read(&file).expect("written");
         std::fs::write(&file, key(1).open(sealed).expect("opens")).expect("plain");
         saved.version = 4;
-        store::save(&list, &serde_json::to_string(&saved).expect("text")).expect("list");
+        write_list(&list, &serde_json::to_string(&saved).expect("text"));
         (accounts, list, file, id)
     }
 
@@ -1987,7 +2001,7 @@ mod tests {
     }
 
     fn version_of(list: &Path) -> u32 {
-        store::read(list).expect("reads").version
+        store::read(list, &seals(1)).expect("reads").version
     }
 
     #[test]
@@ -2019,7 +2033,7 @@ mod tests {
     fn without_a_kept_key_nothing_is_written_and_a_plain_file_stays() {
         let (accounts, list, file, id) = plain_on_disk();
         let before = std::fs::read(&file).expect("there");
-        outfits::seal_all(&accounts, &key(2), false, false);
+        outfits::seal_all(&accounts, &store::Seals { kept: false, ..seals(2) }, false);
         let folder = file.parent().and_then(Path::parent).expect("folder");
         assert!(
             outfits::Keeper::with(key(2), false)
@@ -2074,11 +2088,10 @@ mod tests {
         let (bad, tmp) = (file.with_extension("bad"), file.with_extension("tmp"));
         std::fs::copy(&file, &bad).expect("copied");
         std::fs::copy(&file, &tmp).expect("copied");
-        // the list cannot be bumped: nothing is sealed, by the pass or a read
-        let block = list.with_extension("tmp");
-        std::fs::create_dir(&block).expect("in the way");
+        // the list cannot be converted: nothing is sealed, by the pass or a read
+        store::cut::after(Some(0));
         let before = std::fs::read(&file).expect("there");
-        outfits::seal_all(&accounts, &key(1), true, false);
+        outfits::seal_all(&accounts, &seals(1), false);
         let folder = file.parent().and_then(Path::parent).expect("folder");
         assert!(
             outfits::Keeper::with(key(1), true)
@@ -2086,15 +2099,15 @@ mod tests {
                 .is_ok()
         );
         assert_eq!(std::fs::read(&file).expect("there"), before);
-        std::fs::remove_dir(&block).expect("cleared");
-        outfits::seal_all(&accounts, &key(1), true, false);
+        store::cut::after(None);
+        outfits::seal_all(&accounts, &seals(1), false);
         assert_eq!(version_of(&list), store::VERSION);
         assert_eq!(std::fs::read(list.with_extension("v4")).expect("kept"), older);
         for path in [&file, &bad, &tmp] {
             assert!(!holds(path, BAKE), "{path:?}");
         }
         let sealed = std::fs::read(&file).expect("there");
-        outfits::seal_all(&accounts, &key(1), true, false);
+        outfits::seal_all(&accounts, &seals(1), false);
         assert_eq!(std::fs::read(&file).expect("there"), sealed);
         assert!(
             outfits::Keeper::with(key(1), true)
@@ -2126,13 +2139,13 @@ mod tests {
         assert!(open(false) && !open(true), "a demo counts demos only");
         assert!(store::must_wait(&list, open(false)));
         let before = (std::fs::read(&list).expect("list"), std::fs::read(&file).expect("outfit"));
-        outfits::seal_all(&accounts, &key(1), true, open(false));
+        outfits::seal_all(&accounts, &seals(1), open(false));
         assert_eq!((std::fs::read(&list).expect("list"), std::fs::read(&file).expect("outfit")), before);
         assert!(!list.with_extension("v4").exists());
 
         // closed: converted
         drop(other);
-        outfits::seal_all(&accounts, &key(1), true, open(false));
+        outfits::seal_all(&accounts, &seals(1), open(false));
         assert_eq!(version_of(&list), store::VERSION);
         assert!(!holds(&file, BAKE));
         // one of this version is read whatever else is open
@@ -2151,8 +2164,8 @@ mod tests {
     #[test]
     fn the_pass_leaves_the_folder_of_a_newer_list() {
         let (accounts, list, file, _) = plain_on_disk();
-        store::save(&list, r#"{"version":99}"#).expect("list");
-        outfits::seal_all(&accounts, &key(1), true, false);
+        write_list(&list, r#"{"version":99}"#);
+        outfits::seal_all(&accounts, &seals(1), false);
         assert!(holds(&file, BAKE));
         let _ = std::fs::remove_dir_all(accounts);
     }
@@ -2181,7 +2194,9 @@ mod tests {
         let mut keeper = outfits::Keeper::with(key(2), false);
         let mut w = world();
         let mut saved = w.saved_standins();
-        saved.standins = store::read(&accounts.join("account/standins/agni.json")).expect("list").standins;
+        saved.standins = store::read(&accounts.join("account/standins/agni.json"), &seals(1))
+            .expect("list")
+            .standins;
         let n = saved.standins[0].number;
         assert!(w.restore_standins(saved, |id| keeper.read(folder, &cache, id)).is_empty());
         keeper.name(&mut w.saved_standins());

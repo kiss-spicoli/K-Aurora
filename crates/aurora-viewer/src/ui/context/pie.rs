@@ -907,6 +907,28 @@ mod tests {
     }
 
     #[test]
+    fn a_stand_in_is_added_from_our_body_and_from_what_we_wear() {
+        let me = uuid::Uuid::from_u128(7);
+        let facts = Facts { me, ..Default::default() };
+        let key = crate::world::objects::ObjKey { region: 1, local_id: 2 };
+        for target in [
+            Target::Attachment { key },
+            Target::Avatar {
+                id: me,
+                own: true,
+                attachment: None,
+            },
+        ] {
+            let menu = super::super::entries::world_menu(&target, &facts, Vec3::ZERO);
+            // the list and the pie made of it
+            assert!(menu.iter().any(|e| matches!(e.kind, Kind::Action(CtxAction::AddStandIn))));
+            let mut all = Vec::new();
+            actions(&layout(&target, &menu), &mut all);
+            assert!(all.iter().any(|a| a.starts_with("AddStandIn:")), "{all:?}");
+        }
+    }
+
+    #[test]
     fn both_styles_keep_actions_permissions_and_checked_states() {
         let key = crate::world::objects::ObjKey { region: 1, local_id: 2 };
         let id = uuid::Uuid::nil();

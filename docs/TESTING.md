@@ -5255,6 +5255,11 @@ That ignored test creates and removes its own isolated profile.
   stand-ins, names one, hides one and keeps them; the second checks they are
   found again. The file is in the demo's own settings folder. `walk` and
   `stress` keep nothing.
+  Before the first conversion of an earlier version's files (a plain list), the
+  account's `standins` folder is copied beside it as `standins-before-update`;
+  the window says where. To go back: close the viewer, move `standins` aside,
+  rename the copy to `standins`, start the earlier version. What was changed
+  since the conversion is not in the copy.
 - **`AURORA_DEMO_STANDINS=offset`, then `=offset-restore`**: a held pose moves
   a stand-in's whole body away from where it stands; its name tag, the right
   click and the culling bounds must follow the drawn body, near and far. The

@@ -55,6 +55,15 @@ pub fn playing(plays: &[PreviewPlay], asset: Uuid, local_only: bool) -> Option<P
     plays.iter().find(|play| counts(play, asset, local_only) && !play.over).copied()
 }
 
+/// The plays a stop of all ends, taken from the list. With `held` nothing of
+/// ours reaches the region, so one for everyone stays.
+pub fn take_stopped(plays: &mut Vec<PreviewPlay>, held: bool) -> Vec<PreviewPlay> {
+    let reaches_all = |p: &PreviewPlay| !p.local && p.standin.is_none();
+    let (kept, stopped) = std::mem::take(plays).into_iter().partition(|p| held && reaches_all(p));
+    *plays = kept;
+    stopped
+}
+
 /// Take the play of `asset` out, leaving the others.
 pub fn take(plays: &mut Vec<PreviewPlay>, asset: Uuid, local_only: bool) -> Option<PreviewPlay> {
     let at = plays.iter().position(|play| counts(play, asset, local_only))?;
@@ -74,6 +83,22 @@ pub fn follow(plays: &mut [PreviewPlay], active: impl Fn(&PreviewPlay) -> bool) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn with_a_stand_in_adopted_a_play_for_everyone_keeps_its_stop_button() {
+        let [here, all] = [Uuid::from_u128(10), Uuid::from_u128(11)];
+        let both = vec![PreviewPlay::new(here, true), PreviewPlay::new(all, false)];
+        let mut plays = both.clone();
+        let stopped = take_stopped(&mut plays, true);
+        assert_eq!(stopped.iter().map(|p| p.asset).collect::<Vec<_>>(), [here]);
+        // ours go on as they were, so the next poll leaves it playing
+        follow(&mut plays, |p| p.asset == all);
+        follow(&mut plays, |p| p.asset == all);
+        assert!(playing(&plays, all, false).is_some());
+        let mut plays = both;
+        assert_eq!(take_stopped(&mut plays, false).len(), 2);
+        assert!(plays.is_empty());
+    }
 
     #[test]
     fn previews_play_side_by_side_and_one_stops_alone() {

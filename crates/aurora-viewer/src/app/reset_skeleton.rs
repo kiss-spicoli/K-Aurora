@@ -91,7 +91,10 @@ impl App {
             .unwrap_or_default();
         let ground_sit = playing.contains(&ANIM_SIT_GROUND_CONSTRAINED);
         let stop = stopped_animations(&playing);
-        if let Some(list) = self.world.animations.get_mut(&me) {
+        // while a stand-in is adopted nothing is sent: ours go on as they were
+        if !self.net.held()
+            && let Some(list) = self.world.animations.get_mut(&me)
+        {
             list.retain(|p| !stop.contains(&p.id));
         }
         self.send(NetCommand::AgentAnimations { anims: stop, start: false });

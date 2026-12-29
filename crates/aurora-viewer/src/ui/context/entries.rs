@@ -614,6 +614,8 @@ fn attachment_self_menu(ui: &mut Builder, f: &Facts, key: ObjKey) {
     sit_stand(ui, f);
     appearance_submenu(ui, f);
     take_off_submenu(ui, f);
+    // as on our own body: one who wears a mesh body clicks on that
+    ui.item("copy-filled", aurora_i18n::tr!("standin-menu-add"), CtxAction::AddStandIn);
     ui.separator();
     // Self.ToggleSitStand, greyed when RLVa would refuse the half that applies
     let toggle_blocked = if f.seated { f.stand_blocked } else { f.ground_sit_blocked };
@@ -2051,6 +2053,8 @@ mod tests {
             "common-stand-up",
             "common-appearance>",
             "common-remove>",
+            // ours: as on our own body
+            "standin-menu-add",
             "-",
             "ui-context-sit-stand",
             "extra-fly-land-8",

@@ -11,9 +11,9 @@ use crate::agent::MoveInput;
 use crate::cmdline::StandInCommand;
 use crate::theme::Palette;
 use crate::ui::{menu, widgets};
-use crate::world::standins::outfits;
 use crate::world::standins::store::{self, Loaded, Saved};
 use crate::world::standins::{Change, Refusal, STAND};
+use crate::world::standins::{backup, outfits};
 
 /// How far a stand-in steps up (m above its feet), and how far ahead it
 /// looks for the next tread.
@@ -103,6 +103,19 @@ pub(super) struct StandInSession {
     sealing: Option<std::thread::JoinHandle<()>>,
     /// Said this login that outfits are not saved.
     unsaved_said: bool,
+    /// The key the list is sealed with.
+    seals: Option<store::Seals>,
+    /// The list being written, off the frame thread: one at a time.
+    writing: Option<Writing>,
+    /// A change waited for the write before it.
+    unwritten: bool,
+    /// When a write of the list failed; told once until one succeeds.
+    failed_at: Option<std::time::Instant>,
+    failed_said: bool,
+    /// A copy of the folder from before a conversion is there.
+    has_copy: bool,
+    /// Its window, when the user has not been told of it.
+    copy_window: bool,
     /// A right click the scenario asks for (pixels).
     click: Option<(f32, f32)>,
     /// The right click menu: whose, and where the click was (pixels).
@@ -146,7 +159,7 @@ impl StandInSession {
             .spawn(|| {
                 let accounts = crate::settings::accounts_dir();
                 let other = crate::logging::another_viewer_open();
-                outfits::seal_all(&accounts, crate::cache::key(), crate::cache::key_kept(), other)
+                outfits::seal_all(&accounts, &store::Seals::installation(), other)
             })
             .map_err(|e| log::warn!("outfits of stand-ins not sealed: {e}"))
             .ok();
@@ -155,6 +168,15 @@ impl StandInSession {
             ..Default::default()
         }
     }
+}
+
+/// How long a failed write of the list waits to be tried again.
+const SAVE_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+struct Writing {
+    thread: std::thread::JoinHandle<std::io::Result<()>>,
+    path: std::path::PathBuf,
+    list: Saved,
 }
 
 #[derive(Default)]
@@ -490,7 +512,7 @@ impl App {
         }
         if all && self.standin_persists() {
             let folder = crate::settings::account_dir(&self.world.agent_id);
-            for (file_key, _, saved) in store::others(&folder, &key) {
+            for (file_key, _, saved) in store::others(&folder, &key, &self.standin_seals()) {
                 let grid = if saved.grid.is_empty() { file_key } else { saved.grid };
                 for s in saved.standins {
                     let sim = s.sim.unwrap_or_else(|| "?".into());
@@ -546,7 +568,9 @@ impl App {
             return Err(Refusal::NoSuchStandIn);
         }
         let folder = crate::settings::account_dir(&self.world.agent_id);
-        for (file_key, path, mut saved) in store::others(&folder, &key) {
+        self.standin_written(true);
+        let seals = self.standin_seals();
+        for (file_key, path, mut saved) in store::others(&folder, &key, &seals) {
             if !same(grid, &saved.grid) && !same(grid, &file_key) {
                 continue;
             }
@@ -560,17 +584,17 @@ impl App {
                 return Ok(());
             }
             let removed = saved.standins.remove(index);
-            let written = serde_json::to_string_pretty(&saved)
-                .map_err(std::io::Error::other)
-                .and_then(|text| store::save(&path, &text));
-            match written {
+            match store::save(&path, &saved, &seals) {
                 Ok(()) => {
                     let name = removed
                         .name
                         .unwrap_or_else(|| aurora_i18n::tr!("standin-made", number = removed.number).to_string());
                     self.standin_say(aurora_i18n::tr!("standin-deleted", name = name.as_str()));
                 }
-                Err(e) => log::warn!("stand-ins not saved: {e}"),
+                Err(e) => {
+                    log::warn!("stand-ins not saved: {e}");
+                    self.standin_say(aurora_i18n::tr!("standin-delete-failed"));
+                }
             }
             return Ok(());
         }
@@ -907,6 +931,7 @@ impl App {
 
     /// The right click menu and the card of its Rename.
     pub(super) fn standin_windows(&mut self, ctx: &egui::Context, p: &Palette) {
+        self.standin_copy_window(ctx, p);
         self.standin_menu_window(ctx, p);
         self.standin_rename_window(ctx, p);
         self.standin_hover_window(ctx, p);
@@ -955,6 +980,7 @@ impl App {
         let pos = egui::pos2(at.0, at.1) / ctx.pixels_per_point();
         let mut open = true;
         let mut chosen = None;
+        let (has_copy, mut remove_copy) = (self.standins.has_copy, false);
         menu::popup_at(ctx, egui::Id::unique("standin_menu"), pos, &mut open, p, |ui| {
             menu::item_if(ui, p, "user-filled", &name, false);
             menu::separator(ui, p);
@@ -1008,7 +1034,17 @@ impl App {
             if menu::item(ui, p, "trash-filled", aurora_i18n::tr!("standin-menu-delete")) {
                 chosen = Some(MenuAction::Delete);
             }
+            if has_copy {
+                menu::separator(ui, p);
+                if menu::item(ui, p, "trash-filled", aurora_i18n::tr!("standin-menu-remove-copy")) {
+                    remove_copy = true;
+                }
+            }
         });
+        if remove_copy {
+            self.standins.menu = None;
+            self.standin_remove_copy();
+        }
         if !open || chosen.is_some() {
             self.standins.menu = None;
         }
@@ -1244,8 +1280,11 @@ impl App {
     pub(super) fn end_standin_session(&mut self) {
         let adopted = self.world.release_standin().is_some();
         self.standin_restore();
-        if self.standins.outfits.try_again() || adopted {
+        self.standin_written(true);
+        let waiting = std::mem::take(&mut self.standins.unwritten) | self.standins.failed_at.take().is_some();
+        if self.standins.outfits.try_again() || adopted || waiting {
             self.standin_save();
+            self.standin_written(true);
         }
     }
 
@@ -1295,6 +1334,12 @@ impl App {
             return;
         }
         // (nothing of an earlier login's)
+        self.standin_written(true);
+        self.standins.unwritten = false;
+        self.standins.failed_at = None;
+        self.standins.failed_said = false;
+        self.standins.has_copy = false;
+        self.standins.copy_window = false;
         self.standins.store = None;
         self.standins.saved = None;
         self.standins.views.clear();
@@ -1308,14 +1353,23 @@ impl App {
         let mut kept = Saved::default();
         if self.standin_persists() {
             let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
-            let path = store::path(&crate::settings::account_dir(&self.world.agent_id), &grid);
+            let account = crate::settings::account_dir(&self.world.agent_id);
+            let path = store::path(&account, &grid);
+            let seals = self.standin_seals();
             // as with a newer file: nothing of it is read or written
             let waits = store::must_wait(&path, crate::logging::another_viewer_open());
-            match if waits { Loaded::LeaveAlone } else { store::load(&path) } {
+            match if waits { Loaded::LeaveAlone } else { store::load(&path, &seals) } {
                 Loaded::Ok(saved) => {
                     kept = saved;
                     self.standins.store = Some(path);
+                    if !seals.kept {
+                        self.standin_say(aurora_i18n::tr!("standin-unkept"));
+                    }
+                    backup::expire(&account, std::time::SystemTime::now());
+                    self.standins.has_copy = !backup::copies(&account).is_empty();
+                    self.standins.copy_window = backup::untold(&account).is_some();
                 }
+                Loaded::NoCopy => self.standin_say(aurora_i18n::tr!("standin-no-copy")),
                 Loaded::SetAside => {
                     self.standin_say(aurora_i18n::tr!("standin-file-bad"));
                     self.standins.store = Some(path);
@@ -1343,9 +1397,14 @@ impl App {
 
     /// Write the file if what it should hold has changed.
     fn standin_save(&mut self) {
+        self.standin_written(false);
         let Some(path) = self.standins.store.clone().filter(|_| self.world.standins_loaded()) else {
             return;
         };
+        if self.standins.writing.is_some() {
+            self.standins.unwritten = true;
+            return;
+        }
         if let Some(number) = self.world.adopted_standin() {
             self.world.set_standin_view(number, self.camera.view_record());
         }
@@ -1355,23 +1414,114 @@ impl App {
         if !self.standins.outfits.keep(&folder, &cache, &worn) && !std::mem::replace(&mut self.standins.unsaved_said, true) {
             self.standin_say(aurora_i18n::tr!("standin-outfit-unsaved"));
         }
+        if self.standins.outfits.take_failure() {
+            self.standin_say_save_failed();
+        }
         let mut kept = self.world.saved_standins();
         self.standins.outfits.name(&mut kept);
         kept.grid = self.standin_grid().1;
         // compared before it is written out: that costs milliseconds with
         // many held poses, every second
+        let seals = self.standin_seals();
+        // (no key kept: said at the load)
+        if !seals.kept || self.standins.failed_at.is_some_and(|at| at.elapsed() < SAVE_RETRY) {
+            return;
+        }
+        self.standins.unwritten = false;
         if self.standins.saved.as_ref() != Some(&kept) {
-            let Ok(text) = serde_json::to_string_pretty(&kept) else {
-                return;
-            };
-            match store::save(&path, &text) {
-                Ok(()) => {
-                    // only once the file no longer names them
-                    self.standins.outfits.forget(&folder, &kept);
-                    self.standins.saved = Some(kept);
-                }
+            let (to, list) = (path.clone(), kept.clone());
+            let thread = std::thread::Builder::new()
+                .name("standin-save".into())
+                .spawn(move || store::save(&to, &list, &seals));
+            match thread {
+                Ok(thread) => self.standins.writing = Some(Writing { thread, path, list: kept }),
                 Err(e) => log::warn!("stand-ins not saved: {e}"),
             }
+        }
+    }
+
+    /// The end of the write under way, waited for when `wait`.
+    fn standin_written(&mut self, wait: bool) {
+        if self.standins.writing.as_ref().is_none_or(|w| !wait && !w.thread.is_finished()) {
+            return;
+        }
+        let Some(writing) = self.standins.writing.take() else {
+            return;
+        };
+        match writing.thread.join() {
+            Ok(Ok(())) => {
+                // only once the file, read back, no longer names them
+                self.standins.outfits.forget(&outfits::folder(&writing.path), &writing.list);
+                self.standins.saved = Some(writing.list);
+                self.standins.failed_at = None;
+                if self.standins.outfits.all_written() {
+                    self.standins.failed_said = false;
+                }
+            }
+            failed => {
+                match failed {
+                    Ok(Err(e)) => log::warn!("stand-ins not saved: {e}"),
+                    _ => log::warn!("stand-ins not saved: the writing stopped short"),
+                }
+                self.standins.failed_at = Some(std::time::Instant::now());
+                self.standin_say_save_failed();
+            }
+        }
+    }
+
+    fn standin_say_save_failed(&mut self) {
+        if !std::mem::replace(&mut self.standins.failed_said, true) {
+            self.standin_say(aurora_i18n::tr!("standin-save-failed"));
+        }
+    }
+
+    fn standin_seals(&mut self) -> store::Seals {
+        self.standins.seals.get_or_insert_with(store::Seals::installation).clone()
+    }
+
+    fn standin_remove_copy(&mut self) {
+        let account = crate::settings::account_dir(&self.world.agent_id);
+        match backup::remove(&account) {
+            Ok(()) => self.standin_say(aurora_i18n::tr!("standin-copy-removed")),
+            Err(e) => {
+                log::warn!("the copy of the stand-ins not removed: {e}");
+                self.standin_say(aurora_i18n::tr!("standin-copy-not-removed"));
+            }
+        }
+        self.standins.has_copy = !backup::copies(&account).is_empty();
+        self.standins.copy_window = false;
+    }
+
+    /// Once: the folder was copied before it was converted.
+    fn standin_copy_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        if !self.standins.copy_window {
+            return;
+        }
+        let account = crate::settings::account_dir(&self.world.agent_id);
+        let shown = backup::copies(&account);
+        let folder = shown.last().map(|c| crate::cache_location::display(c)).unwrap_or_default();
+        let (mut remove, mut keep) = (false, false);
+        let modal = widgets::Modal::new(egui::Id::unique("standin_copy")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            let text = aurora_i18n::tr!("standin-copy-kept", folder = folder.as_str());
+            ui.add(
+                egui::Label::new(egui::RichText::new(text).size(12.5).color(p.ink))
+                    .wrap()
+                    .selectable(true),
+            );
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                use widgets::ActionKind::{Flat, Primary};
+                let size = egui::vec2(160.0, 30.0);
+                keep = widgets::action_button(ui, p, "check", aurora_i18n::tr!("standin-copy-keep"), Primary, size).clicked();
+                remove = widgets::action_button(ui, p, "trash-filled", aurora_i18n::tr!("standin-copy-remove"), Flat, size).clicked();
+            });
+        });
+        if remove {
+            self.standin_remove_copy();
+        } else if keep || modal.should_close() {
+            backup::told(&account, std::time::SystemTime::now());
+            self.standins.copy_window = false;
         }
     }
 
@@ -1659,7 +1809,8 @@ impl App {
                 && self.world.set_standin_follow(made[0], true).is_ok();
             self.demo_check(ok, "three made, one named, one hidden");
             self.standin_save();
-            let written = self.standins.saved.is_some();
+            self.standin_written(true);
+            let written = self.standins.saved.as_ref().is_some_and(|s| s.standins.len() == 3);
             self.demo_check(written, "kept on disk");
         } else {
             let list = self.world.standin_list();

@@ -55,6 +55,11 @@ fn confirm(ctx: &egui::Context, p: &Palette, st: &mut UninstallUi, actions: &mut
                 .wrap()
                 .selectable(true),
         );
+        ui.add(
+            egui::Label::new(RichText::new(tr!("uninstall-standins")).size(12.5).color(p.muted))
+                .wrap()
+                .selectable(true),
+        );
         ui.add_space(8.0);
         crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(280.0)

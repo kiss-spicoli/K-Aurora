@@ -634,7 +634,9 @@ impl App {
     /// LLAgent::stopCurrentAnimations only stops what the simulator signals
     /// (mPlayingAnimations), and leaves a local preview playing.
     pub(super) fn stop_preview_animations(&mut self) {
-        for play in std::mem::take(&mut self.inventory_ui.plays) {
+        // (while a stand-in is adopted no stop reaches the region, so a play
+        // for everyone goes on and keeps its Stop button)
+        for play in plays::take_stopped(&mut self.inventory_ui.plays, self.net.held()) {
             self.stop_preview_play(play);
         }
     }
