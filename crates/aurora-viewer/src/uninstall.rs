@@ -711,6 +711,8 @@ pub fn command_line() -> i32 {
         saved_logins(Some(current))
     };
     let plan = plan(system.as_ref(), &logins);
+    // as the window says before its button
+    println!("{}", aurora_i18n::tr!("uninstall-standins"));
     let (steps, blender) = run(&plan, system.as_mut());
     let (remaining, kept) = left(&settings, &blender);
     let report = Report {

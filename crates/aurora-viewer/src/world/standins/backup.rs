@@ -35,16 +35,21 @@ pub fn back_up(standins: &Path) -> io::Result<()> {
     if copies(account).iter().any(holds_them) {
         return Ok(());
     }
-    let name = (1..)
+    // (one a cut left is made again; a folder of that name that is not
+    // ours is left, and the next name taken)
+    let name = (1..1000)
         .map(|n| if n == 1 { NAME.to_owned() } else { format!("{NAME}-{n}") })
-        .find(|name| !account.join(name).exists())
+        .find(|name| {
+            let partial = account.join(format!("{name}{PARTIAL}"));
+            !account.join(name).exists() && (!partial.exists() || remove_marked(&partial).is_ok())
+        })
         .ok_or_else(|| io::Error::other("no name left"))?;
     let partial = account.join(format!("{name}{PARTIAL}"));
-    // (one a cut left is made again)
-    gone(std::fs::remove_dir_all(&partial))?;
-    copy_folder(standins, &partial)?;
+    std::fs::create_dir_all(&partial)?;
+    // first, so that what a cut leaves is known for ours
     let made = SystemTime::now().duration_since(UNIX_EPOCH).map_err(io::Error::other)?.as_secs();
     store::put(&partial.join(MADE), made.to_string().as_bytes())?;
+    copy_folder(standins, &partial)?;
     rename_patiently(&partial, &account.join(name))
 }
 
@@ -95,11 +100,24 @@ fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
     Ok(())
 }
 
-fn gone(removed: io::Result<()>) -> io::Result<()> {
-    match removed {
-        Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
+/// Remove a folder of ours, its mark last so that a cut removal is finished
+/// another time. One without the mark is removed only when empty.
+fn remove_marked(folder: &Path) -> io::Result<()> {
+    if folder.join(MADE).is_file() {
+        for entry in std::fs::read_dir(folder)? {
+            let entry = entry?;
+            if entry.file_name() == MADE {
+                continue;
+            }
+            if entry.file_type()?.is_dir() {
+                std::fs::remove_dir_all(entry.path())?;
+            } else {
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+        std::fs::remove_file(folder.join(MADE))?;
     }
+    std::fs::remove_dir(folder)
 }
 
 fn is_copy(name: &str) -> bool {
@@ -125,37 +143,51 @@ pub fn copies(account: &Path) -> Vec<PathBuf> {
     found
 }
 
-/// What a cut copy or a cut removal left: a `.partial`, or a copy's name
-/// without its date. Unsealed like the copies, so they go too.
-fn leftovers(account: &Path) -> Vec<PathBuf> {
+/// What a cut copy left, by its mark: unsealed like the copies.
+fn partials(account: &Path) -> Vec<PathBuf> {
     std::fs::read_dir(account)
         .into_iter()
         .flatten()
         .flatten()
-        .filter(|e| {
-            let name = e.file_name();
-            let Some(name) = name.to_str() else { return false };
-            match name.strip_suffix(PARTIAL) {
-                Some(name) => is_copy(name),
-                None => is_copy(name) && !e.path().join(MADE).is_file(),
-            }
-        })
+        .filter(|e| e.file_name().to_str().and_then(|n| n.strip_suffix(PARTIAL)).is_some_and(is_copy))
         .map(|e| e.path())
-        .filter(|p| p.is_dir())
+        .filter(|p| p.join(MADE).is_file())
         .collect()
 }
 
-/// Remove every copy.
-pub fn remove(account: &Path) -> io::Result<()> {
-    for copy in copies(account).into_iter().chain(leftovers(account)) {
-        std::fs::remove_dir_all(copy)?;
+/// The lists kept beside themselves before a conversion (`<grid>.v4`): as
+/// plain as the copies, and gone with them.
+fn remove_kept_lists(account: &Path) -> io::Result<()> {
+    let Ok(entries) = std::fs::read_dir(account.join("standins")) else {
+        return Ok(());
+    };
+    for entry in entries {
+        let path = entry?.path();
+        let kept = path
+            .extension()
+            .and_then(|x| x.to_str())
+            .and_then(|x| x.strip_prefix('v'))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()));
+        if kept && path.is_file() {
+            std::fs::remove_file(path)?;
+        }
     }
     Ok(())
 }
 
-/// Remove the copies the user was told of [`KEPT`] ago, and any leftovers:
-/// called once the lists have loaded. One not yet told of stays.
-pub fn expire(account: &Path, now: SystemTime) {
+/// Remove every copy, at the user's press.
+pub fn remove(account: &Path) -> io::Result<()> {
+    remove_kept_lists(account)?;
+    for folder in copies(account).into_iter().chain(partials(account)) {
+        remove_marked(&folder)?;
+    }
+    Ok(())
+}
+
+/// Remove the copies the user was told of [`KEPT`] ago: called once a list
+/// has been read. One not yet told of stays, and so does one holding a list
+/// for which `opens` finds no sealed one in `standins`.
+pub fn expire(account: &Path, now: SystemTime, opens: impl Fn(&Path) -> bool) {
     let seen_long_ago = |copy: &PathBuf| {
         let told = std::fs::read_to_string(copy.join(TOLD))
             .ok()
@@ -165,8 +197,29 @@ pub fn expire(account: &Path, now: SystemTime) {
                 .is_ok_and(|age| age >= KEPT)
         })
     };
-    for copy in copies(account).into_iter().filter(seen_long_ago).chain(leftovers(account)) {
-        if let Err(e) = std::fs::remove_dir_all(&copy) {
+    let all_open = |copy: &PathBuf| {
+        std::fs::read_dir(copy).is_ok_and(|entries| {
+            entries
+                .flatten()
+                .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+                .all(|e| opens(&account.join("standins").join(e.file_name())))
+        })
+    };
+    let all = copies(account);
+    let due: Vec<_> = all.iter().filter(|c| seen_long_ago(c) && all_open(c)).collect();
+    if due.is_empty() {
+        return;
+    }
+    // (first, so that a failure is tried again while a copy is still there)
+    if due.len() == all.len()
+        && let Err(e) = remove_kept_lists(account)
+    {
+        log::warn!("the older stand-in lists not removed: {e}");
+        return;
+    }
+    let partials = partials(account);
+    for folder in due.into_iter().chain(&partials) {
+        if let Err(e) = remove_marked(folder) {
             log::warn!("the old copy of the stand-ins not removed: {e}");
         }
     }

@@ -55,6 +55,8 @@ pub struct SavedStandIn {
 }
 
 pub enum Loaded {
+    /// There is no file: nothing was read.
+    Nothing,
     /// What the file holds; nothing when there is none.
     Ok(Saved),
     /// It did not parse: set aside, a new one may be written.
@@ -154,7 +156,7 @@ pub fn path(account_dir: &Path, grid: &str) -> PathBuf {
 pub fn load(path: &Path, seals: &Seals) -> Loaded {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::Ok(Saved::default()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Loaded::Nothing,
         Err(e) => {
             log::warn!("stand-ins not read: {e}");
             return Loaded::LeaveAlone;
@@ -174,12 +176,28 @@ pub fn load(path: &Path, seals: &Seals) -> Loaded {
         Found::Shut => Loaded::LeaveAlone,
         Found::Unparsed(e) => {
             log::warn!("stand-ins file set aside: {e}");
-            match std::fs::rename(path, path.with_extension("bad")) {
-                Ok(()) => Loaded::SetAside,
+            match set_aside(path) {
+                Ok(_) => Loaded::SetAside,
                 Err(_) => Loaded::LeaveAlone,
             }
         }
     }
+}
+
+/// Rename a file that does not parse to the first free of `.bad`, `.bad2`,
+/// and so on: one set aside earlier is never written over.
+pub(super) fn set_aside(path: &Path) -> std::io::Result<std::path::PathBuf> {
+    let aside = (1..1000)
+        .map(|n| path.with_extension(if n == 1 { "bad".to_owned() } else { format!("bad{n}") }))
+        .find(|aside| !aside.exists())
+        .ok_or_else(|| std::io::Error::other("no name left"))?;
+    std::fs::rename(path, &aside)?;
+    Ok(aside)
+}
+
+/// Whether the list at `path` is sealed and opens here.
+pub fn opens(path: &Path, seals: &Seals) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| matches!(parse(&bytes, seals), Found::Sealed(_)))
 }
 
 /// Before an earlier version's file is written over: its whole folder is
@@ -232,6 +250,33 @@ pub fn read(path: &Path, seals: &Seals) -> Option<Saved> {
         Found::Sealed(saved) | Found::Plain(saved) => Some(saved),
         _ => None,
     }
+}
+
+/// Bring an account's kept stand-ins to this version's form and read the list
+/// of `grid`: the list, and whether it waits for another viewer to close.
+/// Off the frame thread: it copies and seals folders.
+pub fn open_account(accounts: &Path, account: &Path, grid: &str, seals: &Seals, other_open: bool) -> (Loaded, bool) {
+    super::outfits::seal_all(accounts, seals, other_open);
+    let current = path(account, grid);
+    // every grid's: a delete from here writes another's, and a copy goes only
+    // once each list in it has a sealed one
+    if seals.kept {
+        for list in std::fs::read_dir(account.join("standins")).into_iter().flatten().flatten() {
+            let list = list.path();
+            if list.extension().is_some_and(|x| x == "json") && !must_wait(&list, other_open) {
+                make_current(&list, seals);
+            }
+        }
+    }
+    if must_wait(&current, other_open) {
+        return (Loaded::LeaveAlone, true);
+    }
+    let loaded = load(&current, seals);
+    // (only when a list was really read)
+    if matches!(loaded, Loaded::Ok(_)) {
+        super::backup::expire(account, std::time::SystemTime::now(), |list| opens(list, seals));
+    }
+    (loaded, false)
 }
 
 /// The other grids' files beside `current`.
@@ -478,8 +523,8 @@ mod tests {
     #[test]
     fn with_no_copy_nothing_is_converted() {
         let (folder, file, outfit) = older_folder();
-        // a file where the copy would be made
-        write(&folder.join("standins-before-update.partial"), "in the way");
+        // every write fails, as on a full disk
+        cut::after(Some(0));
         assert!(matches!(load(&file, &seals(1)), Loaded::NoCopy));
         assert!(!make_current(&file, &seals(1)));
         assert!(save(&file, &Saved::default(), &seals(1)).is_err());
@@ -490,8 +535,8 @@ mod tests {
         let other = accounts.join("one/standins/agni.outfits/one/outfit.json");
         write(&list, OLDER);
         write(&other, "a made-up outfit");
-        write(&accounts.join("one/standins-before-update.partial"), "in the way");
         crate::world::standins::outfits::seal_all(&accounts, &seals(1), false);
+        cut::after(None);
         for (path, was) in [(&list, OLDER), (&other, "a made-up outfit"), (&outfit, "a made-up outfit")] {
             assert_eq!(std::fs::read_to_string(path).expect("there"), was, "{path:?}");
         }
@@ -535,31 +580,74 @@ mod tests {
     #[test]
     fn the_copy_goes_after_its_days_or_at_a_press() {
         use std::time::{Duration, SystemTime};
+        let sealed = |list: &Path| opens(list, &seals(1));
         let (folder, file, _) = older_folder();
         assert!(make_current(&file, &seals(1)));
         // one not yet told of stays however long it waits
         let now = SystemTime::now();
-        backup::expire(&folder, now + 3 * backup::KEPT);
+        backup::expire(&folder, now + 3 * backup::KEPT, sealed);
         assert_eq!(backup::copies(&folder).len(), 1);
         assert!(backup::untold(&folder).is_some());
         // its days start when the user is told
         let told = now + 2 * backup::KEPT;
         backup::told(&folder, told);
         assert!(backup::untold(&folder).is_none());
-        backup::expire(&folder, told + backup::KEPT - Duration::from_secs(60));
+        backup::expire(&folder, told + backup::KEPT - Duration::from_secs(60), sealed);
         assert_eq!(backup::copies(&folder).len(), 1);
-        backup::expire(&folder, told + backup::KEPT + Duration::from_secs(60));
+        // a list in the copy with no sealed one beside it keeps the copy
+        let kept_list = file.with_extension("v4");
+        assert!(kept_list.exists());
+        let sealed_bytes = std::fs::read(&file).expect("there");
+        write(&file, "{ not it");
+        backup::expire(&folder, told + backup::KEPT + Duration::from_secs(60), sealed);
+        assert_eq!(backup::copies(&folder).len(), 1);
+        assert!(kept_list.exists());
+        std::fs::write(&file, sealed_bytes).expect("back");
+        backup::expire(&folder, told + backup::KEPT + Duration::from_secs(60), sealed);
         assert!(backup::copies(&folder).is_empty());
+        assert!(!kept_list.exists(), "the older list goes with the copy");
         write(&file, OLDER);
         assert!(make_current(&file, &seals(1)));
-        // what a cut copy or removal left goes too
-        let left = ["standins-before-update-7.partial", "standins-before-update-8"];
-        for name in left {
+        // what a cut copy left goes too; folders without our mark are not ours
+        let left = folder.join("standins-before-update-7.partial");
+        let theirs = ["standins-before-update-8", "standins-before-update-9.partial"];
+        write(&left.join("made.txt"), "1");
+        write(&left.join("agni.json"), OLDER);
+        for name in theirs {
             write(&folder.join(name).join("agni.json"), OLDER);
         }
         backup::remove(&folder).expect("removed");
         assert!(backup::copies(&folder).is_empty() && file.exists());
-        assert!(left.iter().all(|name| !folder.join(name).exists()));
+        assert!(!left.exists() && !file.with_extension("v4").exists());
+        assert!(theirs.iter().all(|name| folder.join(name).join("agni.json").exists()));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn the_copy_stays_until_a_list_is_really_read() {
+        let (folder, file, _) = older_folder();
+        let accounts = folder.join("no-accounts");
+        let other = path(&folder, "aditi");
+        write(&other, &OLDER.replace("agni", "aditi"));
+        // one never logged in to is converted all the same
+        assert!(matches!(
+            open_account(&accounts, &folder, "agni", &seals(1), false),
+            (Loaded::Ok(_), false)
+        ));
+        assert!(opens(&file, &seals(1)) && opens(&other, &seals(1)));
+        let long_ago = std::time::SystemTime::now() - 2 * backup::KEPT;
+        backup::told(&folder, long_ago);
+        // a grid with no list of its own reads nothing, so removes nothing
+        assert!(matches!(
+            open_account(&accounts, &folder, "other", &seals(1), false),
+            (Loaded::Nothing, false)
+        ));
+        assert_eq!(backup::copies(&folder).len(), 1);
+        assert!(matches!(
+            open_account(&accounts, &folder, "agni", &seals(1), false),
+            (Loaded::Ok(_), false)
+        ));
+        assert!(backup::copies(&folder).is_empty());
         let _ = std::fs::remove_dir_all(folder);
     }
 
@@ -567,10 +655,14 @@ mod tests {
     fn a_bad_file_is_set_aside_and_a_newer_one_left() {
         let folder = account();
         let file = path(&folder, "agni");
-        assert!(matches!(load(&file, &seals(1)), Loaded::Ok(s) if s.standins.is_empty()));
+        assert!(matches!(load(&file, &seals(1)), Loaded::Nothing));
         write(&file, "{ truncated");
         assert!(matches!(load(&file, &seals(1)), Loaded::SetAside));
         assert!(!file.exists() && file.with_extension("bad").exists());
+        write(&file, "{ truncated again");
+        assert!(matches!(load(&file, &seals(1)), Loaded::SetAside));
+        assert!(file.with_extension("bad2").exists());
+        assert_eq!(std::fs::read_to_string(file.with_extension("bad")).expect("kept"), "{ truncated");
         write(&file, r#"{"version":99}"#);
         assert!(matches!(load(&file, &seals(1)), Loaded::LeaveAlone));
         assert!(save(&file, &Saved::default(), &seals(1)).is_err());

@@ -85,6 +85,29 @@ fn keep_last_local_play(actions: &mut Vec<InvAction>) {
     });
 }
 
+/// The kept stand-ins of a login being made ready.
+struct Loading {
+    agent: uuid::Uuid,
+    grid: String,
+    since: std::time::Instant,
+    said: bool,
+    thread: std::thread::JoinHandle<Kept>,
+}
+
+/// What came of it.
+struct Kept {
+    seals: store::Seals,
+    path: std::path::PathBuf,
+    loaded: Loaded,
+    /// Left for another viewer to close.
+    waits: bool,
+    has_copy: bool,
+    untold: bool,
+}
+
+/// How long the reading may take before a word says that it is under way.
+const LOADING_WORD: std::time::Duration = std::time::Duration::from_millis(500);
+
 #[derive(Default)]
 pub(super) struct StandInSession {
     /// The file they are kept in; None when not to be written.
@@ -101,6 +124,8 @@ pub(super) struct StandInSession {
     /// The sealing of earlier builds' plain outfit files, started with the
     /// viewer; taken once waited for.
     sealing: Option<std::thread::JoinHandle<()>>,
+    /// The kept ones being read, off the frame thread.
+    loading: Option<Loading>,
     /// Said this login that outfits are not saved.
     unsaved_said: bool,
     /// The key the list is sealed with.
@@ -579,8 +604,13 @@ impl App {
                 named && same(sim, s.sim.as_deref().unwrap_or("?"))
             });
             let Some(index) = found else { continue };
-            if store::must_wait(&path, crate::logging::another_viewer_open()) {
-                self.standin_say(aurora_i18n::tr!("standin-other-window-delete"));
+            // still an earlier version's: writing it would copy its folder here
+            if store::must_wait(&path, true) {
+                self.standin_say(if crate::logging::another_viewer_open() {
+                    aurora_i18n::tr!("standin-other-window-delete")
+                } else {
+                    aurora_i18n::tr!("standin-no-copy")
+                });
                 return Ok(());
             }
             let removed = saved.standins.remove(index);
@@ -768,7 +798,10 @@ impl App {
             MenuAction::ClearPose => {
                 if let Some(id) = self.world.standin_id(number) {
                     self.ik_editor.stop_pose_session(id);
-                    self.world.set_standin_held(&id, None);
+                    if self.world.set_standin_held(&id, None) {
+                        self.scene.forget_motions(id);
+                        self.ik_editor.forget_pose_session(id);
+                    }
                 }
                 Ok(())
             }
@@ -823,6 +856,7 @@ impl App {
         // what it holds is what it shows: taken again, the user's own changes
         // would count as captured, and no export would write them
         if self.world.standin_held(&id).is_some() && !self.world.standin_moving(&id) {
+            self.standin_say(aurora_i18n::tr!("standin-pose-already-held"));
             return;
         }
         let pose = self
@@ -893,7 +927,9 @@ impl App {
     /// What the Poser changed, and what a chosen file brought.
     pub(super) fn standin_poses_from_poser(&mut self) {
         for (id, pose) in self.ik_editor.take_held_poses() {
-            self.world.set_standin_held(&id, pose);
+            if self.world.set_standin_held(&id, pose) {
+                self.scene.forget_motions(id);
+            }
         }
         let (loaded, said) = self
             .standins
@@ -1329,11 +1365,46 @@ impl App {
     }
 
     /// Once in the world, bring in what was kept for this account and grid.
+    /// The files are copied, converted and read on a thread of their own; the
+    /// stand-ins come when it is done, and none is made before.
     fn standin_load(&mut self) {
         if self.world.standins_loaded() || !self.world.standins_ready() {
             return;
         }
-        // (nothing of an earlier login's)
+        let agent = self.world.agent_id;
+        let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
+        if !self.standin_persists() {
+            self.standin_forget_login();
+            self.standin_bring_in(Saved::default());
+            return;
+        }
+        match self.standins.loading.take() {
+            Some(mut job) if !job.thread.is_finished() => {
+                if !job.said && job.since.elapsed() >= LOADING_WORD {
+                    job.said = true;
+                    self.standin_say(aurora_i18n::tr!("standin-loading"));
+                }
+                self.standins.loading = Some(job);
+            }
+            Some(job) if job.agent == agent && job.grid == grid => {
+                let kept = job.thread.join();
+                let saved = match kept {
+                    Ok(kept) => self.standin_take_kept(kept),
+                    Err(_) => {
+                        log::warn!("stand-ins not read: the reading stopped short");
+                        self.standin_say(aurora_i18n::tr!("standin-file-left"));
+                        Saved::default()
+                    }
+                };
+                self.standin_bring_in(saved);
+            }
+            // none yet, or one of another login
+            _ => self.standin_start_loading(agent, grid),
+        }
+    }
+
+    /// Nothing of an earlier login's stays.
+    fn standin_forget_login(&mut self) {
         self.standin_written(true);
         self.standins.unwritten = false;
         self.standins.failed_at = None;
@@ -1346,38 +1417,99 @@ impl App {
         self.standins.viewing = None;
         self.standins.outfits = outfits::Keeper::default();
         self.standins.unsaved_said = false;
-        // before any outfit is read
-        if self.standins.sealing.take().is_some_and(|pass| pass.join().is_err()) {
-            log::warn!("outfits of stand-ins: the sealing stopped short");
-        }
-        let mut kept = Saved::default();
-        if self.standin_persists() {
-            let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
-            let account = crate::settings::account_dir(&self.world.agent_id);
-            let path = store::path(&account, &grid);
-            let seals = self.standin_seals();
-            // as with a newer file: nothing of it is read or written
-            let waits = store::must_wait(&path, crate::logging::another_viewer_open());
-            match if waits { Loaded::LeaveAlone } else { store::load(&path, &seals) } {
-                Loaded::Ok(saved) => {
-                    kept = saved;
-                    self.standins.store = Some(path);
-                    if !seals.kept {
-                        self.standin_say(aurora_i18n::tr!("standin-unkept"));
-                    }
-                    backup::expire(&account, std::time::SystemTime::now());
-                    self.standins.has_copy = !backup::copies(&account).is_empty();
-                    self.standins.copy_window = backup::untold(&account).is_some();
-                }
-                Loaded::NoCopy => self.standin_say(aurora_i18n::tr!("standin-no-copy")),
-                Loaded::SetAside => {
-                    self.standin_say(aurora_i18n::tr!("standin-file-bad"));
-                    self.standins.store = Some(path);
-                }
-                Loaded::LeaveAlone if waits => self.standin_say(aurora_i18n::tr!("standin-other-window")),
-                Loaded::LeaveAlone => self.standin_say(aurora_i18n::tr!("standin-file-left")),
+    }
+
+    fn standin_start_loading(&mut self, agent: uuid::Uuid, grid: String) {
+        self.standin_forget_login();
+        let account = crate::settings::account_dir(&agent);
+        let accounts = crate::settings::accounts_dir();
+        let other_open = crate::logging::another_viewer_open();
+        let (sealing, seals) = (self.standins.sealing.take(), self.standins.seals.clone());
+        let of_grid = grid.clone();
+        let thread = std::thread::Builder::new().name("standin-load".into()).spawn(move || {
+            // before any outfit is read
+            if sealing.is_some_and(|pass| pass.join().is_err()) {
+                log::warn!("outfits of stand-ins: the sealing stopped short");
+            }
+            let seals = seals.unwrap_or_else(store::Seals::installation);
+            let (loaded, waits) = store::open_account(&accounts, &account, &of_grid, &seals, other_open);
+            Kept {
+                path: store::path(&account, &of_grid),
+                has_copy: !backup::copies(&account).is_empty(),
+                untold: backup::untold(&account).is_some(),
+                seals,
+                loaded,
+                waits,
+            }
+        });
+        match thread {
+            Ok(thread) => {
+                self.world.standins_loading();
+                self.standins.loading = Some(Loading {
+                    agent,
+                    grid,
+                    since: std::time::Instant::now(),
+                    said: false,
+                    thread,
+                });
+            }
+            Err(e) => {
+                log::warn!("stand-ins not read: {e}");
+                self.standin_say(aurora_i18n::tr!("standin-file-left"));
+                self.standin_bring_in(Saved::default());
             }
         }
+    }
+
+    /// What to say of the reading, and the list to bring in.
+    fn standin_take_kept(&mut self, kept: Kept) -> Saved {
+        let Kept {
+            seals,
+            path,
+            loaded,
+            waits,
+            has_copy,
+            untold,
+        } = kept;
+        let keeps = seals.kept;
+        self.standins.seals = Some(seals);
+        let saved = match loaded {
+            loaded @ (Loaded::Ok(_) | Loaded::Nothing) => {
+                self.standins.store = Some(path);
+                if !keeps {
+                    self.standin_say(aurora_i18n::tr!("standin-unkept"));
+                }
+                match loaded {
+                    Loaded::Ok(saved) => saved,
+                    _ => Saved::default(),
+                }
+            }
+            Loaded::NoCopy => {
+                self.standin_say(aurora_i18n::tr!("standin-no-copy"));
+                Saved::default()
+            }
+            Loaded::SetAside => {
+                self.standin_say(aurora_i18n::tr!("standin-file-bad"));
+                self.standins.store = Some(path);
+                Saved::default()
+            }
+            Loaded::LeaveAlone => {
+                self.standin_say(if waits {
+                    aurora_i18n::tr!("standin-other-window")
+                } else if !keeps {
+                    aurora_i18n::tr!("standin-no-key")
+                } else {
+                    aurora_i18n::tr!("standin-file-left")
+                });
+                Saved::default()
+            }
+        };
+        self.standins.has_copy = has_copy;
+        self.standins.copy_window = untold;
+        saved
+    }
+
+    fn standin_bring_in(&mut self, kept: Saved) {
         let folder = self.standins.store.as_deref().map(outfits::folder);
         let cache = self.scene.textures.cache_dir().to_owned();
         let keeper = &mut self.standins.outfits;
@@ -1508,6 +1640,16 @@ impl App {
                 egui::Label::new(egui::RichText::new(text).size(12.5).color(p.ink))
                     .wrap()
                     .selectable(true),
+            );
+            ui.add_space(8.0);
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(aurora_i18n::tr!("standin-copy-old-poses"))
+                        .size(12.5)
+                        .color(p.muted),
+                )
+                .wrap()
+                .selectable(true),
             );
             ui.add_space(10.0);
             ui.horizontal(|ui| {
@@ -2035,20 +2177,37 @@ impl App {
                 // the head and eyes turn by where each one stands: the eyes are
                 // left out, and the rest stays within hundredths, where a pose
                 // left on is off by tenths
-                let names = &self.world.avatar_lib.rig.canonical_names;
+                let rig = &self.world.avatar_lib.rig;
                 let poses = &self.world.avatar_poses;
-                let off = ids.get(3).and_then(|fresh| poses.get(&ids[1]).zip(poses.get(fresh))).map(|(a, b)| {
-                    a.iter()
-                        .zip(b)
-                        .zip(names)
-                        .filter(|(_, name)| !name.contains("Eye"))
-                        .flat_map(|((a, b), _)| a.to_cols_array().into_iter().zip(b.to_cols_array()))
-                        .fold(0.0f32, |worst, (a, b)| worst.max((a - b).abs()))
+                // the largest difference of any matrix term, and its joint
+                let worst = ids
+                    .get(3)
+                    .and_then(|fresh| poses.get(&ids[1]).zip(poses.get(fresh)))
+                    .and_then(|(a, b)| {
+                        a.iter()
+                            .zip(b)
+                            .zip(rig.canonical_names.iter().zip(&rig.default_world_inv))
+                            .filter(|(_, (name, _))| !name.contains("Eye"))
+                            .map(|((a, b), (name, inverse))| {
+                                let terms = a.to_cols_array().into_iter().zip(b.to_cols_array());
+                                let off = terms.fold(0.0f32, |worst, (a, b)| worst.max((a - b).abs()));
+                                (off, name, *a * inverse.inverse(), *b * inverse.inverse())
+                            })
+                            .max_by(|a, b| a.0.total_cmp(&b.0))
+                    });
+                let off = worst.as_ref().map(|w| w.0);
+                // as the joint itself has it: how far turned, how far away
+                let which = worst.map(|(_, name, a, b)| {
+                    let (_, turn_a, at_a) = a.to_scale_rotation_translation();
+                    let (_, turn_b, at_b) = b.to_scale_rotation_translation();
+                    let (turn, place) = (turn_a.angle_between(turn_b), at_a.distance(at_b));
+                    let kind = if place > turn { "a place" } else { "a turn" };
+                    format!("{name}, {kind}: turned {:.1} deg, {place:.3} m away", turn.to_degrees())
                 });
                 let clean = self.world.standin_held(&ids[1]).is_none() && self.world.standin_sources(&ids[1]).is_empty();
                 self.demo_check(
                     clean && off.is_some_and(|d| d < 0.05),
-                    &format!("reset: as a new one stands (off {off:?})"),
+                    &format!("reset: as a new one stands (off {off:?} at {which:?})"),
                 );
                 done = true;
             }

@@ -158,6 +158,9 @@ pub struct StandIns {
     last_number: u32,
     /// Those kept on disk have been brought in (or there is no file).
     loaded: bool,
+    /// They are being read: none is made meanwhile, which could take the
+    /// number of a kept one.
+    loading: bool,
     /// We have been out of the world since the last report.
     in_transit: bool,
     /// The region last reported on.
@@ -669,7 +672,7 @@ impl World {
     /// A new stand-in in front of whoever is driven, dressed as whoever is
     /// driven is.
     pub fn new_standin(&mut self, follows_teleport: bool) -> Result<u32, Refusal> {
-        if !self.arrived() {
+        if !self.arrived() || self.standins.loading {
             return Err(Refusal::NotReady);
         }
         let slot = self.free_slot()?;
@@ -688,7 +691,7 @@ impl World {
     /// Another beside `number`, facing the same way, flying if it flies and
     /// following if it follows. (Stage 1: dressed as we are now.)
     pub fn duplicate_standin(&mut self, number: u32) -> Result<u32, Refusal> {
-        if !self.arrived() {
+        if !self.arrived() || self.standins.loading {
             return Err(Refusal::NotReady);
         }
         let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
@@ -929,8 +932,15 @@ impl World {
         self.standins.by_id(id)?.held.clone()
     }
 
-    /// Give a stand-in a pose to hold, or take it away.
-    pub fn set_standin_held(&mut self, id: &Uuid, pose: Option<held::HeldPose>) {
+    /// Give a stand-in a pose to hold, or take it away. True when its picture
+    /// was taken away too: the app restarts its motions
+    /// (`Scene::forget_motions`).
+    ///
+    /// A pose of unknown rights leaves nothing behind, so that what is held
+    /// next is read from what plays then, and has those rights. One that is
+    /// refused is remembered.
+    pub fn set_standin_held(&mut self, id: &Uuid, pose: Option<held::HeldPose>) -> bool {
+        let mut forgotten = false;
         if let Some(s) = self.standins.list.iter_mut().find(|s| s.id == *id)
             && s.held.as_deref() != pose.as_ref()
         {
@@ -938,11 +948,21 @@ impl World {
             if pose.is_none()
                 && let Some(was) = &s.held
             {
-                let was = Source::Pose(was.rights.clone());
-                s.note_shown(was);
+                if was.rights == held::Rights::Unknown {
+                    s.stopped = Some(Instant::now());
+                    forgotten = true;
+                } else {
+                    let was = Source::Pose(was.rights.clone());
+                    s.note_shown(was);
+                }
             }
             s.held = pose.map(Arc::new);
         }
+        // nothing is read from it until it is drawn afresh
+        if forgotten {
+            self.avatar_poses.remove(id);
+        }
+        forgotten
     }
 
     /// Put a stand-in back as a new one stands: no held pose, nothing played,
@@ -1131,6 +1151,11 @@ impl World {
         self.arrived()
     }
 
+    /// The kept ones are being read; [`Self::restore_standins`] ends it.
+    pub fn standins_loading(&mut self) {
+        self.standins.loading = true;
+    }
+
     pub fn standins_loaded(&self) -> bool {
         self.standins.loaded
     }
@@ -1146,6 +1171,7 @@ impl World {
         mut outfit: impl FnMut(Uuid) -> Result<Arc<Outfit>, outfits::Unread>,
     ) -> Vec<(u32, outfits::Unread)> {
         self.standins.loaded = true;
+        self.standins.loading = false;
         let (mut unread, mut followers) = (Vec::new(), 0u32);
         for kept in saved.standins {
             let position = Vec3::from_array(kept.position);
@@ -2576,6 +2602,35 @@ mod tests {
             }],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn a_cleared_pose_of_unknown_rights_leaves_nothing_behind() {
+        let mut w = world();
+        w.new_standin(false).expect("made");
+        let id = w.standins.list[0].id;
+        w.set_standin_held(&id, Some(a_pose()));
+        w.avatar_poses.insert(id, vec![glam::Mat4::IDENTITY]);
+        assert!(w.set_standin_held(&id, None));
+        assert!(w.standin_sources(&id).is_empty(), "{:?}", w.standin_sources(&id));
+        assert!(!w.avatar_poses.contains_key(&id), "what it held cannot be taken again");
+        assert!(!w.standin_settled(&id));
+        // a refused one is remembered
+        let mut refused = a_pose();
+        refused.rights = held::Rights::Refused("made up".into());
+        let source = Source::Pose(refused.rights.clone());
+        w.set_standin_held(&id, Some(refused));
+        assert!(!w.set_standin_held(&id, None));
+        assert_eq!(w.standin_sources(&id), [source]);
+    }
+
+    #[test]
+    fn none_is_made_while_the_kept_ones_are_read() {
+        let mut w = world();
+        w.standins_loading();
+        assert_eq!(w.new_standin(false), Err(Refusal::NotReady));
+        w.restore_standins(Saved::default(), |_| Err(outfits::Unread::Lost));
+        assert!(w.new_standin(false).is_ok());
     }
 
     #[test]

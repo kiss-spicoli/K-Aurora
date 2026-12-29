@@ -98,7 +98,7 @@ pub(crate) fn refusal(rights: &Rights) -> Option<String> {
     match rights {
         Rights::Free => None,
         Rights::Refused(name) => Some(aurora_i18n::tr!("standin-pose-no-rights", name = name.as_str()).to_string()),
-        Rights::Unknown => Some(aurora_i18n::tr!("standin-pose-unknown-rights").to_string()),
+        Rights::Unknown => Some(aurora_i18n::tr!("standin-pose-rights-unknown").to_string()),
     }
 }
 

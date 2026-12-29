@@ -31,10 +31,6 @@ pub fn folder(standins: &Path) -> PathBuf {
     standins.with_extension("outfits")
 }
 
-/// The names an outfit's description is found under: itself, one set aside,
-/// and one a save left half made.
-const DESCRIPTIONS: [&str; 3] = [FILE, "outfit.bad", "outfit.tmp"];
-
 /// Why a kept outfit is not had.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Unread {
@@ -248,8 +244,10 @@ impl Keeper {
             Ok(outfit) => outfit,
             Err(e) => {
                 log::warn!("outfit of a stand-in set aside: {e}");
-                if std::fs::rename(&file, file.with_extension("bad")).is_ok() && may_seal() {
-                    seal_file(&file.with_extension("bad"), &key);
+                if let Ok(aside) = super::store::set_aside(&file)
+                    && may_seal()
+                {
+                    seal_file(&aside, &key);
                 }
                 return Err(Unread::Lost);
             }
@@ -333,12 +331,19 @@ pub fn seal_all(accounts: &Path, seals: &Seals, other_open: bool) {
                 continue;
             }
             for dir in entries(&outfits) {
-                for name in DESCRIPTIONS {
-                    seal_file(&dir.join(name), &seals.key);
+                for file in entries(&dir).into_iter().filter(|f| describes(f)) {
+                    seal_file(&file, &seals.key);
                 }
             }
         }
     }
+}
+
+/// Whether the file in an outfit's folder holds its description, one set
+/// aside included.
+fn describes(path: &Path) -> bool {
+    let name = path.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    name == FILE || name == "outfit.tmp" || name.starts_with("outfit.bad")
 }
 
 fn name(texture: &Uuid, kind: &str) -> String {
