@@ -1020,12 +1020,21 @@ fn band_sky(col: vec3<f32>) -> vec3<f32> {
 }
 
 // The water's sun glint and glitter over `base` (what the surface reflects and
-// lets through, banded already): held to white first, then given the band, so
-// a dimmed sea has no white sparkles and a brightened one no gray ones. `base`
-// brighter than the band (a lamp behind dimmed water) stays.
+// lets through, banded already), given the band. Up to the water's banded white
+// they add as they are. Above it they rise ever more slowly (a logarithm, by
+// the strongest channel, so the hue stays): a dimmed sea's sparkles still stand
+// out, dimmer than the undimmed, and never one flat gray. A brightened sea is
+// clamped to its band by the caller, as before.
 fn band_glint(base: vec3<f32>, glint: vec3<f32>, band: vec3<f32>) -> vec3<f32> {
     if (!bands_on()) { return base + glint; }
-    return base + min(glint * band, max(band - base, vec3<f32>(0.0)));
+    let full = base + glint * band;
+    let held = min(full, max(base, band));
+    let over = full - held;
+    let above = over / max(band, vec3<f32>(1e-6));
+    let top = max(above.r, max(above.g, above.b));
+    if (top <= 0.0) { return held; }
+    let soft = 0.25;
+    return held + over * (soft * log(1.0 + top / soft) / top);
 }
 
 // The water's own brightness at its surface, over the bands: the whole water,

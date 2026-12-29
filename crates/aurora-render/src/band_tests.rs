@@ -93,13 +93,15 @@ fn near(got: [f32; 4], want: [f32; 3], what: &str) {
     }
 }
 
-// The sun's glint on water is held to white and then given the band, not the
-// other way round: it stayed white on a dimmed sea.
+// The sun's glint on water takes the band. Above the banded white it rises
+// slowly: not as white on a dimmed sea as undimmed, and not one flat gray.
 #[test]
-fn the_waters_sun_glint_is_held_to_white_before_it_takes_the_band() {
+fn the_waters_sun_glint_takes_the_band_and_rolls_off_above_its_white() {
     let case = |on: u32, base: f32, glint: f32, band: f32| {
         format!("frame.band_mid.w = {on}.0; out = band_glint(vec3<f32>({base:?}), vec3<f32>({glint:?}), vec3<f32>({band:?}));")
     };
+    // above the banded white: band * 0.25 * ln(1 + over/band / 0.25)
+    let soft = |glint: f32| 0.25 + 0.25 * 0.25 * (1.0 + (0.02 + glint * 0.25 - 0.25) / 0.25 / 0.25).ln();
     let Some(got) = run(
         &["bands_on", "band_glint"],
         &[
@@ -109,14 +111,19 @@ fn the_waters_sun_glint_is_held_to_white_before_it_takes_the_band() {
             case(1, 0.6, 50.0, 0.5),
             case(0, 0.4, 50.0, 1.0),
             case(1, 0.4, 50.0, 0.0),
+            case(1, 0.02, 5.0, 0.25),
+            case(1, 0.02, 20.0, 0.25),
         ],
     ) else {
         return;
     };
-    near(got[0], [0.25; 3], "a dimmed sea's sparkle is as dim as its white");
-    near(got[1], [2.0; 3], "a brightened sea's sparkle is as bright as its white");
+    near(got[0], [soft(50.0); 3], "a dimmed sea's sparkle above its white");
+    near(got[6], [soft(5.0); 3], "a weaker one is dimmer");
+    near(got[7], [soft(20.0); 3], "between the two");
+    assert!(got[6][0] > 0.35 && got[7][0] > got[6][0] + 0.05 && got[0][0] > got[7][0] + 0.03 && got[0][0] < 0.7);
+    assert!(got[1][0] >= 2.0, "a brightened sea's sparkle reaches its band, clamped after");
     near(got[2], [0.25; 3], "a faint glint takes the band");
-    near(got[3], [0.6; 3], "what is brighter behind dimmed water stays");
+    assert!(got[3][0] > 0.6 && got[3][0] < 1.8, "what is brighter behind dimmed water stays, the glint over it");
     near(got[4], [50.4; 3], "bands off: the plain sum, clamped after");
     near(got[5], [0.4; 3], "a band of nothing gives no glint");
 }
