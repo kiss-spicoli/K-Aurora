@@ -134,7 +134,7 @@ fn set_aside(folder: &Path) -> io::Result<PathBuf> {
     if partial.exists() {
         remove_marked(&partial)?;
     }
-    rename_patiently(folder, &partial)?;
+    std::fs::rename(folder, &partial)?;
     Ok(partial)
 }
 

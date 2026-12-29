@@ -714,6 +714,22 @@ mod tests {
     }
 
     #[test]
+    fn a_half_made_copy_stays_while_another_viewer_is_open() {
+        use crate::world::standins::backup;
+        let (accounts, folder, file) = older_account("half-made");
+        assert!(make_current(&file, &seals(1)));
+        let copy = backup::copies(&folder).pop().expect("a copy");
+        let half = folder.join(format!("{}.partial", backup::NAME));
+        std::fs::rename(&copy, &half).expect("renamed");
+        let opened = open_account(&accounts, &folder, "agni", &seals(1), true);
+        assert!(matches!(opened, (Loaded::Ok(_), false)));
+        assert!(half.exists());
+        open_account(&accounts, &folder, "agni", &seals(1), false);
+        assert!(!half.exists());
+        let _ = std::fs::remove_dir_all(accounts);
+    }
+
+    #[test]
     fn what_a_cut_removal_left_is_no_copy_and_goes_with_the_next_expiry() {
         use crate::world::standins::backup;
         let (accounts, folder, file) = older_account("cut-removal");
