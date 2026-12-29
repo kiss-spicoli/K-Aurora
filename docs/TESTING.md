@@ -5938,6 +5938,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MY_LIGHTS=1\|only\|off\|negative\|negfloor\|fogspot\|negfogspot\|fogoff\|key\|rim\|floor\|floor-old\|floor-nocopy\|goes-out\|plaza\|plaza-off` | My Lights around our avatar at dusk: a key spot, a rim light, a fixed floor spot, or one of them alone (see Details) |
 | `AURORA_DEMO_MY_LIGHTS_WINDOW=1\|beacons\|edit\|edit-minimized` | With `AURORA_DEMO_MY_LIGHTS`: the My Lights window open on the first light (`beacons`: with Show beacons on; `edit`: with its handles; `edit-minimized`: then minimized) |
 | `AURORA_DEMO_BANDS=1\|show\|window\|half` | Distance bands on for the session: a warm, brighter Mid and a dim blue Far, or Mid and Far at half their light (see Details) |
+| `AURORA_DEMO_BANDS_TAB=<0..3>` | The distance tab "Personal lighting" starts on: All, Foreground, Midground, Background ("Show the distances" colours nothing on All) |
 | `AURORA_DEMO_BANDS_RAYS=<-2..2>` | With `AURORA_DEMO_BANDS`: the sun and moon rays' own brightness, in stops (see Details) |
 | `AURORA_DEMO_SKY=<gamma>[,<haze>[,<ambient>[,<probe ambiance>[,<sun colour>]]]]\|midday` | EEP sky with this gamma, classic unless it has a probe ambiance; or the library Midday |
 | `AURORA_DEMO_WATER_EEP=<fresnel offset>,<fresnel scale>,<blur>,<normal scale>[,<fog r,g,b>[,<fog density>]]` | Water of the `AURORA_DEMO_SKY` day with these values, out-of-range ones included |
@@ -6705,8 +6706,8 @@ both open states and the selection count. Capture at frame 620.
   their own brightness; `AURORA_DEMO_BANDS_RAYS=<-2..2>` sets it in stops
   (the window's Sun and moon rays slider, 0 by default). Nothing is saved. Local lights keep their brightness. The water
   surface follows (its own brightness by band stays at 0). Clouds,
-  particles and weather do not follow the bands yet. The exposure is held, so
-  compare with a launch without the variable.
+  particles and weather do not follow the bands yet. The exposure meters the picture
+  without the bands, so they do not move it.
 - **`AURORA_DEMO_PROJECTOR=1|point`**: four lights, three of them
   projectors: a white projector facing a wall at 4.5 m, which projects
   the demo image (four colour quarters around a white disc), with
@@ -6765,14 +6766,15 @@ both open states and the selection count. Capture at frame 620.
   takes a picture 30 frames later; `quit` closes the viewer. Nothing is
   written to `settings.json` while it is on. `look reference on|off` switches
   the Calibration Reference, `look shared` loads the shared environment over it,
-  `look undo` puts back what the last load replaced (again: forward) and
-  `look apply <name>` loads a saved look. `testrun start all` or
+  `look undo` puts back what the last load replaced (again: forward).
+  `testrun start all` or
   `testrun start <name>; <name>` starts the test pictures of those saved Scenes
   (the Scenes window's own run; with `AURORA_DEMO_TELEPORT_FAILED` its
   teleports are refused) and `testrun stop` is the user's Stop. With
   `AURORA_DEMO_SAVE_SETTINGS=1`, and only in a test install
   (`AURORA_UPDATE_TEST_ROOT`), the demo writes `settings.json` and the local
-  environment like a session, to show what a run leaves in the files. `sky <field> <json>` sets one
+  environment like a session, to show what a run leaves in the files.
+  `look apply <name>` loads a saved look. `bands show on|off` sets Show bands (it colours the view only while "Personal lighting" is open and not minimized, on a distance tab: `AURORA_DEMO_BANDS=window` with `AURORA_DEMO_BANDS_TAB=1..3`; the demo's `AURORA_DEMO_BANDS=show` colours without the window), `bands get` answers the distance bands' edges in force, the point count and every raw point of the last reading (`s` sky, `w<m>` water, a bare number a surface; with `distance_bands.from_scene` set). `sky <field> <json>` sets one
   control of Personal Lighting on the shown sky, which becomes a fixed local
   one as when that window opens: `ambient`, `sunlight`, `blue_horizon`,
   `blue_density`, `cloud_color` (`[r,g,b]`), `haze_horizon`, `haze_density`,

@@ -373,10 +373,17 @@ impl App {
         self.test_run_obey(active, acts);
     }
 
+    /// A picture of the run's is still to be asked for.
+    pub(super) fn test_run_picture_due(&self) -> bool {
+        let picture = self.test_pictures.run.as_ref().and_then(|a| a.picture.as_ref());
+        picture.is_some_and(|p| !p.asked && p.saved.is_none())
+    }
+
     /// Before the frame is sent: ask for the run's picture, in turn with the
     /// others who take one.
     pub(super) fn test_run_request(&mut self, renderer: &mut Renderer) {
         let others = self.drawing_paused()
+            || self.pictures_wait
             || self.scene_capture_pending
             || self.inventory_images.capturing.is_some()
             || self.inventory_images.staged

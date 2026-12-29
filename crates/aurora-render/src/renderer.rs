@@ -405,6 +405,9 @@ struct FrameU {
     /// `WindFrame`): xy its offset `c` (m), z how far they have run along it
     /// (m), w the angle of the wind's steady way (rad).
     wind_frame: [f32; 4],
+    /// Ambient and sun colour by distance (`DistanceBands::light_uniform`),
+    /// with the bands' passes only, as `band_edges`.
+    band_light: [[f32; 4]; 12],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -471,11 +474,6 @@ fn dither_step(format: wgpu::TextureFormat) -> f32 {
 
 /// Where `PostU::auto_exposure` sits in the post uniforms.
 const POST_AUTO_EXPOSURE_OFFSET: u64 = std::mem::offset_of!(PostU, auto_exposure) as u64;
-
-/// Frames the automatic exposure meters before the distance bands may hold
-/// it, so a session that starts with them on does not hold an exposure that
-/// was never measured (KStorm's METER_FRAMES, indra/newview/ksbands.cpp).
-const BANDS_METER_FRAMES: u32 = 120;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -1581,6 +1579,9 @@ struct ReflTarget {
 }
 
 struct Targets {
+    /// `scene_copy` holds a picture drawn with Show bands' tint: what reads
+    /// it takes the tint back out (`gtao::bands_read`).
+    scene_tinted: std::cell::Cell<bool>,
     color_msaa: Option<wgpu::TextureView>,
     color_tex: wgpu::Texture,
     color: wgpu::TextureView,
@@ -3769,6 +3770,8 @@ pub(crate) struct Backend {
     gpu_cull: bool,
     /// Depth under the cursor (hover without waiting, clicks).
     depth_pick: crate::pick::DepthPick,
+    /// The depth at Distance Bands' grid of points (depth_grid.rs).
+    depth_grid: crate::depth_grid::GridReader,
     /// Faces drawn under a clicked pixel (drawn_pick.rs).
     drawn_pick: crate::drawn_pick::DrawnPick,
     pick_bounds: Option<pick_bounds::Cache>,
@@ -4009,8 +4012,6 @@ pub(crate) struct Backend {
     prev_view_proj: Option<Mat4>,
     /// The last frame's camera, without the jitter, for the motion vectors.
     prev_motion_view: Option<MotionCamera>,
-    /// Frames drawn, up to `BANDS_METER_FRAMES`.
-    bands_metered: u32,
     frame_index: u64,
     /// Texture animation clock (tex_anim.rs) and its value for this frame.
     anim_clock: crate::tex_anim::AnimClock,
@@ -8606,6 +8607,7 @@ impl Backend {
             cull,
             gpu_cull,
             depth_pick,
+            depth_grid: Default::default(),
             drawn_pick,
             pick_bounds,
             part_pick,
@@ -8698,7 +8700,6 @@ impl Backend {
             taa_jitter: glam::Vec2::ZERO,
             prev_view_proj: None,
             prev_motion_view: None,
-            bands_metered: 0,
             frame_index: 0,
             anim_clock,
             anim_now: [0; 4],
@@ -11339,6 +11340,7 @@ impl Backend {
             ],
         });
         let targets = Targets {
+            scene_tinted: Default::default(),
             color_msaa,
             color_tex,
             color,
@@ -15134,6 +15136,7 @@ impl Backend {
             stats,
             hover: self.depth_pick.latest(),
             picks: self.depth_pick.take_click_answers(),
+            depth_grid: self.depth_grid.take().map(Box::new),
             drawn: self.drawn_pick.take_answers(),
             part_pick: self.part_pick.take_answer(),
             cull: self.cull.last,
@@ -15177,11 +15180,12 @@ impl Backend {
         // the view's last lit frame outlives its targets: the photo's
         // traced indirect light reads it
         if let (Some(rt), Some(t)) = (&mut self.rt, &self.targets.rt) {
-            rt.hold_screen(t, &self.targets.scene_copy, &self.targets.depth_ss);
+            rt.hold_screen(t, &self.targets.scene_copy, &self.targets.depth_ss, self.targets.scene_tinted.get());
         }
         // and so does its screen-space one
         if let (Some(t), Some(clip_from_world)) = (&self.targets.gtao, self.prev_view_proj) {
-            self.gtao.keep_screen(t, &self.targets.scene_copy, clip_from_world);
+            self.gtao
+                .keep_screen(t, &self.targets.scene_copy, clip_from_world, self.targets.scene_tinted.get());
         }
         self.config.width = s.width;
         self.config.height = s.height;
@@ -16361,6 +16365,7 @@ impl Backend {
         self.occlusion.harvest();
         self.cull.harvest();
         self.depth_pick.harvest();
+        self.depth_grid.harvest();
         self.depth_pick.harvest_clicks();
         self.drawn_pick.harvest();
         self.part_pick.harvest();
@@ -17580,10 +17585,12 @@ impl Backend {
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits);
         main.cam_up[3] = camera_water_level;
         if let Some(bands) = &f.bands {
-            // the bands' colours are never part of a photo
-            let show = snapshot.is_none() && f.photo_job.is_none();
+            // the bands' colours are never part of a photo or a rendered film
+            let show = snapshot.is_none() && f.photo_job.is_none() && f.film_job.is_none();
             [main.band_edges, main.band_mid, main.band_far, main.band_water, main.band_near] = bands.uniform(show);
+            main.band_near[3] = bands.lit_ceiling(f.sun_color, f.sky_zenith, f.sky_horizon, f.ambient_gain, f.sky.probe_ambiance);
             main.band_origin = main.camera_pos;
+            main.band_light = bands.light_uniform();
         }
         // the optional shader paths the passes below take (`paths_used`);
         // Aurora Weather's fog kept while it is on, under the water too
@@ -17651,6 +17658,12 @@ impl Backend {
             let mut air = self.frame_uniforms(&rf, view, None, &cascades, &splits);
             air.misc = [0.0, 0.0, 0.0, 1.0];
             air.clip_plane = [0.0, 0.0, 1.0, -f.water_height];
+            // Distance bands: the world above the water, seen from under it
+            if let Some(bands) = &f.bands {
+                [air.band_edges, air.band_mid, air.band_far, air.band_water, air.band_near] = bands.uniform(false);
+                air.band_origin = main.band_origin;
+                air.band_light = bands.light_uniform();
+            }
             paths |= paths_used(&air);
             self.queue.write_buffer(&self.refl_buffers[7], 0, bytemuck::bytes_of(&air));
         }
@@ -18064,7 +18077,18 @@ impl Backend {
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
         // the distance bands, for the reflected hits the view does not show
         // (rt_reflect.wgsl `hit_band`)
-        let traced_bands = [main.band_edges, main.band_near, main.band_mid, main.band_far];
+        let bands_shown = main.band_mid[3] > 1.5;
+        // (the readers of last frame's picture take its tint out, not this
+        // frame's: `scene_tinted` is set where that picture is copied)
+        let traced_bands = crate::gtao::bands_read(
+            [main.band_edges, main.band_near, main.band_mid, main.band_far],
+            self.targets.scene_tinted.get(),
+        );
+        // what the indirect light takes out of the frame before, and the
+        // light by distance at the traced hits
+        let unbanded = f.bands.map_or(traced_bands, |b| b.unband_uniform(traced_bands));
+        let traced_light: [[f32; 4]; 6] = std::array::from_fn(|i| main.band_light[i]);
+        let fu_band_water = main.band_water;
         let clouds_read = crate::probes::clouds_read(self.settings.probe_cloud_ambient, f.probes.enabled, probe_list.len());
         let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1], clouds_read);
         // the lying snow, where the traced rays land (rt_snow.wgsl): what
@@ -18183,6 +18207,7 @@ impl Backend {
             if let Some(bands) = &f.bands {
                 [u.band_edges, u.band_mid, u.band_far, u.band_water, u.band_near] = bands.uniform(false);
                 u.band_origin = band_origin;
+                u.band_light = bands.light_uniform();
             }
             u.clip_plane = n.extend(d + keep_offset).to_array();
             if lit {
@@ -18591,7 +18616,7 @@ impl Backend {
             let photo = (f.photo_tile != Mat4::IDENTITY).then(|| photo_part(f.photo_tile));
             let context = f.photo_context == crate::types::PhotoContext::Use;
             self.gtao
-                .write(&self.queue, t, f.proj, reproj, intensity, frame, normals, photo, context);
+                .write(&self.queue, t, f.proj, reproj, intensity, frame, normals, photo, context, unbanded);
         } else if self.targets.ao.is_some() {
             let samples = if self.settings.ssao >= 2 { 16.0 } else { 8.0 };
             let u = SsaoU {
@@ -20488,6 +20513,26 @@ impl Backend {
                 draw_receivers(&mut pass, &self.pipelines.pre_contact);
             }
         }
+        // ---- Distance Bands' grid of depths: the prepass's, or the
+        // occlusion's where it holds the blended faces opaque to the eye too.
+        // Here, before the water and the see-through passes write any depth.
+        if f.depth_grid > 0 && f.photo_job.is_none() {
+            let depth = match &self.targets.ao_depth {
+                Some((_, view)) if blend_in_ao_depth => view,
+                _ => &self.targets.depth_ss,
+            };
+            self.depth_grid.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                depth,
+                f.depth_grid,
+                world_size,
+                unjittered_vp.inverse(),
+                Curvature::new(f.camera_pos, f.curvature),
+                f.camera_pos,
+            );
+        }
         // ---- SSAO
         if let (true, Some(t)) = (self.targets.gtao_shown, &self.targets.gtao) {
             self.gtao.encode(&mut encoder, t, indirect_now);
@@ -20737,6 +20782,8 @@ impl Backend {
                 snow: fu_snow,
                 snow_memory: &self.water_effects.rain_wet_view,
                 bands: traced_bands,
+                unband: unbanded,
+                band_light: traced_light,
             };
             for n in 0..rounds {
                 let round = if rt_still {
@@ -22103,6 +22150,7 @@ impl Backend {
             },
             size,
         );
+        self.targets.scene_tinted.set(bands_shown);
         // the traced reflections, in SSR's place: they read the copy where
         // the view sees what they hit
         let rt_reflect = self.settings.ssr && self.rt_now && self.pipelines.ssr_rt.is_some();
@@ -22135,6 +22183,8 @@ impl Backend {
                         snow: fu_snow,
                         snow_memory: &self.water_effects.rain_wet_view,
                         bands: traced_bands,
+                        unband: unbanded,
+                        band_light: traced_light,
                     };
                     rt.encode_reflections(
                         &self.device,
@@ -23416,11 +23466,6 @@ impl Backend {
         // ---- automatic exposure, from the resolved scene and the glow of
         // the last frame, into the post uniforms the glow, the bloom and the
         // tone mapping read
-        // Distance bands change the light it meters, and it would undo them
-        // over the whole picture, local lights included: held while they are
-        // on, once it has had some frames to measure the scene.
-        self.bands_metered = (self.bands_metered + 1).min(BANDS_METER_FRAMES);
-        let bands_hold = f.bands.is_some() && self.bands_metered >= BANDS_METER_FRAMES;
         mark(&mut encoder, MARK_EXPOSURE_BEGIN);
         self.exposure.watch(f.exposure_watch);
         let eased = self.exposure.encode(
@@ -23436,12 +23481,25 @@ impl Backend {
                 // without HDR there is none to keep)
                 // (a film's own frame measures itself; the window's frames
                 // between them would drag it along their clock)
-                hold: ((snapshot.is_some() || f.film_job.is_some()) && f.film_dt.is_none() || f.exposure_lock || f.cutout || bands_hold)
+                hold: ((snapshot.is_some() || f.film_job.is_some()) && f.film_dt.is_none() || f.exposure_lock || f.cutout)
                     && self.settings.hdr,
                 film_dt: f.film_dt,
                 steady_dark: self.settings.exposure_steady_dark,
                 glow: self.glow_drawn,
                 scale: post.exposure,
+                bands: {
+                    let mut own = traced_bands;
+                    own[2][3] = main.band_mid[3];
+                    own
+                },
+                view_from_clip: f.proj.inverse(),
+                band_water: fu_band_water,
+                water: f
+                    .view
+                    .z_axis
+                    .truncate()
+                    .extend(if f.hide_water { 0.0 } else { f.camera_pos.z - camera_water_level })
+                    .to_array(),
             },
             &self.post_buffer,
             POST_AUTO_EXPOSURE_OFFSET,
@@ -23486,8 +23544,11 @@ impl Backend {
         // Far), times their own. Far's -2 stops left the glow under the
         // mask's threshold and the rays went (demo sunset, 2026-12-10).
         let (rays_gain, rays_sky) = match &f.bands {
-            Some(b) => (b.rays_gain.max(0.0), Vec3::ONE / b.far_gain.max(Vec3::splat(1e-3))),
-            None => (1.0, Vec3::ONE),
+            Some(b) => (
+                b.rays_gain.max(0.0),
+                crate::sun_shafts::band_sky_source(b.far_gain, bands_shown, f.camera_pos.z < camera_water_level),
+            ),
+            None => (1.0, (Vec3::ONE, Vec3::ZERO)),
         };
         let debug_view = f.debug_glow || f.debug.shadows || f.debug.ambient_occlusion;
         if shafts > 0.0 && !debug_view && !f.cutout && f.photo_tile == Mat4::IDENTITY {
@@ -24967,6 +25028,7 @@ impl Backend {
         self.occlusion.after_submit();
         self.cull.after_submit();
         self.depth_pick.after_submit();
+        self.depth_grid.after_submit();
         if let Some(st) = &self.st {
             st.after_submit();
         }

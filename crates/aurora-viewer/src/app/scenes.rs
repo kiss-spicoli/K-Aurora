@@ -175,6 +175,7 @@ impl App {
             &self.settings.camera,
         );
         self.director.keep_lens(&mut self.settings);
+        self.band_forget = true;
         if mouselook {
             self.set_mouselook_grab(false);
         }

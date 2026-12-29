@@ -2802,6 +2802,24 @@ pub struct DistanceBands {
     pub rays_gain: f32,
     /// Colour the bands on screen.
     pub show: bool,
+    /// Ambient and sun colour by distance; None: the sky's everywhere.
+    pub light: Option<BandLight>,
+}
+
+/// The sky's light by distance (Near, Mid, Far), from the sky with that
+/// distance's ambient and sun colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BandLight {
+    /// Over the frame's direct sun or moon light.
+    pub sun_gain: [Vec3; 3],
+    /// Over the indirect light a surface receives (sky hemisphere or
+    /// probes); may be above 1.
+    pub ambient_gain: [Vec3; 3],
+    /// Added to the frame's sky ambient colour (classic and linear shading):
+    /// what else lights the frame (a lightning flash) stays in it.
+    pub ambient_more: [Vec3; 3],
+    /// Added to the objects' sun colour (`SkyParams::object_sunlight`).
+    pub sun_more: [Vec3; 3],
 }
 
 impl DistanceBands {
@@ -2822,6 +2840,58 @@ impl DistanceBands {
             self.water_gain.extend(0.0).to_array(),
             self.near_gain.extend(0.0).to_array(),
         ]
+    }
+
+    /// The luminance the sun and the sky give a white surface at most, with
+    /// All's gains: what `band_lit` (exposure.wgsl) holds a pixel to. A sun
+    /// straight on it (the classic surfaces' third of it, common.wgsl
+    /// `shade_pbr`) and the brighter of the sky's two colours, each times
+    /// the most a distance raises it.
+    pub(crate) fn lit_ceiling(&self, sun_color: Vec3, zenith: Vec3, horizon: Vec3, ambient_gain: f32, probe_ambiance: f32) -> f32 {
+        let lum = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let most = |gains: &[Vec3; 3]| gains.iter().fold(1.0f32, |m, g| m.max(g.max_element()));
+        let (sun, ambient) = self
+            .light
+            .as_ref()
+            .map_or((1.0, 1.0), |l| (most(&l.sun_gain), most(&l.ambient_gain)));
+        lum(sun_color) * sun / 3.0 + lum(zenith).max(lum(horizon)) * ambient * ambient_gain * probe_ambiance.max(1.0)
+    }
+
+    /// The frame's `band_light` (common.wgsl): the sun's and the received
+    /// indirect light's gains, then the sky's ambient and the objects' sun
+    /// colour, Near, Mid, Far each. All zero without `light`; [0].w 1 with it.
+    pub(crate) fn light_uniform(&self) -> [[f32; 4]; 12] {
+        let mut rows = [[0.0; 4]; 12];
+        if let Some(light) = &self.light {
+            let all = light
+                .sun_gain
+                .iter()
+                .chain(&light.ambient_gain)
+                .chain(&light.ambient_more)
+                .chain(&light.sun_more);
+            for (row, v) in rows.iter_mut().zip(all) {
+                *row = v.extend(0.0).to_array();
+            }
+            rows[0][3] = 1.0;
+        }
+        rows
+    }
+
+    /// The gains the traced and screen-space indirect light take out of the
+    /// frame before (rt_gi.wgsl `unband`): the bands' own, times the
+    /// indirect light's gain where that is above 1, which the surface that
+    /// receives the light puts on again. Without this the two would feed
+    /// each other frame after frame.
+    pub(crate) fn unband_uniform(&self, mut bands: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+        if let Some(light) = &self.light {
+            // [edges, near, mid, far]
+            for (row, gain) in bands[1..].iter_mut().zip(light.ambient_gain) {
+                for (c, g) in row.iter_mut().zip(gain.max(Vec3::ONE).to_array()) {
+                    *c *= g;
+                }
+            }
+        }
+        bands
     }
 }
 
@@ -2948,6 +3018,9 @@ pub struct FrameParams {
     pub exposure_watch: bool,
     /// Distance bands, None when off: the main view's light by distance.
     pub bands: Option<DistanceBands>,
+    /// Read the depth at a grid of this many points a side back (depth_grid.rs),
+    /// 0 for no reading; answered a few frames later.
+    pub depth_grid: u32,
     /// Share of the tone mapped color over the exposed linear one on skies
     /// that are not classic (RenderTonemapMix, 0.7 in the Legacy Viewer).
     pub tonemap_mix: f32,

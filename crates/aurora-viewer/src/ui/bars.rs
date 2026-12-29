@@ -1886,17 +1886,6 @@ pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st
                 &mut panels.my_lights,
             )
         });
-        // distance bands, after KStorm's: a window of its own beside them
-        menu::identified(ui, "toolbar-command-distance-bands", |ui| {
-            flip_window(
-                ui,
-                p,
-                "stack-3-filled",
-                aurora_i18n::tr!("toolbar-command-distance-bands"),
-                super::distance_bands::WINDOW,
-                &mut panels.distance_bands,
-            )
-        });
     });
     if let Some(chosen) = super::vehicle_hud::submenu(ui, p, &st.vehicle_hud) {
         *action = BarAction::VehicleHud(chosen);
@@ -3306,7 +3295,8 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "regiontracker" => toggle(super::region_tracker::WINDOW, &mut panels.region_tracker),
         // buried under another window, it comes forward first (KStorm's)
         "my_lights" => super::widgets::toggle_floater_or_front(ctx, super::my_lights::WINDOW, &mut panels.my_lights),
-        "distance_bands" => super::widgets::toggle_floater_or_front(ctx, super::distance_bands::WINDOW, &mut panels.distance_bands),
+        // the distances are part of "Personal lighting"
+        "distance_bands" => super::widgets::toggle_floater_or_front(ctx, "personal_lighting", &mut panels.personal_lighting),
         "places" => toggle("places", &mut panels.places),
         "search" => toggle(super::search::WINDOW, &mut panels.search),
         "areasearch" => toggle(super::area_search::WINDOW, &mut panels.area_search),
@@ -3473,7 +3463,7 @@ fn command_active(cmd: &str, panels: &Panels, flying: bool, seated: bool, mousel
         "wearable_favorites" => panels.wearable_favorites,
         "regiontracker" => panels.region_tracker,
         "my_lights" => panels.my_lights,
-        "distance_bands" => panels.distance_bands,
+        "distance_bands" => panels.personal_lighting,
         "gridstatus" => panels.grid_status,
         "avatar_align" => panels.avatar_align,
         "webbrowser" => panels.web_browser,

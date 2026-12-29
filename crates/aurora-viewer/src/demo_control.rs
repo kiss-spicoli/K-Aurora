@@ -6,6 +6,8 @@
 //! One command per line, answered in `<file>.out`:
 //! `set <dotted.path> <json>`, `sky <field> <json>`, `water <field> <json>`,
 //! `look ...` (where the looks are built), `camera aim ...`, `camera move ...`,
+//! `bands show on|off`, `bands get` (Distance Bands' edges and the scene's
+//! readings),
 //! `get <key>`, `capture <file.png>`, `quit`. `sky` sets one control of the
 //! Personal Lighting window. `camera` and `get` name the unit of every number
 //! (`yaw_deg=`, `x_m=`); see docs/TESTING.md, AURORA_DEMO_CONTROL.
@@ -33,6 +35,12 @@ pub enum Command {
     Sky(String, serde_json::Value),
     Water(String, serde_json::Value),
     Camera(CameraVerb),
+    /// Colour the distance bands, or not (never saved, so `set` cannot).
+    BandsShow(bool),
+    BandsGet,
+    /// `bands focus x_m= y_m= z_m=` or `off`: the point in focus the bands
+    /// take as their subject (the demo's camera has none of its own).
+    BandsFocus(Option<Vec3>),
     Get(Query),
     Capture(PathBuf),
     /// Start or stop the test run over saved Scenes.
@@ -185,6 +193,16 @@ fn parse(line: &str) -> Result<Command, String> {
             Ok(Command::Water(field.to_owned(), value))
         }
         "camera" => parse_camera(rest).map(Command::Camera),
+        "bands" => match rest {
+            "show on" => Ok(Command::BandsShow(true)),
+            "show off" => Ok(Command::BandsShow(false)),
+            "get" => Ok(Command::BandsGet),
+            "focus off" => Ok(Command::BandsFocus(None)),
+            _ => match first_word(rest) {
+                ("focus", tail) => named(tail, ["x_m", "y_m", "z_m"]).map(|[x, y, z]| Command::BandsFocus(Some(Vec3::new(x, y, z)))),
+                _ => Err("bands show on|off, bands get, bands focus ...".to_owned()),
+            },
+        },
         "get" => parse_get(rest).map(Command::Get),
         "capture" if !rest.is_empty() => Ok(Command::Capture(rest.into())),
         "testrun" => match rest.split_once(' ') {

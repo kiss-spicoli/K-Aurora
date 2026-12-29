@@ -34,6 +34,8 @@ pub mod adapter_choice;
 mod alpha_mask_tests;
 pub mod arena;
 mod aurora_map;
+#[cfg(test)]
+mod band_tests;
 /// How dark it is for what the sky shows at night only (the northern
 /// lights, the light pillars).
 pub use aurora_map::night;
@@ -155,6 +157,7 @@ mod film_readback;
 mod fit_clip;
 mod local_exposure;
 pub use fit_clip::FitClipParams;
+mod depth_grid;
 mod fog;
 mod frame_gen;
 mod frame_gen_present;
@@ -318,6 +321,7 @@ pub use arena::MeshAlloc;
 pub use bloom::tile_reach as bloom_tile_reach;
 pub use clouds::type_of_shadow as clouds_type_of_shadow;
 pub use contact_shadows::tile_reach as contact_tile_reach;
+pub use depth_grid::{CENTRE_POINTS, DepthGrid};
 pub use dof::tile_reach as dof_tile_reach;
 pub use drawn_pick::{Drawn, DrawnFace, DrawnMode};
 pub use equirect::{Answer as EquirectAnswer, CAPTURE_CAMERAS, CaptureCamera, EquirectJob, pixel_direction};

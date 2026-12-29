@@ -458,6 +458,8 @@ pub struct Renderer {
     /// Pixel to read the depth of in the next frame, and the last answer.
     hover_request: Option<(u32, u32)>,
     hover_latest: Option<Vec3>,
+    /// The depth grid read back last (`take_depth_grid`).
+    depth_grid: Option<Box<crate::DepthGrid>>,
     /// The camera and the far terrain last drawn (`past_real_terrain`).
     far_pick: Option<(Vec3, crate::far_terrain::FarFrame)>,
     /// Clicks whose depth leaves with the next frame, the answers that
@@ -1190,6 +1192,7 @@ impl Renderer {
             last_view: Mat4::IDENTITY,
             hover_request: None,
             hover_latest: None,
+            depth_grid: None,
             far_pick: None,
             pick_requests: Vec::new(),
             pick_answers: Vec::new(),
@@ -1995,6 +1998,9 @@ impl Renderer {
     /// Take in what a frame gave back.
     fn apply(&mut self, mut r: FrameResult) {
         self.hover_latest = r.hover;
+        if let Some(grid) = r.depth_grid.take() {
+            self.depth_grid = Some(grid);
+        }
         if let Some(h) = r.histogram.take() {
             self.histogram = Some(h);
         }
@@ -2926,6 +2932,12 @@ impl Renderer {
     pub fn take_part_pick(&mut self) -> Option<(u32, [u32; 2])> {
         self.collect();
         self.part_pick.take()
+    }
+
+    /// The depth grid read back since the last call (depth_grid.rs, asked with
+    /// `FrameParams::depth_grid`).
+    pub fn take_depth_grid(&mut self) -> Option<Box<crate::DepthGrid>> {
+        self.depth_grid.take()
     }
 
     /// Give up a [`Self::request_drawn`] nobody waits for any more: here,

@@ -958,6 +958,7 @@ impl Holds {
 fn the_three_holds_keep_the_users_values_in_any_order() {
     fn check(at: &Holds, expected: Tuned, what: &str, path: &[Event]) {
         assert_eq!(Tuned::read(at.0.own().as_ref()), expected, "{what}, saved after {path:?}");
+        assert_eq!(at.0.own_draw_distance(), expected.draw_distance, "{what}, read after {path:?}");
         let mut end = at.clone();
         end.all_end();
         assert_eq!(Tuned::read(&end.0), expected, "{what}, given back after {path:?}");

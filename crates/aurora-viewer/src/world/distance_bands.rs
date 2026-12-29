@@ -12,12 +12,20 @@
 //! Distance bands: brightness and tint by distance from the camera, leaving
 //! the local lights (prim and worn ones) as they are. KStorm's
 //! Distance Bands (KSBands). A viewer setting (`Settings::distance_bands`),
-//! as KStorm's KSBands* are, with a window of its own (`ui::distance_bands`).
+//! as KStorm's KSBands* are, edited in "Personal lighting" (`ui::distance_bands`).
 //! The renderer does the shading (`aurora_render::DistanceBands`).
 
-use aurora_render::DistanceBands as FrameBands;
-use glam::Vec3;
+pub mod auto;
+
+use aurora_render::{BandLight, DistanceBands as FrameBands};
+use glam::{Vec2, Vec3};
 use serde::{Deserialize, Serialize};
+
+use super::eep::{SkyFrame, WaterFrame};
+use super::env::Environment;
+
+/// The most a distance's received indirect light is raised over All's.
+const MAX_AMBIENT_GAIN: f32 = 8.0;
 
 /// Automatic edges against the square root of the draw distance; the outer
 /// edge is also at least this share of it (about 1% and 10% at 1024 m).
@@ -35,54 +43,111 @@ pub const EXPOSURE_RANGE: std::ops::RangeInclusive<f32> = -6.0..=2.0;
 /// The sun's and the moon's rays' own brightness, in stops (Aurora's own).
 pub const RAYS_RANGE: std::ops::RangeInclusive<f32> = -2.0..=2.0;
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// The distances, nearest first: indexes of `DistanceBands::own`.
+pub const NEAR: usize = 0;
+pub const MID: usize = 1;
+pub const FAR: usize = 2;
+
+/// What one distance has of its own; None follows "All".
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
+pub struct Own {
+    /// Sky colours, in the sky's own units.
+    pub ambient: Option<[f32; 3]>,
+    pub sunlight: Option<[f32; 3]>,
+    /// Stops: -1 is half as bright.
+    pub exposure: Option<f32>,
+    /// sRGB, white leaves the colour alone.
+    pub tint: Option<[f32; 3]>,
+    /// The water's own brightness in stops.
+    pub water: Option<f32>,
+}
+
+/// The distances' settings (read and written below). Kept outside the sky, so they work in the shared
+/// environment too. Ambient and sun colour of "All" are the sky's.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+// `remote`: the derived code is `Self::serialize` and `Self::deserialize`,
+// which the two impls below call
+#[serde(default, remote = "Self")]
 pub struct DistanceBands {
-    pub enabled: bool,
     /// Colour the bands on screen: for this session only.
     #[serde(skip)]
     pub show: bool,
     /// Use `inner` and `outer` instead of the draw distance's.
     pub manual_edges: bool,
+    /// Without `manual_edges`: take the edges from what the camera sees
+    /// (`auto`), not from the draw distance (Aurora's own).
+    pub from_scene: bool,
+    /// Points of the grid the scene is read at (`auto::POINTS`).
+    pub points: u32,
     pub inner: f32,
     pub outer: f32,
-    /// Stops: -1 is half as bright. Near is Aurora's own: KStorm leaves it
-    /// as it is.
-    pub near_exposure: f32,
-    /// sRGB, white leaves the colour alone.
-    pub near_tint: [f32; 3],
-    pub mid_exposure: f32,
-    /// sRGB, white leaves the colour alone.
-    pub mid_tint: [f32; 3],
-    pub far_exposure: f32,
-    pub far_tint: [f32; 3],
-    /// The water's own brightness in stops, over the bands: the whole water,
-    /// what shows through it included.
-    pub water_near_exposure: f32,
-    pub water_mid_exposure: f32,
-    pub water_far_exposure: f32,
+    /// Brightness of every distance that has none of its own, stops.
+    pub exposure: f32,
+    pub tint: [f32; 3],
+    /// The water's own brightness in stops, over the distances: the whole
+    /// water, what shows through it included.
+    pub water: f32,
+    /// Near, Mid, Far (`NEAR`, `MID`, `FAR`).
+    pub own: [Own; 3],
     /// The sun's and the moon's rays' own brightness in stops, while the
-    /// bands are on: they no longer fade with Far (Aurora's own).
+    /// distances are drawn: they no longer fade with Far (Aurora's own).
     pub rays_exposure: f32,
+}
+
+impl Serialize for DistanceBands {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        DistanceBands::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for DistanceBands {
+    /// Also reads what the version before saved: a switch and one brightness,
+    /// tint and water brightness per distance.
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let saved = serde_json::Value::deserialize(deserializer)?;
+        let mut bands = DistanceBands::deserialize(&saved).map_err(serde::de::Error::custom)?;
+        if let Some(on) = saved.get("enabled").and_then(serde_json::Value::as_bool) {
+            bands.take_older(&saved, on);
+        }
+        Ok(bands)
+    }
+}
+
+impl DistanceBands {
+    /// The values of a file of the version before. Switched off there: none
+    /// of them was drawn, so none is taken.
+    fn take_older(&mut self, saved: &serde_json::Value, on: bool) {
+        if !on {
+            self.rays_exposure = 0.0;
+            return;
+        }
+        let number = |name: &str| saved.get(name).and_then(serde_json::Value::as_f64).map(|v| v as f32);
+        for (band, name) in ["near", "mid", "far"].into_iter().enumerate() {
+            let own = &mut self.own[band];
+            own.exposure = number(&format!("{name}_exposure")).filter(|v| *v != 0.0);
+            own.water = number(&format!("water_{name}_exposure")).filter(|v| *v != 0.0);
+            own.tint = saved
+                .get(format!("{name}_tint"))
+                .and_then(|v| serde_json::from_value::<[f32; 3]>(v.clone()).ok())
+                .filter(|t| *t != [1.0; 3]);
+        }
+    }
 }
 
 impl Default for DistanceBands {
     fn default() -> Self {
         DistanceBands {
-            enabled: false,
             show: false,
             manual_edges: false,
+            from_scene: true,
+            points: 256,
             inner: 2.5,
             outer: 12.5,
-            near_exposure: 0.0,
-            near_tint: [1.0; 3],
-            mid_exposure: 0.0,
-            mid_tint: [1.0; 3],
-            far_exposure: 0.0,
-            far_tint: [1.0; 3],
-            water_near_exposure: 0.0,
-            water_mid_exposure: 0.0,
-            water_far_exposure: 0.0,
+            exposure: 0.0,
+            tint: [1.0; 3],
+            water: 0.0,
+            own: [Own::default(); 3],
             rays_exposure: 0.0,
         }
     }
@@ -107,13 +172,59 @@ fn gain(exposure: f32, tint: [f32; 3]) -> Vec3 {
 }
 
 impl DistanceBands {
-    /// Where Mid and Far start, metres from the camera.
-    pub fn edges(&self, draw_distance: f32) -> (f32, f32) {
+    /// Anything differs from the picture without distances. False: the frame
+    /// is drawn exactly as without them.
+    pub fn active(&self) -> bool {
+        let plain = DistanceBands::default();
+        self.show
+            || self.exposure != 0.0
+            || self.tint != plain.tint
+            || self.water != 0.0
+            || self.rays_exposure != 0.0
+            || self.own != plain.own
+    }
+
+    /// Back to the picture without distances; where the edges come from stays.
+    pub fn reset_values(&mut self) {
+        let plain = DistanceBands::default();
+        (self.exposure, self.tint, self.water, self.own, self.rays_exposure) =
+            (plain.exposure, plain.tint, plain.water, plain.own, plain.rays_exposure);
+    }
+
+    /// A distance's brightness, its own or All's.
+    pub fn exposure_of(&self, band: usize) -> f32 {
+        self.own[band].exposure.unwrap_or(self.exposure)
+    }
+
+    pub fn tint_of(&self, band: usize) -> [f32; 3] {
+        self.own[band].tint.unwrap_or(self.tint)
+    }
+
+    pub fn water_of(&self, band: usize) -> f32 {
+        self.own[band].water.unwrap_or(self.water)
+    }
+
+    /// The scene is to be read for the edges.
+    pub fn reads_scene(&self) -> bool {
+        self.active() && self.from_scene && !self.manual_edges
+    }
+
+    /// Where Mid and Far start, metres from the camera. `found` is what the
+    /// scene gave (`auto::Finder::edges`).
+    pub fn edges(&self, draw_distance: f32, found: Option<(f32, f32)>) -> (f32, f32) {
         if self.manual_edges {
             let inner = within(self.inner, INNER_RANGE);
             let outer = within(self.outer, OUTER_RANGE).max(inner * MIN_EDGE_SPACING);
             return (inner, outer);
         }
+        match found {
+            Some(found) if self.from_scene => found,
+            _ => Self::rule_edges(draw_distance),
+        }
+    }
+
+    /// The edges by the draw distance.
+    pub fn rule_edges(draw_distance: f32) -> (f32, f32) {
         let distance = draw_distance.max(1.0);
         let root = distance.sqrt();
         (
@@ -135,26 +246,96 @@ impl DistanceBands {
         }
     }
 
-    /// What the frame draws: None while off.
-    pub fn frame(&self, draw_distance: f32) -> Option<FrameBands> {
-        if !self.enabled {
+    /// `frame`, but nothing while @setenv holds the environment (`held`):
+    /// "Personal lighting", which sets the distances, is closed then. The
+    /// values stay for when it is lifted.
+    pub fn drawn(&self, held: bool, draw_distance: f32, found: Option<(f32, f32)>) -> Option<FrameBands> {
+        if held {
             return None;
         }
-        let (inner, outer) = self.edges(draw_distance);
+        self.frame(draw_distance, found)
+    }
+
+    /// What the frame draws: None while nothing differs by distance.
+    pub fn frame(&self, draw_distance: f32, found: Option<(f32, f32)>) -> Option<FrameBands> {
+        if !self.active() {
+            return None;
+        }
+        let (inner, outer) = self.edges(draw_distance, found);
+        let band = |b| gain(self.exposure_of(b), self.tint_of(b));
+        let water = |b| gain(self.water_of(b), [1.0; 3]).x;
         Some(FrameBands {
             inner,
             outer,
-            near_gain: gain(self.near_exposure, self.near_tint),
-            mid_gain: gain(self.mid_exposure, self.mid_tint),
-            far_gain: gain(self.far_exposure, self.far_tint),
-            water_gain: Vec3::new(
-                gain(self.water_near_exposure, [1.0; 3]).x,
-                gain(self.water_mid_exposure, [1.0; 3]).x,
-                gain(self.water_far_exposure, [1.0; 3]).x,
-            ),
+            near_gain: band(NEAR),
+            mid_gain: band(MID),
+            far_gain: band(FAR),
+            water_gain: Vec3::new(water(NEAR), water(MID), water(FAR)),
             rays_gain: within(self.rays_exposure, RAYS_RANGE).exp2(),
             show: self.show,
+            light: None,
         })
+    }
+
+    /// Ambient and sun colour by distance, under `sky`: what each distance's
+    /// sky would give, over what `sky` gives. None while every distance
+    /// follows All, which keeps the frame's light untouched.
+    pub fn light(&self, sky: &SkyFrame, colored: bool) -> Option<BandLight> {
+        if self.own.iter().all(|o| o.ambient.is_none() && o.sunlight.is_none()) {
+            return None;
+        }
+        let build = |s: &SkyFrame| Environment::from_eep(s, &WaterFrame::default(), Vec2::ZERO, 256.0).with_colored_ambient(s, colored);
+        // the indirect light's own colour, linear (common.wgsl `amblit`)
+        let received = |s: &SkyFrame| {
+            let tmp = (s.ambient + (Vec3::ONE - s.ambient) * s.cloud_shadow * 0.5).max(Vec3::ZERO);
+            let amblit = if colored { tmp * 0.7 } else { tmp.powf(0.9) * 0.57 };
+            let linear = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+            let linear = Vec3::new(linear(amblit.x), linear(amblit.y), linear(amblit.z));
+            // (without colored sky ambient a tone-mapped sky's is gray: a
+            // distance's too; a classic sky keeps its colour, common.wgsl
+            // `colored_sky_ambient`)
+            if colored || !crate::world::env::tone_mapped(s.probe_ambiance) {
+                linear
+            } else {
+                Vec3::splat(linear.dot(Vec3::new(0.2126, 0.7152, 0.0722)))
+            }
+        };
+        // exactly 1 where nothing differs
+        let over = |band: Vec3, all: Vec3, most: f32| {
+            let one = |b: f32, a: f32| {
+                if b == a {
+                    1.0
+                } else if a > 1e-5 {
+                    (b / a).clamp(0.0, most)
+                } else {
+                    most
+                }
+            };
+            Vec3::new(one(band.x, all.x), one(band.y, all.y), one(band.z, all.z))
+        };
+        let all = build(sky);
+        let mut light = BandLight {
+            sun_gain: [Vec3::ONE; 3],
+            ambient_gain: [Vec3::ONE; 3],
+            ambient_more: [Vec3::ZERO; 3],
+            sun_more: [Vec3::ZERO; 3],
+        };
+        for (band, own) in self.own.iter().enumerate() {
+            let mut s = *sky;
+            let colour = |c: [f32; 3]| Vec3::from_array(c).max(Vec3::ZERO);
+            if let Some(c) = own.ambient {
+                s.ambient = colour(c);
+            }
+            if let Some(c) = own.sunlight {
+                s.sunlight = colour(c);
+            }
+            let env = build(&s);
+            light.sun_gain[band] = over(env.sun_color, all.sun_color, MAX_AMBIENT_GAIN);
+            light.ambient_gain[band] = over(received(&s), received(sky), MAX_AMBIENT_GAIN);
+            light.ambient_more[band] = env.sky.ambient - all.sky.ambient;
+            light.sun_more[band] = env.sky.object_sunlight - all.sky.object_sunlight;
+        }
+        Some(light)
     }
 
     /// `AURORA_DEMO_BANDS=1|show|window|half`: a warmer, brighter Mid and a
@@ -163,21 +344,18 @@ impl DistanceBands {
     /// Mid and Far half their light instead, untinted.
     pub fn demo(mode: &str) -> Option<Self> {
         if mode == "half" {
-            return Some(DistanceBands {
-                enabled: true,
-                mid_exposure: -1.0,
-                far_exposure: -1.0,
-                ..DistanceBands::default()
-            });
+            let mut half = DistanceBands::default();
+            (half.own[MID].exposure, half.own[FAR].exposure) = (Some(-1.0), Some(-1.0));
+            return Some(half);
         }
-        (!mode.is_empty() && mode != "0").then(|| DistanceBands {
-            enabled: true,
-            show: mode == "show",
-            mid_exposure: 0.5,
-            mid_tint: [1.0, 0.86, 0.68],
-            far_exposure: -2.0,
-            far_tint: [0.6, 0.72, 1.0],
-            ..DistanceBands::default()
+        (!mode.is_empty() && mode != "0").then(|| {
+            let mut demo = DistanceBands {
+                show: mode == "show",
+                ..DistanceBands::default()
+            };
+            (demo.own[MID].exposure, demo.own[MID].tint) = (Some(0.5), Some([1.0, 0.86, 0.68]));
+            (demo.own[FAR].exposure, demo.own[FAR].tint) = (Some(-2.0), Some([0.6, 0.72, 1.0]));
+            demo
         })
     }
 }
@@ -185,6 +363,20 @@ impl DistanceBands {
 /// `AURORA_DEMO_BANDS`, empty when unset.
 pub fn demo_mode() -> String {
     std::env::var("AURORA_DEMO_BANDS").map(|m| m.trim().to_owned()).unwrap_or_default()
+}
+
+/// The distance tab "Personal lighting" starts on: `AURORA_DEMO_BANDS_TAB=0..3`
+/// (All, Foreground, Midground, Background); unset, Foreground with
+/// `AURORA_DEMO_BANDS=show`, whose colours "All" would not draw, else All.
+pub fn demo_tab() -> usize {
+    if std::env::var_os("AURORA_DEMO").is_none() {
+        return 0;
+    }
+    std::env::var("AURORA_DEMO_BANDS_TAB")
+        .ok()
+        .and_then(|v| v.trim().parse::<usize>().ok())
+        .filter(|tab| *tab <= 3)
+        .unwrap_or_else(|| usize::from(demo_mode() == "show"))
 }
 
 /// The demo's bands (`DistanceBands::demo`) with `AURORA_DEMO_BANDS_RAYS=<stops>`
@@ -207,6 +399,41 @@ mod tests {
 
     fn close(a: f32, b: f32) -> bool {
         (a - b).abs() < 0.01
+    }
+
+    #[test]
+    fn a_distance_with_the_skys_own_colours_has_gains_of_one() {
+        let sky = SkyFrame::with_sun(Vec3::new(0.3, 0.2, 0.9).normalize());
+        let mut bands = DistanceBands::default();
+        assert_eq!(bands.light(&sky, false), None);
+        bands.own[MID].ambient = Some(sky.ambient.to_array());
+        let light = bands.light(&sky, false).unwrap();
+        assert_eq!(light.ambient_gain, [Vec3::ONE; 3]);
+        assert_eq!(light.sun_gain, [Vec3::ONE; 3]);
+        assert_eq!((light.ambient_more, light.sun_more), ([Vec3::ZERO; 3], [Vec3::ZERO; 3]));
+        bands.own[MID].ambient = Some((sky.ambient + Vec3::splat(0.3)).to_array());
+        let light = bands.light(&sky, false).unwrap();
+        assert!(light.ambient_gain[MID].x > 1.0, "{:?}", light.ambient_gain);
+        assert_eq!(light.ambient_gain[NEAR], Vec3::ONE);
+        assert_eq!(light.ambient_gain[FAR], Vec3::ONE);
+    }
+
+    #[test]
+    fn a_distances_ambient_is_gray_where_the_skys_is() {
+        let mut sky = SkyFrame::with_sun(Vec3::new(0.3, 0.2, 0.9).normalize());
+        sky.probe_ambiance = 1.0;
+        let mut bands = DistanceBands::default();
+        bands.own[MID].ambient = Some((sky.ambient + Vec3::new(0.6, 0.0, 0.0)).to_array());
+        let classic = SkyFrame {
+            probe_ambiance: 0.0,
+            ..sky
+        };
+        let kept = bands.light(&classic, false).unwrap().ambient_gain[MID];
+        assert!(kept.x > kept.y, "{kept}");
+        let gray = bands.light(&sky, false).unwrap().ambient_gain[MID];
+        assert!(gray.x == gray.y && gray.y == gray.z && gray.x > 1.0, "{gray}");
+        let colored = bands.light(&sky, true).unwrap().ambient_gain[MID];
+        assert!(colored.x > colored.y, "{colored}");
     }
 
     #[test]
@@ -238,12 +465,12 @@ mod tests {
     fn automatic_edges_follow_the_draw_distance() {
         let bands = DistanceBands::default();
         for (distance, inner, outer) in [(128.0, 3.62, 18.10), (256.0, 5.12, 25.60), (1024.0, 10.24, 102.40)] {
-            let (i, o) = bands.edges(distance);
+            let (i, o) = bands.edges(distance, None);
             assert!(close(i, inner) && close(o, outer), "{distance}: {i} {o}");
         }
         // the two blends never overlap
         for distance in [8.0, 64.0, 512.0, 4096.0] {
-            let (i, o) = bands.edges(distance);
+            let (i, o) = bands.edges(distance, None);
             assert!(o / i >= FrameBands::EDGE_BLEND_RATIO.powi(2), "{distance}: {i} {o}");
         }
     }
@@ -256,44 +483,55 @@ mod tests {
             outer: 11.0,
             ..DistanceBands::default()
         };
-        assert_eq!(bands.edges(256.0), (10.0, 16.0));
+        assert_eq!(bands.edges(256.0, None), (10.0, 16.0));
     }
 
     #[test]
-    fn off_draws_nothing_and_neutral_bands_leave_the_light() {
+    fn nothing_by_distance_draws_nothing_wherever_the_edges_come_from() {
         let mut bands = DistanceBands::default();
-        assert!(bands.frame(256.0).is_none());
-        bands.enabled = true;
-        let frame = bands.frame(256.0).expect("on");
+        assert!(!bands.active() && bands.frame(256.0, None).is_none());
+        bands.manual_edges = true;
+        bands.inner = 7.0;
+        assert!(bands.frame(256.0, None).is_none() && !bands.reads_scene());
+        bands.own[FAR].ambient = Some([1.0, 0.0, 0.0]);
+        let frame = bands.frame(256.0, None).expect("a distance differs");
         assert_eq!(
             (frame.near_gain, frame.mid_gain, frame.far_gain, frame.water_gain),
             (Vec3::ONE, Vec3::ONE, Vec3::ONE, Vec3::ONE)
         );
+        bands.reset_values();
+        assert!(!bands.active() && bands.manual_edges && bands.inner == 7.0);
     }
 
     #[test]
-    fn near_has_its_own_brightness_and_tint() {
-        let bands = DistanceBands {
-            enabled: true,
-            near_exposure: -1.0,
-            near_tint: [1.0, 0.5, 1.0],
+    fn while_the_environment_is_held_no_distance_is_drawn() {
+        let mut bands = DistanceBands {
+            exposure: -1.0,
             ..DistanceBands::default()
         };
-        let near = bands.frame(256.0).expect("on").near_gain;
-        assert!(close(near.x, 0.5) && close(near.y, 0.107) && close(near.z, 0.5), "{near}");
+        bands.own[FAR].tint = Some([1.0, 0.5, 1.0]);
+        let kept = bands;
+        assert!(bands.drawn(false, 256.0, None).is_some());
+        assert!(bands.drawn(true, 256.0, None).is_none());
+        assert_eq!(bands, kept, "the values stay");
     }
 
     #[test]
-    fn the_water_has_its_own_brightness_by_band() {
-        let bands = DistanceBands {
-            enabled: true,
-            water_near_exposure: -2.0,
-            water_mid_exposure: -1.0,
-            water_far_exposure: 1.0,
+    fn a_distance_follows_all_until_it_has_its_own() {
+        let mut bands = DistanceBands {
+            exposure: -1.0,
+            water: 1.0,
             ..DistanceBands::default()
         };
-        let water = bands.frame(256.0).expect("on").water_gain;
-        assert!(close(water.x, 0.25) && close(water.y, 0.5) && close(water.z, 2.0), "{water}");
+        bands.own[NEAR].tint = Some([1.0, 0.5, 1.0]);
+        bands.own[MID].exposure = Some(0.0);
+        bands.own[FAR].water = Some(-2.0);
+        let frame = bands.frame(256.0, None).expect("on");
+        let near = frame.near_gain;
+        assert!(close(near.x, 0.5) && close(near.y, 0.107), "{near}");
+        assert!(close(frame.mid_gain.x, 1.0) && close(frame.far_gain.x, 0.5));
+        let water = frame.water_gain;
+        assert!(close(water.x, 2.0) && close(water.y, 2.0) && close(water.z, 0.25), "{water}");
     }
 
     #[test]
@@ -304,17 +542,42 @@ mod tests {
     }
 
     #[test]
+    fn a_file_of_the_version_before_keeps_its_distances() {
+        let older = r#"{"enabled":true,"far_exposure":-2.0,"far_tint":[0.5,0.6,1.0],"mid_exposure":0.0,
+            "mid_tint":[1.0,1.0,1.0],"water_far_exposure":-1.0,"rays_exposure":-0.5}"#;
+        let bands: DistanceBands = serde_json::from_str(older).unwrap();
+        assert_eq!(
+            bands.own[FAR],
+            Own {
+                exposure: Some(-2.0),
+                tint: Some([0.5, 0.6, 1.0]),
+                water: Some(-1.0),
+                ..Own::default()
+            }
+        );
+        assert_eq!((bands.own[NEAR], bands.own[MID]), (Own::default(), Own::default()));
+        // the edges are the preset's, from the scene; hand-set ones stay
+        assert_eq!((bands.rays_exposure, bands.from_scene, bands.manual_edges), (-0.5, true, false));
+        let off: DistanceBands = serde_json::from_str(&older.replace("\"enabled\":true", "\"enabled\":false")).unwrap();
+        assert!(!off.active() && off.from_scene);
+        let by_hand: DistanceBands = serde_json::from_str(r#"{"enabled":true,"manual_edges":true,"inner":7.0}"#).unwrap();
+        assert!(by_hand.manual_edges && by_hand.inner == 7.0);
+        // what is written now reads back as it is
+        let again: DistanceBands = serde_json::from_str(&serde_json::to_string(&bands).unwrap()).unwrap();
+        assert_eq!(again, bands);
+    }
+
+    #[test]
     fn a_broken_file_gives_finite_values() {
-        let bands = DistanceBands {
-            enabled: true,
+        let mut bands = DistanceBands {
             manual_edges: true,
             inner: f32::NAN,
             outer: f32::INFINITY,
-            mid_exposure: f32::NAN,
-            far_tint: [f32::NAN; 3],
+            exposure: f32::NAN,
             ..DistanceBands::default()
         };
-        let frame = bands.frame(256.0).expect("on");
+        bands.own[FAR].tint = Some([f32::NAN; 3]);
+        let frame = bands.frame(256.0, None).expect("on");
         assert!(frame.inner > 0.0 && frame.outer.is_finite());
         assert!(frame.near_gain.is_finite() && frame.mid_gain.is_finite() && frame.far_gain.is_finite());
     }
@@ -324,21 +587,19 @@ mod tests {
         let shown = DistanceBands::demo("show").expect("demo");
         let text = serde_json::to_string(&shown).expect("written");
         let read: DistanceBands = serde_json::from_str(&text).expect("read");
-        assert!(read.enabled && !read.show);
+        assert!(read.active() && !read.show);
         assert!(DistanceBands::demo("0").is_none());
     }
 
     #[test]
     fn the_rays_have_their_own_brightness_within_two_stops() {
         let rays = |stops: f32| {
-            DistanceBands {
-                enabled: true,
+            let mut bands = DistanceBands {
                 rays_exposure: stops,
                 ..DistanceBands::default()
-            }
-            .frame(256.0)
-            .expect("on")
-            .rays_gain
+            };
+            bands.own[MID].exposure = Some(0.0);
+            bands.frame(256.0, None).expect("on").rays_gain
         };
         assert!((rays(0.0) - 1.0).abs() < 1e-6);
         assert!((rays(-1.0) - 0.5).abs() < 1e-6);
@@ -346,16 +607,34 @@ mod tests {
         assert!((rays(-9.0) - 0.25).abs() < 1e-6);
         assert!((rays(f32::NAN) - 1.0).abs() < 1e-6);
         // an older file without it reads 0 stops
-        let read: DistanceBands = serde_json::from_str(r#"{"enabled":true}"#).expect("read");
+        let read: DistanceBands = serde_json::from_str(r#"{"exposure":-1.0}"#).expect("read");
         assert_eq!(read.rays_exposure, 0.0);
     }
 
     #[test]
     fn the_half_demo_halves_mid_and_far_untinted() {
-        let frame = DistanceBands::demo("half").expect("demo").frame(256.0).expect("on");
+        let frame = DistanceBands::demo("half").expect("demo").frame(256.0, None).expect("on");
         for g in [frame.mid_gain, frame.far_gain] {
             assert!((g - glam::Vec3::splat(0.5)).abs().max_element() < 1e-4, "{g}");
         }
         assert!((frame.near_gain - glam::Vec3::ONE).abs().max_element() < 1e-4);
+    }
+
+    #[test]
+    fn the_scene_counts_only_in_its_own_way() {
+        let mut bands = DistanceBands {
+            from_scene: false,
+            ..DistanceBands::default()
+        };
+        let found = Some((4.0, 30.0));
+        assert_eq!(bands.edges(256.0, found), DistanceBands::rule_edges(256.0));
+        bands.from_scene = true;
+        assert_eq!(bands.edges(256.0, found), (4.0, 30.0));
+        assert_eq!(bands.edges(256.0, None), DistanceBands::rule_edges(256.0));
+        bands.manual_edges = true;
+        assert_eq!(bands.edges(256.0, found), (2.5, 12.5));
+        // a file without the choice takes the scene
+        let read: DistanceBands = serde_json::from_str(r#"{}"#).expect("read");
+        assert!(read.from_scene && read.points == 256);
     }
 }

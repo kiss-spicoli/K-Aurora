@@ -128,7 +128,40 @@ struct Params {
     // light (`fiber_place`, rt_shadows.rs `fiber_places`): xyz the place, w
     // its palette's first entry plus one, 0 for an empty slot.
     fibers: array<vec4<f32>, FIBER_SLOTS>,
+    // Distance bands, as the main view has them (common.wgsl `band_gain`):
+    // the edges, and the Near, Mid and Far gains, w of `band_mid` 0 when off
+    band_edges: vec4<f32>,
+    band_near: vec4<f32>,
+    band_mid: vec4<f32>,
+    band_far: vec4<f32>,
+    // Sun [0..3] and received indirect light [3..6] by distance, Near, Mid,
+    // Far (common.wgsl `frame.band_light`); [0].w 0: neither differs.
+    band_light: array<vec4<f32>, 6>,
 };
+// The hit's light as the view has it at the distance of `p` (common.wgsl
+// `frame.band_light`): the sun and the sky's ambient of that distance.
+fn hit_light_at(p: vec3<f32>) -> HitLight {
+    var lit = params.lit;
+    if (params.band_light[0].w > 0.5) {
+        let sun = hit_band_light(0u, p);
+        let amb = hit_band_light(3u, p);
+        lit.sun_color = vec4<f32>(lit.sun_color.rgb * sun, lit.sun_color.w);
+        lit.sunlit = vec4<f32>(lit.sunlit.rgb * pow(sun, vec3<f32>(1.0 / 2.2)), lit.sunlit.w);
+        lit.amblit = vec4<f32>(lit.amblit.rgb * pow(amb, vec3<f32>(1.0 / 2.2)), lit.amblit.w);
+    }
+    return lit;
+}
+
+fn hit_band_light(first: u32, p: vec3<f32>) -> vec3<f32> {
+    if (params.band_light[0].w < 0.5) {
+        return vec3<f32>(1.0);
+    }
+    let e = params.band_edges;
+    let d = distance(p, params.camera.xyz);
+    return mix(mix(params.band_light[first].rgb, params.band_light[first + 1u].rgb, smoothstep(e.x, e.y, d)),
+               params.band_light[first + 2u].rgb, smoothstep(e.z, e.w, d));
+}
+
 
 // rt_shadows.rs `FIBER_SLOTS`.
 const FIBER_SLOTS: u32 = 64u;
@@ -468,6 +501,44 @@ struct Seen {
     seen: bool,
 };
 
+// What a pixel `c` was before a distance's `gain`: c / gain. Lamps and glow
+// never took the gain, so no more than the brightest the sun and sky light a
+// surface (`ceiling`), unless the pixel is seen brighter than that.
+fn band_lit(c: vec3<f32>, gain: vec3<f32>, ceiling: f32) -> vec3<f32> {
+    let lit = c / max(gain, vec3<f32>(1.0 / 4096.0));
+    let y = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let seen = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let most = max(seen, ceiling);
+    if (y <= most) {
+        return lit;
+    }
+    // (from the seen colour toward the divided one: a lamp-lit pixel never
+    // took the tint, and keeps its hue)
+    return mix(c, lit, (most - seen) / (y - seen));
+}
+
+// The lit colour of a frame before already has the distance bands
+// (common.wgsl `band_split`), and the surface this light falls on takes its
+// own: what is read is divided by the band of where it was shown, `d` metres
+// from the camera, or the bands would count twice and feed on themselves.
+fn unband(light: vec3<f32>, d: f32) -> vec3<f32> {
+    if (params.band_mid.w < 0.5) {
+        return light;
+    }
+    let e = params.band_edges;
+    let w = vec2<f32>(smoothstep(e.x, e.y, d), smoothstep(e.z, e.w, d));
+    let gain = mix(mix(params.band_near.rgb, params.band_mid.rgb, w.x), params.band_far.rgb, w.y);
+    var own = light;
+    // Show bands: what is read was tinted (common.wgsl `band_shown`), and
+    // the tint is no light
+    if (params.band_mid.w > 1.5) {
+        let tint = mix(vec3<f32>(1.0, 0.32, 0.01), vec3<f32>(0.03, 0.21, 1.0), w.y);
+        let k = 0.4 * max(w.x, w.y);
+        own = max(light - tint * k, vec3<f32>(0.0)) / (1.0 - k);
+    }
+    return band_lit(own, gain, params.band_near.w);
+}
+
 // Last frame's lit colour where the view sees `p` (the view's depth this
 // frame finds it in front), met along `dir`; `seen` false where it does
 // not. Its normal is the depth's there: the hit's own (rt_common.wgsl
@@ -495,7 +566,7 @@ fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
         if (distance(shown.xyz / shown.w, p) > 0.05 + 0.01 * distance(p, params.camera.xyz)) {
             return out;
         }
-        out.light = textureLoad(scene_tex, px, 0).rgb;
+        out.light = unband(textureLoad(scene_tex, px, 0).rgb, distance(p, params.camera.xyz));
         out.seen = true;
         return out;
     }
@@ -554,7 +625,7 @@ fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
     // projection, and `before` showed the sky behind (the clouds' light
     // crawled over the leaves).
     let shown_at = min(q * grid_step(), vec2<i32>(params.scene.xy) - vec2<i32>(1));
-    out.light = textureLoad(scene_tex, shown_at, 0).rgb;
+    out.light = unband(textureLoad(scene_tex, shown_at, 0).rgb, distance(p, params.camera.xyz));
     out.normal = select(n, -n, dot(n, dir) > 0.0);
     out.seen = true;
     return out;
@@ -1237,8 +1308,10 @@ fn gi_trace_pixel(id: vec3<u32>) {
                     direct = d;
                 }
                 let open = gi_sky_share(gathered);
-                let ambient = sky_sent(params.lit, s.normal) * hit_reach(params.lit, open);
-                one = gi_shade_hit(params.lit, s, dir * t, base, snow, params.half.z, gathered, open, ambient, direct);
+                // (the bounce gi_shade_hit adds from the volume keeps All's)
+                let lit = hit_light_at(hit);
+                let ambient = sky_sent(params.lit, s.normal) * hit_reach(params.lit, open) * hit_band_light(3u, hit);
+                one = gi_shade_hit(lit, s, dir * t, base, snow, params.half.z, gathered, open, ambient, direct);
             }
             facing = s.normal;
         }

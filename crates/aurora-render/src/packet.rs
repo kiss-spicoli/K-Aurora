@@ -286,6 +286,8 @@ pub(crate) struct FrameResult {
     pub hover: Option<Vec3>,
     /// The clicks answered since the last result.
     pub picks: Vec<ClickAnswer>,
+    /// The depth grid read back since the last result (depth_grid.rs).
+    pub depth_grid: Option<Box<crate::DepthGrid>>,
     /// What was drawn under the pixels asked, by ticket.
     pub drawn: Vec<DrawnAnswer>,
     /// The poser's part pick read back since the last result (part_pick.rs):
