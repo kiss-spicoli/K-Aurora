@@ -481,8 +481,9 @@ impl App {
                     }
                 }
                 Do::CancelTeleport => {
-                    active.may_arrive |= !self.test_run_give_up_teleport();
-                    active.log.push("  Stop: the teleport was given up".to_owned());
+                    let stays = self.test_run_give_up_teleport();
+                    active.may_arrive |= !stays;
+                    active.log.push(stop_line(stays).to_owned());
                 }
                 Do::Finish(end) => {
                     self.test_run_finish(*active, end);
@@ -626,6 +627,16 @@ impl App {
     }
 }
 
+/// run.txt's line for a Stop during a teleport: `stays` is whether the avatar
+/// stays for sure.
+fn stop_line(stays: bool) -> &'static str {
+    if stays {
+        "  Stop: the teleport was given up"
+    } else {
+        "  Stop: too late to be sure, the teleport may still arrive"
+    }
+}
+
 /// Draw the sign over everything, the teleport screen too: true on its Stop.
 /// Called after whatever else claims the top, once a frame.
 fn run_sign(ctx: &egui::Context, p: &Palette, text: String) -> bool {
@@ -743,6 +754,12 @@ mod tests {
                 assert_eq!(s.large_surface_prim_threshold, 33.0, "{on_at_start} {shot}");
             }
         }
+    }
+
+    #[test]
+    fn run_txt_says_given_up_only_when_the_avatar_stays() {
+        assert!(super::stop_line(true).ends_with("the teleport was given up"));
+        assert!(super::stop_line(false).ends_with("the teleport may still arrive"));
     }
 
     #[test]
