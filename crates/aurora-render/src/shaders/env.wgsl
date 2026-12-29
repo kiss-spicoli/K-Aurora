@@ -442,8 +442,12 @@ fn body_disc(dir: vec3<f32>, body: vec3<f32>, radius: f32, scale: f32, slot: u32
 // at the far edge of the flat sea, 16 km out, though from high up the sea
 // itself is faded there (`water_far_keep`), and so within 3 degrees instead of
 // at a line. Without this a moon that is down showed under a skybox as a dark
-// disc.
+// disc. A sea that never fades covers them itself, and a curved planet's
+// horizon can lie lower than that flat edge.
 fn body_over_sea(d: vec3<f32>) -> f32 {
+    if (sea_never_fades()) {
+        return 1.0;
+    }
     let height = frame.camera_pos.z - frame.params.y;
     // (y: the water is not drawn at all)
     if (height <= 32.0 || frame_water_air().y > 0.5) {
@@ -1740,6 +1744,12 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     return textureSampleLevel(water_refl_tex, lin_clamp, far, 0.0).rgb;
 }
 
+// The seas left as they are: a curved planet's, which ends at its horizon, and
+// the one between the coasts of the far terrain.
+fn sea_never_fades() -> bool {
+    return frame.curvature.z > 0.0 || (frame.features.w & FEATURE_FAR_TERRAIN) != 0u;
+}
+
 // How much of the sea is left `along` m away along the ground from a camera
 // `height` m over it, with nothing but sky behind (1: all of it). The flat
 // void water runs out to 16 km, and from a skybox its far edges and corners
@@ -1749,11 +1759,9 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
 // the horizon as before, and looks right there. Between the two heights what
 // is left of the far sea thins out, and its straight edge shows faintly.
 // Along the ground, not from the camera: height alone would fade the sea
-// right below, beside the water kept over a region's seabed. Left as it is: a
-// curved planet's sea, which ends at its horizon, and the sea between the
-// coasts of the far terrain.
+// right below, beside the water kept over a region's seabed.
 fn water_far_keep(along: f32, height: f32) -> f32 {
-    if (frame.curvature.z > 0.0 || (frame.features.w & FEATURE_FAR_TERRAIN) != 0u) {
+    if (sea_never_fades()) {
         return 1.0;
     }
     return 1.0 - smoothstep(512.0, 1024.0, height) * smoothstep(256.0, 1024.0, along);

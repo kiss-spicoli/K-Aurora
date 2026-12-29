@@ -192,6 +192,7 @@ fn run(device: &wgpu::Device, queue: &wgpu::Queue, pipeline: &wgpu::ComputePipel
 fn the_sea_is_whole_from_a_flying_height_and_ends_softly_from_above_on_gpu() {
     let env = crate::env_wgsl().replace("\r\n", "\n");
     let keep = crate::blend_tests::shader_function(&env, "water_far_keep", &[]);
+    let whole = crate::blend_tests::shader_function(&env, "sea_never_fades", &[]);
     let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
     let far_terrain = common
         .lines()
@@ -202,6 +203,7 @@ fn the_sea_is_whole_from_a_flying_height_and_ends_softly_from_above_on_gpu() {
         "struct F {{ curvature: vec4<f32>, features: vec4<u32> }};
 var<private> frame: F;
 {far_terrain}
+{whole}
 {keep}
 fn rule(v: vec4<f32>) -> f32 {{
     frame.curvature.z = v.z;
@@ -238,5 +240,56 @@ fn rule(v: vec4<f32>) -> f32 {{
             kept >= least - 1e-4 && kept <= most + 1e-4,
             "{kept} left at {at:?}, not {least} to {most}"
         );
+    }
+}
+
+/// The sun and the moon go down at the flat sea's far edge (`body_over_sea`),
+/// and nowhere else: a small planet's horizon lies lower than that edge, and
+/// the sun was dimmed before it reached it.
+#[test]
+fn the_sun_is_hidden_by_the_flat_sea_alone_on_gpu() {
+    let env = crate::env_wgsl().replace("\r\n", "\n");
+    let body = crate::blend_tests::shader_function(&env, "body_over_sea", &[]);
+    let whole = crate::blend_tests::shader_function(&env, "sea_never_fades", &[]);
+    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let far_terrain = common
+        .lines()
+        .find(|line| line.starts_with("const FEATURE_FAR_TERRAIN:"))
+        .expect("the far terrain's bit");
+    // (x: the direction's height, y: the camera's over the water, z: a curved
+    // planet, w: the far terrain is drawn)
+    let source = format!(
+        "struct F {{ camera_pos: vec4<f32>, params: vec4<f32>, curvature: vec4<f32>, features: vec4<u32> }};
+var<private> frame: F;
+{far_terrain}
+fn frame_water_air() -> vec4<f32> {{ return vec4<f32>(0.0); }}
+{whole}
+{body}
+fn rule(v: vec4<f32>) -> f32 {{
+    frame.params.y = 20.0;
+    frame.camera_pos.z = 20.0 + v.y;
+    frame.curvature.z = v.z;
+    frame.features.w = u32(v.w);
+    return body_over_sea(vec3<f32>(sqrt(1.0 - v.x * v.x), 0.0, v.x));
+}}"
+    );
+    // Just over the horizon of the smallest planet, from where the flat edge
+    // lies highest over it.
+    let (radius, height) = (crate::curvature::RADIUS_MIN, 134.0_f32);
+    let horizon = -(2.0 * height / radius).sqrt().atan().sin();
+    let cases: [([f32; 4], f32); 6] = [
+        ([0.1, height, 0.0, 0.0], 1.0),
+        ([horizon, height, 0.0, 0.0], 0.928),
+        ([-0.5, 3_000.0, 0.0, 0.0], 0.0),
+        ([horizon, height, 0.5 / radius, 0.0], 1.0),
+        ([horizon, height, 0.0, 2.0], 1.0),
+        ([-0.5, 10.0, 0.0, 0.0], 1.0),
+    ];
+    let inputs: Vec<[f32; 4]> = cases.iter().map(|case| case.0).collect();
+    let Some(seen) = crate::blend_tests::evaluate(&source, &inputs) else {
+        return;
+    };
+    for ((at, expected), seen) in cases.iter().zip(seen) {
+        assert!((seen - expected).abs() < 1e-3, "{seen} of the body seen at {at:?}, not {expected}");
     }
 }
