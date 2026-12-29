@@ -568,6 +568,7 @@ impl App {
             self.world.reapply_parcel_environment();
         }
         self.world.eep.hold_saves_for_run(false);
+        let roll_at_start = active.camera.roll;
         if self.world.main_region == active.region {
             self.camera = active.camera;
             self.set_mouselook_grab(self.camera.mouselook());
@@ -579,7 +580,7 @@ impl App {
         self.camera.take_tilt_set();
         let own = self.settings.photo_fov_before.unwrap_or(self.settings.camera.fov);
         self.director
-            .restore_opened_view(&mut self.settings, active.director_opened, (own, active.camera.roll));
+            .restore_opened_view(&mut self.settings, active.director_opened, (own, roll_at_start));
         self.snapshots.settings_changed = true;
         // (what the user changed during the run reaches the file)
         if !self.demo || demo_saves() {
