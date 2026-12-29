@@ -15905,7 +15905,7 @@ impl App {
         let read_back = gfx.renderer.take_depth_grid();
         // (and while "Personal lighting" tells the distances)
         let tells = self.panels.personal_lighting && bands.from_scene && !bands.manual_edges;
-        if self.band_forget && !self.camera.gliding() {
+        if self.band_forget && !self.camera.still_coming() {
             self.band_forget = false;
             self.band_finder.forget(self.camera.position);
         }

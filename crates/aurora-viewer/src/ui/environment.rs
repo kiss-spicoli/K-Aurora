@@ -161,6 +161,8 @@ pub struct EnvironmentUi {
     confirm_reset: bool,
     /// Personal Lighting's distance tab (`ui::distance_bands::section`).
     distance_tab: usize,
+    /// The Director is open (kept by the app).
+    pub director: bool,
     /// The sun and moon beacons of "Personal lighting" (kept by the app).
     pub beacons: [bool; 2],
     /// "Personal lighting"'s "Light balance": the gains of sunlight, ambient
@@ -607,6 +609,7 @@ impl EnvironmentUi {
                         SLIDER_SCALE_SUN_AMBIENT,
                         draw_distance,
                         found,
+                        self.director,
                     );
                     widgets::divider(ui, p);
                     // (with "All" the whole window is the whole view)

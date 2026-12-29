@@ -4036,7 +4036,11 @@ impl Settings {
                 // save writes the file without them, so it is kept beside
                 if value["distance_bands"]["enabled"] == false {
                     let copy = path.with_file_name("settings.before-distances.json");
-                    crate::tolerant::keep_bytes(path, &copy, b.clone());
+                    // (never over an earlier copy: an older build saving in
+                    // between would put plain values in place of the good ones)
+                    if !copy.try_exists().unwrap_or(true) {
+                        crate::tolerant::keep_bytes(path, &copy, b.clone());
+                    }
                 }
                 let file = language_file_in(&value);
                 crate::language_file::start(file.as_deref());
@@ -8961,7 +8965,15 @@ mod tests {
             std::fs::write(&path, &bytes).expect("write");
             let _ = Settings::load_from(&path);
             let copy = path.with_file_name("settings.before-distances.json");
-            assert_eq!(std::fs::read(copy).ok(), (!enabled).then_some(bytes), "switched on: {enabled}");
+            assert_eq!(std::fs::read(&copy).ok(), (!enabled).then_some(bytes), "switched on: {enabled}");
+            // an older build saved in between: the first copy stays
+            if !enabled {
+                let first = std::fs::read(&copy).expect("the copy");
+                file["distance_bands"]["far_exposure"] = 0.0.into();
+                std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
+                let _ = Settings::load_from(&path);
+                assert_eq!(std::fs::read(&copy).ok(), Some(first));
+            }
             let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
         }
     }
