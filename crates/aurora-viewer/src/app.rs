@@ -4662,6 +4662,7 @@ impl App {
         self.panels.sim_console = false;
         // a Scene's name being typed, and the question whether to replace one
         self.scenes_ui = Default::default();
+        self.scene_store.session_ended();
         self.panels.scenes = false;
         // the build tools: a question (Abandon land, Divide…) and its land, a
         // colour being tried, and what was asked too late to be sent
@@ -12009,7 +12010,7 @@ impl App {
             // A stick held to look up/down keeps its aim while walking,
             // like held mouse steering, instead of fighting the pitch fade.
             let steering = self.mouse_mode == MouseMode::Steer || i.joystick_pitch != 0.0 || gamepad_movement;
-            let roll = self.camera.roll;
+            let tilt = self.camera.tilt();
             self.camera.reset_view(
                 &mut self.world.agent,
                 &self.settings.camera,
@@ -12022,7 +12023,7 @@ impl App {
             // being framed is the viewfinder's, levelled when it closes or by
             // a teleport's arrival (Camera::on_teleport_arrival)
             if self.viewfinder_on() {
-                self.camera.roll = roll;
+                self.camera.keep_tilt(tilt);
             }
         }
         self.input = i;

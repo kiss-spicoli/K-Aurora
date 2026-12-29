@@ -13,6 +13,25 @@ use aurora_i18n::tr;
 use glam::Vec3;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
+/// Why no Scene moves the camera now, whichever it is: RLVa holds the view,
+/// or a headset has it. Its views have a rig of their own (`apply_vr_mode`),
+/// and one that jumps or tilts by itself is bad for whoever wears it.
+fn restore_refused(held: bool, headset: Option<crate::camera::VrView>) -> Option<String> {
+    if held {
+        Some(tr!("scenes-restore-held").to_owned())
+    } else if headset.is_some() {
+        Some(tr!("scenes-restore-headset").to_owned())
+    } else {
+        None
+    }
+}
+
+/// The view is the avatar's own. A flight begun in mouselook with the game
+/// controller keeps that mode beneath it, but has a view of its own.
+fn through_the_eyes(camera: &crate::camera::Camera) -> bool {
+    camera.mouselook() && camera.flycam.is_none()
+}
+
 impl App {
     pub(super) fn scenes_window(&mut self, ctx: &egui::Context, p: &Palette, size: (u32, u32)) {
         self.scenes_demo(size);
@@ -104,13 +123,8 @@ impl App {
             .find(|e| e.file == file)
             .map(|e| e.scene.clone())
             .ok_or_else(|| tr!("scenes-gone").to_owned())?;
-        if self.world.rlva.camera_view_held() {
-            return Err(tr!("scenes-restore-held").to_owned());
-        }
-        // its views have a rig of their own (`apply_vr_mode`), and a view that
-        // jumps or tilts by itself is bad for whoever wears it
-        if self.vr_mode.is_some() {
-            return Err(tr!("scenes-restore-headset").to_owned());
+        if let Some(why) = restore_refused(self.world.rlva.camera_view_held(), self.vr_mode) {
+            return Err(why);
         }
         let spec = &scene.camera_specification;
         let at = &spec.camera_location;
@@ -152,6 +166,7 @@ impl App {
             &mut self.world.agent,
             &self.settings.camera,
         );
+        self.director.keep_lens(&mut self.settings);
         if mouselook {
             self.set_mouselook_grab(false);
         }
@@ -311,7 +326,7 @@ impl App {
 
     /// The view as a Scene. Err: the notice that says why it cannot be saved.
     fn capture_scene(&self, name: String, with_avatar: bool, (width, height): (u32, u32)) -> Result<Scene, String> {
-        if self.camera.mouselook() {
+        if through_the_eyes(&self.camera) {
             return Err(tr!("scenes-refused-mouselook").to_owned());
         }
         // the view as rendered: every camera mode, roll and shake included
@@ -503,7 +518,8 @@ impl App {
     /// from its file and restored under another draw distance setting and
     /// from the front of the avatar; then the camera is turned about it, goes
     /// back by Escape and by walking, and is moved there from mouselook and in
-    /// the photo mode, on the free camera and off it.
+    /// the photo mode, on the free camera and off it; last before and while the
+    /// Director is open.
     fn scenes_restore_demo(&mut self, size: (u32, u32)) {
         // a setting that differs from the Scene's
         const OWN: f32 = 200.0;
@@ -603,8 +619,34 @@ impl App {
             }
             2110 => key(self, Escape, true),
             2111 => key(self, Escape, false),
-            2220 => self.log_demo_view("photo mode closed, after Escape", size),
-            2230 => {
+            2220 => {
+                self.log_demo_view("photo mode closed, after Escape", size);
+                restore(self);
+            }
+            // the Director over the tilted Scene, and Escape under it
+            2340 => {
+                self.log_demo_view("restored for the Director", size);
+                self.panels.director = true;
+            }
+            2360 => key(self, Escape, true),
+            2361 => key(self, Escape, false),
+            2460 => {
+                self.log_demo_view("Director open, after Escape", size);
+                self.panels.director = false;
+            }
+            2480 => {
+                self.log_demo_view("Director closed after Escape", size);
+                self.settings.camera.fov = 1.0;
+            }
+            // the Director first, then the Scene
+            2490 => self.panels.director = true,
+            2510 => restore(self),
+            2630 => {
+                self.log_demo_view("restored under the Director", size);
+                self.panels.director = false;
+            }
+            2650 => self.log_demo_view("Director closed after Restore", size),
+            2660 => {
                 log::info!("demo scenes: quitting");
                 self.confirm_exit(crate::ui::exit::Action::Quit);
             }
@@ -712,5 +754,32 @@ impl App {
         for e in entries {
             log::info!("demo scenes: {} {}", e.file, serde_json::to_string(&e.scene).unwrap_or_default());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera::{Camera, CameraSettings, VrView};
+
+    #[test]
+    fn a_flight_begun_in_mouselook_can_be_saved() {
+        let (mut camera, s) = (Camera::default(), CameraSettings::default());
+        assert!(!through_the_eyes(&camera));
+        camera.toggle_mouselook(&mut Default::default(), &s);
+        assert!(through_the_eyes(&camera));
+        camera.start_flycam(&s, true);
+        assert!(camera.mouselook() && !through_the_eyes(&camera));
+        camera.clear_flycam();
+        assert!(through_the_eyes(&camera));
+    }
+
+    #[test]
+    fn a_scene_is_not_restored_in_a_headset_nor_under_a_held_view() {
+        assert_eq!(restore_refused(false, None), None);
+        for view in [VrView::Avatar, VrView::FirstPerson, VrView::Flycam] {
+            assert_eq!(restore_refused(false, Some(view)).as_deref(), Some(tr!("scenes-restore-headset")));
+        }
+        assert_eq!(restore_refused(true, None).as_deref(), Some(tr!("scenes-restore-held")));
     }
 }

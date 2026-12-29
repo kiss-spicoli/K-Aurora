@@ -559,14 +559,17 @@ pub struct Store {
     dir: Option<PathBuf>,
     worker: Option<Worker>,
     entries: Vec<Entry>,
+    /// The folder could not be read: the next `follow` asks again.
+    unread: bool,
 }
 
 impl Store {
     /// Use the folder `dir`: read it when it is not the one in use (another
     /// account).
     pub fn follow(&mut self, dir: PathBuf) -> io::Result<()> {
-        if self.dir.as_ref() != Some(&dir) {
+        if self.unread || self.dir.as_ref() != Some(&dir) {
             self.dir = Some(dir);
+            self.unread = false;
             self.entries.clear();
             self.ask(Request::Load)?;
         }
@@ -593,18 +596,26 @@ impl Store {
         }
     }
 
-    /// The next answer, its list taken in.
+    /// The account leaves: its list goes, and what is still answered about it
+    /// is not told to the next one. The changes asked are made all the same.
+    pub fn session_ended(&mut self) {
+        self.dir = None;
+        self.entries.clear();
+    }
+
+    /// The next answer about the folder in use, its list taken in.
     pub fn poll(&mut self) -> Option<Reply> {
-        let mut reply = self.worker.as_ref()?.replies.try_recv().ok()?;
-        // an answer about an account left says nothing of this one
-        if Some(&reply.dir) == self.dir.as_ref() {
+        loop {
+            let mut reply = self.worker.as_ref()?.replies.try_recv().ok()?;
+            if Some(&reply.dir) != self.dir.as_ref() {
+                continue;
+            }
             match reply.entries.take() {
                 Some(entries) => self.entries = entries,
-                // not read: the next `follow` asks again
-                None => self.dir = None,
+                None => self.unread = true,
             }
+            return Some(reply);
         }
-        Some(reply)
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -615,6 +626,31 @@ impl Store {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn an_answer_about_an_account_left_is_not_told_to_the_next() {
+        let (one, other) = (Folder::new(), Folder::new());
+        let mut store = Store::default();
+        store.follow(one.0.clone()).unwrap();
+        for _ in 0..2 {
+            let scene = Box::new(scene("Harbour"));
+            store.ask(Request::Save { scene, replace: false }).unwrap();
+        }
+        store.session_ended();
+        // (the first frame of the next session, before its folder is known)
+        assert!(store.poll().is_none());
+        store.follow(other.0.clone()).unwrap();
+        let reply = loop {
+            if let Some(reply) = store.poll() {
+                break reply;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        };
+        assert_eq!(reply.dir, other.0, "the first answer told is about its own folder");
+        assert!(matches!(reply.request, Request::Load) && reply.refused.is_none());
+        assert!(store.entries().is_empty() && store.poll().is_none());
+        assert_eq!(std::fs::read_dir(&one.0).unwrap().count(), 1, "saved all the same");
+    }
 
     #[test]
     fn a_file_to_hand_on_holds_the_avatar_only_when_asked_and_loads_beside() {

@@ -66,8 +66,6 @@ fn a_card_unrolls_then_folds_into_the_bell() {
     assert_eq!(c.ring_at, Some(t));
 }
 
-/// The region restart's card (show_toast="false") waits under the bell
-/// without unrolling, and the bell counts it at once.
 /// `World::notify_to_history`: seen for its time, then gone, never counted.
 #[test]
 fn a_passing_notice_unrolls_and_is_not_kept() {
@@ -85,6 +83,8 @@ fn a_passing_notice_unrolls_and_is_not_kept() {
     assert_eq!(bell_count(&list, &c), 0);
 }
 
+/// The region restart's card (show_toast="false") waits under the bell
+/// without unrolling, and the bell counts it at once.
 #[test]
 fn a_quiet_card_never_unrolls() {
     let mut list = Notifications::default();

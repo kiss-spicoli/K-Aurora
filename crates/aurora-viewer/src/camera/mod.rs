@@ -457,6 +457,14 @@ enum PhotoFramingLens {
     NewFlight,
 }
 
+/// The camera's tilt at a moment (`Camera::tilt`).
+#[derive(Clone, Copy, Debug)]
+pub struct Tilt {
+    roll: f32,
+    after_track: Option<f32>,
+    set: Option<f32>,
+}
+
 #[derive(Clone)]
 pub struct Camera {
     pub mode: CameraMode,
@@ -580,8 +588,9 @@ pub struct Camera {
     pub roll: f32,
     /// The free camera went to a saved view (`go_to_view`): it ends level.
     free_at_saved_view: bool,
-    /// It did, until `take_levelled` is asked.
-    levelled: bool,
+    /// The tilt a reset or a saved view gave the user's view, until
+    /// `take_tilt_set` is asked.
+    tilt_set: Option<f32>,
     /// A saved view the avatar's camera went to: its focus point and the
     /// camera's offset from it, as long as nothing moves them
     /// (`shows_saved_view`).
@@ -733,7 +742,7 @@ impl Default for Camera {
             shake: Vec3::ZERO,
             roll: 0.0,
             free_at_saved_view: false,
-            levelled: false,
+            tilt_set: None,
             saved_view: None,
             track: None,
             rlva_at_min: false,
@@ -1725,7 +1734,7 @@ impl Camera {
         }
         if reset_camera {
             // LLAgentCamera::resetView resets the camera roll too.
-            self.roll = 0.0;
+            self.level();
             if !steering && self.third_person() {
                 // leaving mouse steering: the pitch fades out
                 self.pitch *= 1.0 - interpolant(0.3, self.dt);
@@ -1817,6 +1826,8 @@ impl Camera {
     /// zoom of an earlier view on top.
     pub fn go_to_view(&mut self, eye: Vec3, forward: Vec3, roll: f32, agent: &mut AgentState, s: &CameraSettings) {
         if self.flycam.is_some() {
+            // (a flight handed back to the camera keeps it)
+            self.tilt_set = Some(roll);
             let up = Quat::from_axis_angle(forward, roll) * Vec3::Z;
             self.flycam = Some(crate::joystick::flycam::Flycam::from_view(eye, eye + forward, up, s.fov));
             return;
@@ -1841,29 +1852,55 @@ impl Camera {
                 self.saved_view = Some((self.focus_target, self.focus_offset_target));
             }
         }
+        self.set_tilt(roll);
+        self.tilt_set = Some(roll);
+    }
+
+    /// The view's tilt, seen at once or when the Director's track gives the
+    /// view back.
+    pub fn set_tilt(&mut self, roll: f32) {
         self.roll = roll;
-        // seen once the Director's track gives the view back
         if let Some((_, after)) = &mut self.track {
             *after = roll;
         }
+    }
+
+    pub fn level(&mut self) {
+        self.set_tilt(0.0);
+        self.tilt_set = Some(0.0);
     }
 
     /// The free camera ends: after a saved view the camera is level, like
     /// after a flight, whatever has set the tilt since.
     fn level_after_saved_view(&mut self) {
         if std::mem::take(&mut self.free_at_saved_view) && self.free.is_some() {
-            self.roll = 0.0;
-            if let Some((_, after)) = &mut self.track {
-                *after = 0.0;
-            }
-            self.levelled = true;
+            self.level();
         }
     }
 
-    /// Whether the free camera's end levelled the view since this was last
-    /// asked: a tilt noted elsewhere before is out of date.
-    pub fn take_levelled(&mut self) -> bool {
-        std::mem::take(&mut self.levelled)
+    /// The tilt a reset (Escape, walking, a flight's end) or a saved view gave
+    /// the user's view since this was last asked: one noted elsewhere before
+    /// is out of date.
+    pub fn take_tilt_set(&mut self) -> Option<f32> {
+        self.tilt_set.take()
+    }
+
+    /// The tilt as it is, for `keep_tilt`.
+    pub fn tilt(&self) -> Tilt {
+        Tilt {
+            roll: self.roll,
+            after_track: self.track.map(|(_, after)| after),
+            set: self.tilt_set,
+        }
+    }
+
+    /// The tilt as it was, after a reset that is not to level the view.
+    pub fn keep_tilt(&mut self, tilt: Tilt) {
+        self.roll = tilt.roll;
+        if let (Some((_, after)), Some(kept)) = (&mut self.track, tilt.after_track) {
+            *after = kept;
+        }
+        self.tilt_set = tilt.set;
     }
 
     /// The avatar's camera stands where a saved view put it, moved by nothing
@@ -1896,7 +1933,7 @@ impl Camera {
             self.photo_framing_lens = Some(PhotoFramingLens::Displaced(None));
         }
         if pose || lens || photo_lens {
-            self.roll = 0.0;
+            self.level();
         }
     }
 
@@ -5825,7 +5862,7 @@ mod tests {
         settle(&mut cam, &mut w, &s);
         assert!(cam.free().is_none() && cam.focus_on_avatar());
         assert_eq!(cam.roll, 0.0, "the free camera ended");
-        assert!(cam.take_levelled() && !cam.take_levelled());
+        assert_eq!((cam.take_tilt_set(), cam.take_tilt_set()), (Some(0.0), None));
         // or in the avatar's eyes
         cam.start_free(&mut w.agent, &s);
         cam.go_to_view(eye, forward, roll, &mut w.agent, &s);
@@ -5868,10 +5905,10 @@ mod tests {
         // without a saved view the tilt set by hand stays, as ever
         cam.start_free(&mut w.agent, &s);
         cam.roll = 0.2;
-        cam.take_levelled();
+        cam.take_tilt_set();
         cam.end_free(&s);
         assert_eq!(cam.roll, 0.2, "a tilt set by hand");
-        assert!(!cam.take_levelled());
+        assert_eq!(cam.take_tilt_set(), None);
 
         // under the Director's track: seen once that lets go
         let (mut cam, mut w, s) = start(false);

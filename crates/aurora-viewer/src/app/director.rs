@@ -17,11 +17,12 @@
 mod shots;
 
 use super::App;
-use crate::camera::track::Pose;
+use crate::camera::{Camera, track::Pose};
 use crate::director::{self, Aim, Director, History, KeyAim, Mode, Target};
 use crate::keybinds::Mods;
 use crate::recorder::{self, Finishing, Recording, Sink, Tool};
 use crate::scene::texture_budget::Film;
+use crate::settings::Settings;
 use crate::ui;
 use crate::ui::director::Action;
 use crate::ui::environment::EnvAction;
@@ -216,13 +217,54 @@ impl DirectorState {
             .is_some_and(|(recording, with_track)| recording.failed() || (*with_track && !playing) || !open)
     }
 
-    /// A teleport arrival levelled the camera (`Camera::on_teleport_arrival`),
-    /// or the free camera's end after a saved view (`Camera::take_levelled`):
+    /// A teleport arrival levelled the camera (`Camera::on_teleport_arrival`):
     /// the roll the window gives back when it closes is level too, or
     /// closing it would tilt the view again.
     pub(super) fn level_roll_on_close(&mut self) {
         if let Some((_, roll)) = self.before.as_mut() {
             *roll = 0.0;
+        }
+    }
+
+    /// The window opens over the user's view and gives its angle and roll
+    /// back when it closes. True: the angle changed, to be saved.
+    fn follow_window(&mut self, open: bool, camera: &mut Camera, settings: &mut Settings) -> bool {
+        // Escape, a step or a saved view under the window: its tilt is the one
+        // to give back, or closing would tilt the view again
+        if let (Some(tilt), Some((_, roll))) = (camera.take_tilt_set(), self.before.as_mut()) {
+            *roll = tilt;
+        }
+        match (open, self.before) {
+            (true, None) => {
+                self.before = Some((settings.camera.fov, camera.roll));
+                // a save made while it is open, the exit's too, writes the
+                // user's own view angle: not the Director's lens, nor the
+                // photo mode's when that one is open
+                let own = settings.photo_fov_before.unwrap_or(settings.camera.fov);
+                settings.director_fov_before = Some(own);
+            }
+            (false, Some((fov, roll))) => {
+                self.before = None;
+                let fov = settings.end_director_fov(fov);
+                camera.set_tilt(roll);
+                if (settings.camera.fov - fov).abs() > 1e-6 {
+                    settings.camera.fov = fov;
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+
+    /// The user went to a saved view while the window is open: its lens stays
+    /// when the window closes. The photo mode's note of the user's own angle
+    /// is left alone, for its own closing.
+    pub(super) fn keep_lens(&mut self, settings: &mut Settings) {
+        let Some((opened, _)) = self.before.as_mut() else { return };
+        *opened = settings.camera.fov;
+        if settings.photo_fov_before.is_none() {
+            settings.director_fov_before = Some(settings.camera.fov);
         }
     }
 }
@@ -732,29 +774,9 @@ impl App {
             self.director.history.observe(&self.director.d, at_rest);
         }
         let open = self.panels.director && self.in_world();
-        if self.camera.take_levelled() {
-            self.director.level_roll_on_close();
-        }
-        match (open, self.director.before) {
-            (true, None) => {
-                self.director.before = Some((self.settings.camera.fov, self.camera.roll));
-                // a save made while it is open, the exit's too, writes the
-                // user's own view angle: not the Director's lens, nor the
-                // photo mode's when that one is open
-                let own = self.settings.photo_fov_before.unwrap_or(self.settings.camera.fov);
-                self.settings.director_fov_before = Some(own);
-            }
-            (false, Some((fov, roll))) => {
-                self.director.before = None;
-                let fov = self.settings.end_director_fov(fov);
-                self.camera.roll = roll;
-                if (self.settings.camera.fov - fov).abs() > 1e-6 {
-                    self.settings.camera.fov = fov;
-                    self.settings.save();
-                    log::info!("director: field of view back to {:.1}°", fov.to_degrees());
-                }
-            }
-            _ => {}
+        if self.director.follow_window(open, &mut self.camera, &mut self.settings) {
+            self.settings.save();
+            log::info!("director: field of view back to {:.1}°", self.settings.camera.fov.to_degrees());
         }
         if !open {
             self.director.free = false;
@@ -1442,6 +1464,153 @@ mod tests {
         state.before = Some((1.0, 0.4));
         state.level_roll_on_close();
         assert_eq!(state.before, Some((1.0, 0.0)));
+    }
+
+    /// The window opened over `camera`, `act` done under it, closed again: the
+    /// tilt and the view angle that are left.
+    fn through_the_window(
+        camera: &mut Camera,
+        settings: &mut Settings,
+        act: impl FnOnce(&mut DirectorState, &mut Camera, &mut Settings),
+    ) -> (f32, f32) {
+        let mut state = DirectorState::default();
+        assert!(!state.follow_window(true, camera, settings));
+        act(&mut state, camera, settings);
+        state.follow_window(true, camera, settings);
+        state.follow_window(false, camera, settings);
+        // the frame's end: the track lets go
+        camera.set_track_view(None);
+        assert_eq!((state.before, settings.director_fov_before), (None, None));
+        (camera.roll, settings.camera.fov)
+    }
+
+    fn settings_at(fov: f32) -> Settings {
+        let mut settings = Settings::default();
+        settings.camera.fov = fov;
+        settings
+    }
+
+    fn track_pose() -> Pose {
+        Pose::from_angles(Vec3::ZERO, 0.0, 0.0, 0.6, 1.0)
+    }
+
+    /// The Director's own tilt and lens end with the window.
+    #[test]
+    fn the_window_gives_back_the_view_it_opened_over() {
+        for track in [false, true] {
+            let (mut camera, mut settings) = (Camera::default(), settings_at(1.0));
+            camera.roll = 0.2;
+            let left = through_the_window(&mut camera, &mut settings, |_, camera, settings| {
+                camera.roll = 0.5;
+                settings.camera.fov = 0.3;
+                if track {
+                    camera.set_track_view(Some(track_pose()));
+                }
+            });
+            assert_eq!(left, (0.2, 1.0), "track {track}");
+        }
+    }
+
+    /// Escape or a step under the window levels the view: a tilt it opened
+    /// over, a Scene's or the roll keys', does not come back when it closes.
+    #[test]
+    fn a_tilt_reset_under_the_window_does_not_come_back() {
+        let mut agent = crate::agent::AgentState::default();
+        for scene in [false, true] {
+            for escape in [false, true] {
+                for track in [false, true] {
+                    let (mut camera, mut settings) = (Camera::default(), settings_at(1.0));
+                    if scene {
+                        camera.go_to_view(Vec3::splat(20.0), Vec3::X, 0.2, &mut agent, &settings.camera);
+                    } else {
+                        camera.roll = 0.2;
+                    }
+                    let (roll, _) = through_the_window(&mut camera, &mut settings, |_, camera, settings| {
+                        if track {
+                            camera.set_track_view(Some(track_pose()));
+                        }
+                        if escape {
+                            camera.handle_reset_view(&mut agent, &settings.camera);
+                        } else {
+                            camera.reset_view(&mut agent, &settings.camera, true, false, false, false);
+                        }
+                    });
+                    assert_eq!(roll, 0.0, "scene {scene}, escape {escape}, track {track}");
+                }
+            }
+        }
+    }
+
+    /// Walking with the photo viewfinder open keeps the framing's tilt
+    /// (`Camera::keep_tilt`), under the window too.
+    #[test]
+    fn a_tilt_kept_through_a_step_comes_back() {
+        let mut agent = crate::agent::AgentState::default();
+        for track in [false, true] {
+            let (mut camera, mut settings) = (Camera::default(), settings_at(1.0));
+            camera.roll = 0.2;
+            let (roll, _) = through_the_window(&mut camera, &mut settings, |_, camera, settings| {
+                if track {
+                    camera.set_track_view(Some(track_pose()));
+                }
+                let tilt = camera.tilt();
+                camera.reset_view(&mut agent, &settings.camera, true, false, false, false);
+                camera.keep_tilt(tilt);
+            });
+            assert_eq!(roll, 0.2, "track {track}");
+        }
+    }
+
+    /// A Scene restored while the window is open keeps its tilt and its lens
+    /// when the window closes, whatever flew the camera before.
+    #[test]
+    fn a_saved_view_restored_under_the_window_stays() {
+        let mut agent = crate::agent::AgentState::default();
+        for from in ["avatar", "track", "free camera", "handed-back flight", "flight"] {
+            let (mut camera, mut settings) = (Camera::default(), settings_at(1.0));
+            let left = through_the_window(&mut camera, &mut settings, |state, camera, settings| {
+                settings.camera.fov = 0.3;
+                match from {
+                    "track" => camera.set_track_view(Some(track_pose())),
+                    "free camera" => camera.start_free(&mut agent, &settings.camera),
+                    "handed-back flight" => {
+                        camera.start_flycam(&settings.camera, false);
+                        camera.retain_flycam_view(&mut agent, &settings.camera);
+                    }
+                    "flight" => camera.start_flycam(&settings.camera, false),
+                    _ => {}
+                }
+                settings.camera.fov = 0.7;
+                camera.go_to_view(Vec3::splat(20.0), Vec3::X, 0.2, &mut agent, &settings.camera);
+                state.keep_lens(settings);
+                assert_eq!(settings.to_saved().camera.fov, 0.7, "{from}: as set by hand");
+                camera.retain_flycam_view(&mut agent, &settings.camera);
+            });
+            assert!((left.0 - 0.2).abs() < 1e-5 && left.1 == 0.7, "{from}: {left:?}");
+        }
+    }
+
+    /// With the photo mode's lens held as well, whichever of the two opened
+    /// first, the Scene's lens is the photo's: the user's own comes back when
+    /// that mode closes.
+    #[test]
+    fn a_saved_view_under_the_photo_mode_leaves_the_users_own_lens() {
+        for photo_first in [false, true] {
+            let (mut camera, mut settings) = (Camera::default(), settings_at(1.0));
+            if photo_first {
+                settings.photo_fov_before = Some(1.0);
+                settings.camera.fov = 0.5;
+            }
+            let (_, fov) = through_the_window(&mut camera, &mut settings, |state, _, settings| {
+                if !photo_first {
+                    settings.photo_fov_before = Some(settings.camera.fov);
+                }
+                settings.camera.fov = 0.7;
+                state.keep_lens(settings);
+            });
+            assert_eq!(fov, 0.7, "photo first {photo_first}");
+            assert_eq!(settings.photo_fov_before, Some(1.0), "photo first {photo_first}");
+        }
     }
 
     /// The path stays in its place in the world through a teleport or a
