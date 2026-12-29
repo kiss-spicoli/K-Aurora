@@ -607,7 +607,8 @@ impl World {
         }
         let outfit = self.capture_outfit(generation).ok_or(Refusal::NotReady)?;
         // (kept with the outfit, which is on even when it cannot be drawn here)
-        self.standins.list[index].me = self.worn_me_outfit();
+        let old = self.standins.list[index].me;
+        self.standins.list[index].me = self.me_note_made_like_us(old);
         self.put_on(index, outfit)
     }
 

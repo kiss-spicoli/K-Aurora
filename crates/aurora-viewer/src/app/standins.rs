@@ -2082,6 +2082,35 @@ impl App {
         log::info!("demo standins: {verdict} ({} failures)", self.standins.demo.failures);
     }
 
+    /// `AURORA_DEMO_STANDINS=dress`: one stand-in, a made-up "Me" outfit of
+    /// what we wear, and the "Dress like..." window, left open.
+    fn standin_demo_dress(&mut self) {
+        let Some(start) = self.standins.demo.start else {
+            if self.frame_count < 600 || !self.world.standins_loaded() {
+                return;
+            }
+            self.standin_demo_clips();
+            let Ok(number) = self.world.new_standin(false) else {
+                return;
+            };
+            self.world.demo_me_outfit();
+            let word = self.settings.standin_me_word.clone();
+            self.standins.dress_like = Some((number, word, f64::MIN));
+            self.standins.demo.start = Some(self.frame_count);
+            return;
+        };
+        if self.frame_count != start + 120 {
+            return;
+        }
+        let number = self.world.standin_list().first().map_or(0, |s| s.0);
+        let kept = self.world.standin_me_outfit(number);
+        self.demo_check(kept.is_ok(), &format!("the Me outfit is found ({kept:?})"));
+        let dressed = self.world.dress_standin_in_worn(number);
+        self.demo_check(dressed.is_ok(), &format!("dressed in what we wear ({dressed:?})"));
+        let verdict = if self.standins.demo.failures == 0 { "PASS" } else { "FAIL" };
+        log::info!("demo standins: {verdict} ({} failures)", self.standins.demo.failures);
+    }
+
     /// A looping motion that bends a finger, drops the jaw and moves a wrist
     /// out of its place: what Reset pose has to clear.
     fn standin_demo_grimace(&mut self) -> Uuid {
@@ -2377,6 +2406,10 @@ impl App {
         }
         if mode == "save" || mode == "restore" {
             self.standin_demo_store(mode == "save");
+            return;
+        }
+        if mode == "dress" {
+            self.standin_demo_dress();
             return;
         }
         let frame = self.frame_count;
