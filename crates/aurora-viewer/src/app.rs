@@ -9225,7 +9225,6 @@ impl App {
     }
 
     fn confirm_exit(&mut self, action: ui::exit::Action) {
-        self.test_run_stop();
         if action != ui::exit::Action::Cancel
             && (!self.close_wearable_editor() || !self.script_editors.prepare_exit() || !self.texture_library.prepare_exit(&self.egui_ctx))
         {
@@ -9234,6 +9233,9 @@ impl App {
         }
         if !self.exit_prompt.confirm(action, Instant::now()) {
             return;
+        }
+        if action != ui::exit::Action::Cancel {
+            self.test_run_stop();
         }
         if action == ui::exit::Action::Quit {
             self.hide_windows_for_exit();
@@ -9249,6 +9251,8 @@ impl App {
 
     /// Log out, save the window, layout, inventory cache and settings, exit.
     fn shutdown(&mut self, event_loop: &ActiveEventLoop) {
+        // before the last save: the run holds the settings file
+        self.test_run_stop();
         // no frame is drawn from here on (Jobs::run_skipped_at_quit)
         self.scene.jobs.no_more_frames();
         self.hide_windows_for_exit();
@@ -11359,6 +11363,9 @@ impl App {
         let Some(outcome) = self.world.cancel_teleport(self.settings.always_show_tp_cancel) else {
             return;
         };
+        // (the user's Cancel stops a test run; the run's own cancel finds
+        // none, held by `test_run_obey`)
+        self.test_run_stop();
         self.scene.travels(crate::scene::Travel::Refused);
         if self.demo_tp_start.take().is_some() {
             // the offline demo has no simulator to tell
@@ -22825,6 +22832,7 @@ impl App {
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are, and
                     // those inside come back where they were)
+                    self.test_run_sign(&ctx, &p);
                     crate::outside::keep(&ctx, &p, crate::outside::Kept::InterfaceOff);
                     ui::widgets::floaters_held(&ctx);
                     return a;
@@ -22837,6 +22845,7 @@ impl App {
                         self.flush_build();
                     }
                     self.director_playing_ui(&ctx, &p);
+                    self.test_run_sign(&ctx, &p);
                     // the exit's question still shows over it
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are, and
@@ -22886,6 +22895,7 @@ impl App {
                     self.inventory_over_photo(&ctx, &p, &mut a.landmark);
                     // the Build tools, while Edit is on
                     self.build_over_photo(&ctx, &p);
+                    self.test_run_sign(&ctx, &p);
                     // the exit's question still shows over the photo mode
                     a.exit = self.exit_prompt.show(&ctx, &p, self.in_world());
                     // (the windows outside the viewer's stay as they are, and

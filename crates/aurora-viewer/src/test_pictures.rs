@@ -64,6 +64,8 @@ pub struct Seen<'a> {
     pub teleport: Teleport,
     /// Nothing is loading or compiling.
     pub quiet: bool,
+    /// The 3D drawing is paused (the card is busy elsewhere): no wait runs.
+    pub held: bool,
     /// The auto exposure last read back, and how many have been.
     pub exposure: Option<(u64, f32)>,
     /// The picture asked for has come and is saved.
@@ -218,6 +220,21 @@ impl Run {
 
     pub fn step(&mut self, seen: &Seen) -> Vec<Do> {
         let scene = self.scene;
+        if seen.held {
+            match &mut self.step {
+                Step::Settling(s) => {
+                    s.since = seen.now;
+                    s.quiet_since = None;
+                    s.readings.clear();
+                    return Vec::new();
+                }
+                Step::Taking { since, .. } if seen.picture.is_none() => {
+                    *since = seen.now;
+                    return Vec::new();
+                }
+                _ => {}
+            }
+        }
         match &mut self.step {
             Step::Over => Vec::new(),
             Step::Go => {
@@ -368,6 +385,7 @@ mod tests {
         region: String,
         teleport: Teleport,
         quiet: bool,
+        held: bool,
         settles: bool,
         number: u64,
         picture: Option<bool>,
@@ -382,6 +400,7 @@ mod tests {
                 region: "Home".to_owned(),
                 teleport: Teleport::None,
                 quiet: true,
+                held: false,
                 settles: true,
                 number: 0,
                 picture: None,
@@ -399,6 +418,7 @@ mod tests {
                 region: &self.region,
                 teleport: self.teleport,
                 quiet: self.quiet,
+                held: self.held,
                 exposure: Some((self.number, value)),
                 picture: self.picture.take(),
             });
@@ -476,6 +496,21 @@ mod tests {
             why: Missing::NotLoaded
         }));
         assert!(end.duration_since(start) >= SETTLE_LIMIT * 3);
+    }
+
+    #[test]
+    fn a_paused_drawing_uses_none_of_a_scene_s_time() {
+        let mut run = Run::new(items(&["Home"]));
+        let mut world = World::new();
+        world.held = true;
+        for _ in 0..500 {
+            world.frame(&mut run);
+        }
+        assert!(world.takes().is_empty());
+        world.held = false;
+        world.finish(&mut run);
+        assert_eq!(world.takes().len(), 3);
+        assert!(!world.done.iter().any(|d| matches!(d, Do::Note { .. })));
     }
 
     #[test]

@@ -48,6 +48,10 @@ impl Kept {
             director_fov: s.director_fov_before,
             save_blocked: s.save_blocked,
         };
+        // what Autotune, draw distance stepping or the photo quality hold
+        // over the user's own values ends here: all three pictures are of
+        // the user's values
+        crate::looks::after_run(s, crate::looks::before_run(s));
         s.save_blocked = true;
         kept
     }
@@ -73,6 +77,10 @@ struct Active {
     /// The region the camera kept is placed in.
     region: Option<aurora_net::RegionHandle>,
     time_of_day: f32,
+    /// The Reference was on at Start.
+    started_on: bool,
+    /// A teleport given up on is still under way.
+    abandoned: bool,
     /// What was still loading at the last frame, for run.txt.
     loading: String,
     picture: Option<Picture>,
@@ -156,6 +164,8 @@ impl App {
             folder,
             log: vec![format!("Test run {stamp}")],
             account: self.world.agent_id,
+            started_on: crate::looks::reference_on(&self.settings),
+            abandoned: false,
             kept: Kept::take(&mut self.settings),
             camera: self.camera.clone(),
             region: self.world.main_region,
@@ -201,7 +211,8 @@ impl App {
             return;
         };
         // a teleport that is not the run's counts as Stop
-        let elsewhere = self.world.teleporting && active.landing.is_none();
+        active.abandoned &= self.world.teleporting;
+        let elsewhere = self.world.teleporting && active.landing.is_none() && !active.abandoned;
         if !self.in_world() || self.world.agent_id != active.account || elsewhere {
             let acts = active.run.stop();
             self.test_run_obey(active, acts);
@@ -224,8 +235,10 @@ impl App {
         } else {
             Teleport::None
         };
+        let held = self.drawing_paused();
         let stats = &self.scene.stats;
-        let quiet = !self.world.teleporting
+        let quiet = !held
+            && !self.world.teleporting
             && self.scene.textures.pending_in_view() == 0
             && stats.geom_pending == 0
             && stats.jobs == 0
@@ -265,6 +278,7 @@ impl App {
             region: &region,
             teleport,
             quiet,
+            held,
             exposure: renderer.exposure_reading(),
             picture: active.picture.as_ref().and_then(|p| p.saved),
         });
@@ -277,7 +291,8 @@ impl App {
     /// Before the frame is sent: ask for the run's picture, in turn with the
     /// others who take one.
     pub(super) fn test_run_request(&mut self, renderer: &mut Renderer) {
-        let others = self.scene_capture_pending
+        let others = self.drawing_paused()
+            || self.scene_capture_pending
             || self.inventory_images.capturing.is_some()
             || self.inventory_images.staged
             || self.inventory_images.auto_capture_pending
@@ -340,16 +355,17 @@ impl App {
                 }
                 Do::Show { scene, shot } => {
                     active.landing = None;
-                    self.test_run_reference(shot.reference_on());
-                    let file = active.run.items()[scene].file.clone();
-                    self.test_pictures.restoring = true;
-                    let restored = self.restore_scene(&file);
-                    self.test_pictures.restoring = false;
-                    if let Err(why) = restored {
+                    if let Err(why) = self.test_run_show(&active, scene, shot) {
                         acts.extend(active.run.refused(why));
                     }
                 }
                 Do::Take { scene, shot, exposure } => {
+                    // once more just before the picture: the view and the
+                    // Reference as the shot's, whatever was touched meanwhile
+                    if let Err(why) = self.test_run_show(&active, scene, shot) {
+                        acts.extend(active.run.refused(why));
+                        continue;
+                    }
                     let name = &active.scenes[scene].name;
                     let file = file_name(scene, shot, name);
                     active.log.push(format!("{}. {name}: {file}, exposure {exposure:.3}", scene + 1));
@@ -361,6 +377,10 @@ impl App {
                     });
                 }
                 Do::Note { scene, shot, why } => {
+                    if why == Missing::NotArrived && self.world.teleporting {
+                        self.cancel_teleport();
+                        active.abandoned = true;
+                    }
                     active.picture = None;
                     active.landing = None;
                     let name = &active.scenes[scene].name;
@@ -418,13 +438,22 @@ impl App {
         }
     }
 
-    fn test_run_reference(&mut self, on: bool) {
+    /// The Reference as the shot has it, then the Scene's view.
+    fn test_run_show(&mut self, active: &Active, scene: usize, shot: Shot) -> Result<(), String> {
+        let on = shot.reference_on();
         let time_of_day = self.settings.time_of_day;
         crate::looks::set_reference(&mut self.settings, on);
-        if self.settings.time_of_day != time_of_day && !self.settings.reference_sky {
+        // both pictures with the Reference off show one sky
+        if !on && !active.started_on {
+            self.panels.time_of_day = active.time_of_day;
+        } else if !on || (self.settings.time_of_day != time_of_day && !self.settings.reference_sky) {
             self.panels.time_of_day = self.settings.time_of_day;
         }
         self.snapshots.settings_changed = true;
+        self.test_pictures.restoring = true;
+        let restored = self.restore_scene(&active.run.items()[scene].file);
+        self.test_pictures.restoring = false;
+        restored
     }
 
     fn test_run_finish(&mut self, mut active: Active, end: End) {
@@ -440,6 +469,10 @@ impl App {
             self.reset_camera_view_only();
         }
         self.snapshots.settings_changed = true;
+        // (what the user changed during the run reaches the file)
+        if !self.demo {
+            self.settings.save();
+        }
         if let Some((handle, name)) = active.demo_home
             && let Some(region) = self.world.regions.get_mut(&handle)
         {
