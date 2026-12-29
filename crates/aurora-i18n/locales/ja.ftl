@@ -18664,6 +18664,7 @@ looks-menu = ルック…
 looks-reference = 校正基準
 looks-reference-hint = オフにすると自分の設定に戻ります。オンの間の変更は、ルックとして保存しない限り破棄されます。
 looks-balance = 光のバランス（全体）
+looks-balance-classic-sky = この空にはリフレクションプローブのアンビアンスがないため（古い形式の空）、この3つのゲインは効きません。
 looks-sun-gain = 日光のゲイン
 looks-ambient-gain = 環境光のゲイン
 looks-ambient-gain-help = 空の「アンビエント」の色に加えて、画面全体の環境光を明るくしたり暗くしたりします。1 では空のままです。

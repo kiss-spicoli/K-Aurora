@@ -19001,6 +19001,7 @@ looks-menu = Rendus…
 looks-reference = Référence d’étalonnage
 looks-reference-hint = Désactivez-le pour retrouver vos réglages. Les changements faits entre-temps sont perdus sauf s'ils sont enregistrés comme rendu.
 looks-balance = Équilibre de la lumière (toute la vue)
+looks-balance-classic-sky = Ce ciel n’a pas d’ambiance de sondes de réflexion (un ancien ciel) : ces trois gains n’y changent rien.
 looks-sun-gain = Gain du soleil
 looks-ambient-gain = Gain de l'ambiance
 looks-ambient-gain-help = Éclaircit ou assombrit la lumière ambiante de toute la vue, en plus de la couleur « Ambiance » du ciel. À 1, le ciel reste tel quel.

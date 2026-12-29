@@ -166,6 +166,11 @@ pub struct EnvironmentUi {
     pub balance: [f32; 3],
     /// The Calibration Reference is on (kept by the app).
     pub reference: bool,
+    /// The sky in the window has no reflection probe ambiance: the three
+    /// gains change nothing under it (kept by the app).
+    pub classic_sky: bool,
+    /// The Director is open (kept by the app).
+    pub director: bool,
     /// The sun and moon beacons of "Personal lighting" (kept by the app).
     pub beacons: [bool; 2],
     /// Where the real night sky is seen from (kept by the app in the
@@ -595,7 +600,7 @@ impl EnvironmentUi {
                 .show(ui, |ui| {
                     // first and outside the distances' choice: it acts on the
                     // whole view, whatever is chosen there
-                    light_balance(ui, p, &mut self.balance);
+                    light_balance(ui, p, &mut self.balance, self.classic_sky);
                     // (the gains are part of the reference's look, as the
                     // Looks window says of every one of them)
                     if self.reference {
@@ -611,6 +616,7 @@ impl EnvironmentUi {
                         SLIDER_SCALE_SUN_AMBIENT,
                         draw_distance,
                         found,
+                        self.director,
                     );
                     widgets::divider(ui, p);
                     // (with "All" the whole window is the whole view)
@@ -851,15 +857,24 @@ fn section(ui: &mut egui::Ui, p: &Palette, title: &str) {
 
 /// The balance of sunlight, ambient light and reflections (`gains`, in that
 /// order). The values are settings and part of a saved look, not of the sky.
-fn light_balance(ui: &mut egui::Ui, p: &Palette, gains: &mut [f32; 3]) {
+fn light_balance(ui: &mut egui::Ui, p: &Palette, gains: &mut [f32; 3], classic_sky: bool) {
     section(ui, p, aurora_i18n::tr!("looks-balance"));
+    if classic_sky {
+        ui.label(
+            RichText::new(aurora_i18n::tr!("looks-balance-classic-sky"))
+                .size(11.0)
+                .color(p.muted),
+        );
+    }
     let [sun, ambient, reflection] = gains;
     let range = crate::looks::GAIN_RANGE;
-    slider(ui, p, aurora_i18n::tr!("looks-sun-gain"), sun, range.clone());
-    // (the sky has an "Ambient" of its own further down)
-    slider(ui, p, aurora_i18n::tr!("looks-ambient-gain"), ambient, range.clone())
-        .on_hover_text(aurora_i18n::tr!("looks-ambient-gain-help"));
-    slider(ui, p, aurora_i18n::tr!("looks-reflection-gain"), reflection, range);
+    ui.add_enabled_ui(!classic_sky, |ui| {
+        slider(ui, p, aurora_i18n::tr!("looks-sun-gain"), sun, range.clone());
+        // (the sky has an "Ambient" of its own further down)
+        slider(ui, p, aurora_i18n::tr!("looks-ambient-gain"), ambient, range.clone())
+            .on_hover_text(aurora_i18n::tr!("looks-ambient-gain-help"));
+        slider(ui, p, aurora_i18n::tr!("looks-reflection-gain"), reflection, range);
+    });
     ui.horizontal(|ui| {
         if let Some(stops) = crate::looks::contrast_stops(*sun, *ambient) {
             ui.label(
@@ -1356,7 +1371,10 @@ mod tests {
         let p = crate::theme::Theme::default().palette();
         let mut gains = [1.234, 0.0, 2.999];
         for _ in 0..3 {
-            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| light_balance(ui, &p, &mut gains));
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                light_balance(ui, &p, &mut gains, false);
+                light_balance(ui, &p, &mut gains, true);
+            });
             output.textures_delta.clear();
         }
         assert_eq!(gains, [1.234, 0.0, 2.999]);

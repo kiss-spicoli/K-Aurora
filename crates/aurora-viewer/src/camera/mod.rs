@@ -2153,12 +2153,19 @@ impl Camera {
         self.initialized
     }
 
-    /// Back to the default view without animation (login, teleport).
     /// On the way to a new view (the glide between two).
     pub fn gliding(&self) -> bool {
         self.anim.is_some()
     }
 
+    /// Not yet at a view set in the world: the glide runs, or the position
+    /// smoothing still trails behind its end. On the avatar the smoothing
+    /// trails for as long as it walks, which is not counted.
+    pub fn still_coming(&self) -> bool {
+        self.gliding() || (!self.focus_on_avatar && self.smoothing_last_global.distance(self.smoothing_goal_global) > SMOOTHING_ARRIVED)
+    }
+
+    /// Back to the default view without animation (login, teleport).
     pub fn snap(&mut self) {
         self.initialized = false;
         self.anim = None;
@@ -9131,6 +9138,28 @@ mod tests {
         assert!(camera.first_person_view(), "the eyes are reached only at the end");
         camera.update(&mut world, &s, &frame(1.0 / 60.0));
         assert!(!camera.at_or_leaving_shoulder());
+    }
+
+    /// With a strong smoothing the camera still trails behind a set view
+    /// when its glide has ended: it is still coming until it is there.
+    #[test]
+    fn a_set_view_is_still_coming_while_the_smoothing_trails() {
+        let s = CameraSettings {
+            smoothing: 30.0,
+            ..CameraSettings::default()
+        };
+        let mut world = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut camera = Camera::default();
+        settle(&mut camera, &mut world, &s);
+        assert!(!camera.still_coming());
+        camera.set_view(Vec3::new(140.0, 120.0, 30.0), Vec3::new(132.0, 130.0, 26.0), &mut world.agent, &s);
+        let mut trailing = 0;
+        for _ in 0..20_000 {
+            camera.update(&mut world, &s, &frame(1.0 / 60.0));
+            trailing += usize::from(!camera.gliding() && camera.still_coming());
+        }
+        assert!(trailing > 0);
+        assert!(!camera.still_coming());
     }
 
     /// A 360° capture started while the camera goes from the shoulder back

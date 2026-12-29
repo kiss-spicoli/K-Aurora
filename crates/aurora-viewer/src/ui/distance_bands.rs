@@ -49,6 +49,8 @@ pub fn section(
     scale: f32,
     draw_distance: f32,
     found: Option<(f32, f32)>,
+    // the Director is open: the colors are off then
+    colours_off: bool,
 ) {
     let mut names = [
         aurora_i18n::tr!("distance-bands-all").to_string(),
@@ -64,7 +66,7 @@ pub fn section(
     tabs(ui, p, tab, &names);
     widgets::divider(ui, p);
     if *tab != 0 {
-        tuning(ui, p, bands, draw_distance, found);
+        tuning(ui, p, bands, draw_distance, found, colours_off);
         ui.add_space(4.0);
     }
     match tab.checked_sub(1) {
@@ -134,7 +136,8 @@ fn tabs(ui: &mut egui::Ui, p: &Palette, tab: &mut usize, names: &[String; 4]) {
     .on_hover_text(aurora_i18n::tr!("distance-bands-about"));
 }
 
-fn tuning(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance: f32, found: Option<(f32, f32)>) {
+#[allow(clippy::too_many_arguments)]
+fn tuning(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distance: f32, found: Option<(f32, f32)>, colours_off: bool) {
     let (inner, outer) = bands.edges(draw_distance, found);
     let was_manual = bands.manual_edges;
     edges_way(ui, p, bands);
@@ -156,8 +159,10 @@ fn tuning(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distan
     let (inner, outer) = bands.edges(draw_distance, found);
     let text = aurora_i18n::tr!("distance-bands-edges", inner = format!("{inner:.1}"), outer = format!("{outer:.1}"));
     ui.label(RichText::new(text).size(12.0).color(p.muted));
-    widgets::switch_labeled(ui, p, &mut bands.show, aurora_i18n::tr!("distance-bands-show"))
-        .on_hover_text(aurora_i18n::tr!("distance-bands-show-help"));
+    ui.add_enabled_ui(!colours_off, |ui| {
+        widgets::switch_labeled(ui, p, &mut bands.show, aurora_i18n::tr!("distance-bands-show"))
+            .on_hover_text(aurora_i18n::tr!("distance-bands-show-help"));
+    });
 }
 
 fn colors(ui: &mut egui::Ui, p: &Palette, ambient: &mut Vec3, sunlight: &mut Vec3, scale: f32) {
@@ -242,7 +247,7 @@ mod tests {
         for mut tab in 0..4 {
             for _ in 0..3 {
                 crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
-                    section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None);
+                    section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None, false);
                 }));
             }
         }
@@ -269,7 +274,7 @@ mod tests {
         for mut tab in [1, 0, 2, 3] {
             let at = tab;
             let output = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
-                section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None);
+                section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None, false);
             }));
             let mut drawn = Vec::new();
             output.shapes.iter().for_each(|s| texts(&s.shape, &mut drawn));

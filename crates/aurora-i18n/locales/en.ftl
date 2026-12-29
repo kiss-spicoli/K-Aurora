@@ -18986,6 +18986,7 @@ looks-menu = Looks…
 looks-reference = Calibration Reference
 looks-reference-hint = Switch off to get your own settings back. Changes made while it is on are dropped unless saved as a look.
 looks-balance = Light balance (whole view)
+looks-balance-classic-sky = This sky has no reflection probe ambiance (an older sky), so these three gains change nothing under it.
 looks-sun-gain = Sunlight gain
 looks-ambient-gain = Ambient gain
 looks-ambient-gain-help = Brightens or darkens the ambient light of the whole view, on top of the sky's Ambient color. At 1 the sky is as it is.
