@@ -123,7 +123,10 @@ fn the_waters_sun_glint_takes_the_band_and_rolls_off_above_its_white() {
     assert!(got[6][0] > 0.35 && got[7][0] > got[6][0] + 0.05 && got[0][0] > got[7][0] + 0.03 && got[0][0] < 0.7);
     assert!(got[1][0] >= 2.0, "a brightened sea's sparkle reaches its band, clamped after");
     near(got[2], [0.25; 3], "a faint glint takes the band");
-    assert!(got[3][0] > 0.6 && got[3][0] < 1.8, "what is brighter behind dimmed water stays, the glint over it");
+    assert!(
+        got[3][0] > 0.6 && got[3][0] < 1.8,
+        "what is brighter behind dimmed water stays, the glint over it"
+    );
     near(got[4], [50.4; 3], "bands off: the plain sum, clamped after");
     near(got[5], [0.4; 3], "a band of nothing gives no glint");
 }
