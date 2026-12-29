@@ -163,6 +163,9 @@ pub struct StandIns {
     loaded: bool,
     /// The word a "Me" outfit's name begins with; empty for the usual one.
     me_word: String,
+    /// "Me" outfits that once failed to be read: asked again without the
+    /// others waiting for them.
+    me_failed: std::collections::HashSet<Uuid>,
     /// They are being read: none is made meanwhile, which could take the
     /// number of a kept one.
     loading: bool,
@@ -603,11 +606,9 @@ impl World {
             return Err(Refusal::OutfitLoading);
         }
         let outfit = self.capture_outfit(generation).ok_or(Refusal::NotReady)?;
-        self.put_on(index, outfit)?;
-        if let Some(me) = self.worn_me_outfit() {
-            self.standins.list[index].me = Some(me);
-        }
-        Ok(())
+        // (kept with the outfit, which is on even when it cannot be drawn here)
+        self.standins.list[index].me = self.worn_me_outfit();
+        self.put_on(index, outfit)
     }
 
     /// Give the stand-in at `index` this outfit and draw it in it.

@@ -39,14 +39,20 @@ impl World {
     /// The "Me" outfit all of whose attachments we wear; when several or
     /// none fit, the one `noted`.
     fn current_me_outfit(&self, noted: Option<Uuid>) -> Option<Uuid> {
-        let worn = self.outfit_attachment_items();
+        let worn: Vec<Uuid> = self.outfit_attachment_items().into_iter().collect();
+        self.only_me_outfit_in(&worn)
+            .or_else(|| noted.filter(|id| self.me_outfits().any(|f| f.info.id == *id)))
+    }
+
+    /// The one "Me" outfit all of whose attachments are among `worn`.
+    fn only_me_outfit_in(&self, worn: &[Uuid]) -> Option<Uuid> {
         let mut fits = self.me_outfits().filter(|f| {
             let objects = outfit::cof_objects(&self.inventory, f.info.id);
             f.state == FetchState::Fetched && !objects.is_empty() && objects.iter().all(|item| worn.contains(item))
         });
         match (fits.next(), fits.next()) {
             (Some(one), None) => Some(one.info.id),
-            _ => noted.filter(|id| self.me_outfits().any(|f| f.info.id == *id)),
+            _ => None,
         }
     }
 
@@ -62,6 +68,12 @@ impl World {
             .filter(|f| f.state != FetchState::Fetched)
             .map(|f| f.info.id)
             .collect();
+        let failed: Vec<Uuid> = self
+            .me_outfits()
+            .filter(|f| f.state == FetchState::Failed)
+            .map(|f| f.info.id)
+            .collect();
+        self.standins.me_failed.extend(failed);
         let agent = self.agent_id;
         unread
             .into_iter()
@@ -77,23 +89,31 @@ impl World {
         if standin.locked.is_some() {
             return Err(Refusal::OutfitShut);
         }
-        if standin.outfit.is_none() || !self.own_outfit_whole() {
+        let Some(outfit) = standin.outfit.as_ref().filter(|_| self.own_outfit_whole()) else {
             return Err(Refusal::OutfitLoading);
-        }
+        };
         // one that failed to be read does not stand in the way of another
+        let failed = &self.standins.me_failed;
         if self
             .me_outfits()
-            .any(|f| matches!(f.state, FetchState::Unknown | FetchState::Fetching))
+            .any(|f| matches!(f.state, FetchState::Unknown | FetchState::Fetching) && !failed.contains(&f.info.id))
         {
             return Err(Refusal::MeReading);
         }
+        // (no note: it may have been made before the folders were read)
         let found = self
             .current_me_outfit(standin.me)
+            .or_else(|| self.only_me_outfit_in(&outfit.parts.worn_items()))
             .and_then(|id| self.inventory.folders.get(&id))
             .filter(|f| f.state == FetchState::Fetched);
         match found {
             Some(f) => Ok((f.info.id, f.info.name.clone())),
-            None if self.me_outfits().any(|f| f.state == FetchState::Failed) => Err(Refusal::MeFailed),
+            None if self
+                .me_outfits()
+                .any(|f| f.state != FetchState::Fetched && (f.state == FetchState::Failed || failed.contains(&f.info.id))) =>
+            {
+                Err(Refusal::MeFailed)
+            }
             None => Err(Refusal::NoMeOutfit),
         }
     }
@@ -300,6 +320,41 @@ mod tests {
         assert_eq!(w.standin_me_outfit(n), Err(Refusal::MeFailed));
         w.inventory.folders.get_mut(&other).expect("other").state = FetchState::Fetching;
         assert_eq!(w.standin_me_outfit(n), Err(Refusal::MeReading));
+    }
+
+    #[test]
+    fn a_failed_one_asked_again_does_not_hold_up_the_others() {
+        let (mut w, n, me) = made_as_me();
+        let other = named_me_outfit(&mut w, FetchState::Failed, "me - other", 13);
+        w.fetch_me_outfits();
+        w.inventory.folders.get_mut(&other).expect("other").state = FetchState::Fetching;
+        assert_eq!(w.standin_me_outfit(n).map(|(id, _)| id), Ok(me));
+    }
+
+    #[test]
+    fn one_with_no_note_keeps_the_me_outfit_it_wears() {
+        let (mut w, n, me) = made_as_me();
+        let index = w.standins.position_of(n).expect("listed");
+        w.standins.list[index].me = None;
+        take_off(&mut w, crate::world::standins::tests::HAT);
+        assert_eq!(w.standin_me_outfit(n).map(|(id, _)| id), Ok(me));
+    }
+
+    #[test]
+    fn made_like_us_without_a_me_outfit_loses_the_note() {
+        let (mut w, n, _) = made_as_me();
+        take_off(&mut w, crate::world::standins::tests::HAT);
+        w.dress_standin_as_me(n).expect("made like us");
+        assert_eq!(w.dress_standin_in_worn(n), Err(Refusal::NoMeOutfit));
+    }
+
+    #[test]
+    fn things_worn_from_no_item_are_not_taken_for_one() {
+        let (mut w, n, _) = made_as_me();
+        wear(&mut w, SCARF, 0);
+        wear(&mut w, SCARF + 1, 0);
+        w.dress_standin_in_worn(n).expect("dressed");
+        assert_eq!(items(&w, n).len(), 3);
     }
 
     #[test]

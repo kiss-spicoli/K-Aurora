@@ -40,7 +40,7 @@ impl AvatarParts {
         self.0.first().map_or(0.0, |root| root.update.scale.z)
     }
 
-    #[cfg(test)]
+    /// The inventory items its worn things come from.
     pub(super) fn worn_items(&self) -> Vec<Uuid> {
         self.0
             .iter()
@@ -61,12 +61,12 @@ impl AvatarParts {
         let mut sources = std::collections::HashSet::new();
         self.add_worn(&mut parts, |part| {
             let item = objects::attachment_item_of(&part.update.name_values);
-            item.is_some_and(|item| keep.contains(&item) && items.insert(item)) && sources.insert(part.source)
+            item.is_some_and(|item| !item.is_nil() && keep.contains(&item) && items.insert(item)) && sources.insert(part.source)
         });
         other.add_worn(&mut parts, |part| {
             // (one worn from no item has only its own id to be known by)
             let item = objects::attachment_item_of(&part.update.name_values);
-            item.is_none_or(|item| items.insert(item)) && sources.insert(part.source)
+            item.is_none_or(|item| item.is_nil() || items.insert(item)) && sources.insert(part.source)
         });
         AvatarParts(parts)
     }

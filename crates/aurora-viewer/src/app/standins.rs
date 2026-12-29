@@ -1054,7 +1054,7 @@ impl App {
                     ui.add_enabled_ui(me.is_ok() && !typed_already, |ui| {
                         worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-worn")).clicked();
                     });
-                    ui.separator();
+                    widgets::divider(ui, p);
                     ui.label(aurora_i18n::tr!("standin-dress-me-word"));
                     let field = widgets::text_field(ui, true, &mut word, |b, _| {
                         egui::TextEdit::singleline(b).desired_width(f32::INFINITY).char_limit(32)
