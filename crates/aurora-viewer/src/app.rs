@@ -1353,9 +1353,7 @@ pub struct App {
     demo_bands: Option<crate::world::distance_bands::DistanceBands>,
     /// Distance bands' edges found from the scene, while that way is chosen.
     band_finder: crate::world::distance_bands::auto::Finder,
-    /// The demo moved the camera: its aim is no point in focus, only what
-    /// `bands focus` set is.
-    demo_aimed: bool,
+    /// The point `bands focus` set in the demo.
     demo_band_focus: Option<Vec3>,
     map_tiles: ui::map_tiles::MapTiles,
     /// Far terrain while it is on (app/far_terrain.rs).
@@ -3006,7 +3004,6 @@ impl App {
             region_tracker_ui: Default::default(),
             demo_bands: crate::world::distance_bands::demo_bands(),
             band_finder: Default::default(),
-            demo_aimed: false,
             demo_band_focus: None,
             map_tiles: ui::map_tiles::MapTiles::new(),
             far_terrain: None,
@@ -7234,11 +7231,7 @@ impl App {
         if self.camera.mouselook() {
             return None;
         }
-        let focus = if self.demo_aimed {
-            self.demo_band_focus
-        } else {
-            self.camera.focus_point()
-        };
+        let focus = self.demo_band_focus.or_else(|| self.camera.picked_focus_point());
         if let Some(point) = focus.filter(|p| grid.sees(*p)) {
             return Some((Who::Focus, point.distance(grid.camera)));
         }

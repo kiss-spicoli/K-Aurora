@@ -543,6 +543,9 @@ pub struct Camera {
     focus_on_avatar: bool,
     /// mFocusTargetGlobal.
     focus_target: Vec3,
+    /// The focus was laid down with a view (`set_view`, `go_to_view`), not
+    /// picked: it may be a point in empty air.
+    focus_aimed: bool,
     focus_object: Option<Uuid>,
     gamepad_follow_avatar: bool,
     focus_geom: Option<FocusObject>,
@@ -717,6 +720,7 @@ impl Default for Camera {
             pitch: 0.0,
             focus_on_avatar: true,
             focus_target: Vec3::ZERO,
+            focus_aimed: false,
             focus_object: None,
             joint_follow_unlocked: false,
             gamepad_follow_avatar: false,
@@ -911,6 +915,13 @@ impl Camera {
     /// The point the camera is locked on (alt-camera), if not the avatar.
     pub fn focus_point(&self) -> Option<Vec3> {
         (!self.focus_on_avatar).then_some(self.focus_target)
+    }
+
+    /// `focus_point` when it was picked. A view that was set aims somewhere
+    /// without picking: what takes the subject of the picture from the focus
+    /// would otherwise change with where the camera stood before.
+    pub fn picked_focus_point(&self) -> Option<Vec3> {
+        self.focus_point().filter(|_| !self.focus_aimed)
     }
 
     pub fn focus_object_id(&self) -> Option<Uuid> {
@@ -1362,6 +1373,7 @@ impl Camera {
     fn set_focus_global(&mut self, focus: Option<Vec3>, object: Option<Uuid>, geom: Option<FocusObject>, s: &CameraSettings) {
         self.joint_follow_unlocked = false;
         self.gamepad_follow_avatar = false;
+        self.focus_aimed = false;
         self.focus_object = object;
         self.focus_geom = geom;
         match focus {
@@ -1489,6 +1501,7 @@ impl Camera {
     /// and account for the joint motion already present in the surface pick.
     pub fn focus_own_surface(&mut self, point: Vec3, object: Option<(Uuid, FocusObject)>, joint: Option<Vec3>, s: &CameraSettings) {
         self.focus_on_avatar = false;
+        self.focus_aimed = false;
         self.fov_zoom = self.current_fov_zoom;
         let virtual_eye = point + (self.position - point) / (1.0 + self.fov_zoom);
         self.set_camera_pos_and_focus(virtual_eye, point, object, s);
@@ -1502,6 +1515,7 @@ impl Camera {
     pub fn set_view(&mut self, camera: Vec3, focus: Vec3, agent: &mut AgentState, s: &CameraSettings) {
         self.unlock_view(agent, s);
         self.set_camera_pos_and_focus(camera, focus, None, s);
+        self.focus_aimed = true;
     }
 
     /// The poser's one-shot framing ("Frame the avatar while posing", an
