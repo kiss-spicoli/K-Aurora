@@ -1648,7 +1648,7 @@ impl<'a> Floater<'a> {
         }
         // the viewer window changed size: the floater follows its edges;
         // a placement asked this frame and a resize in progress come after
-        super::layout::arrival(ctx, window_id);
+        super::layout::arrival(ctx, window_id, self.default_size.x);
         let slot = super::layout::slot(ctx, window_id);
         if opening.is_some() || return_pos.is_some() {
             super::layout::reanchor(ctx, window_id);
@@ -3716,6 +3716,7 @@ pub fn floater_held(ctx: &egui::Context, id: &str) {
     let window_id = egui::Id::unique(id);
     cascade::hidden(ctx, window_id);
     super::layout::hold_reset(ctx, window_id);
+    super::layout::arrival_held(ctx, window_id);
 }
 
 /// The code of the interface's windows does not run this frame ("UI off",
@@ -3724,6 +3725,7 @@ pub fn floater_held(ctx: &egui::Context, id: &str) {
 /// open, as `crate::outside::keep` keeps the windows outside the viewer's.
 pub fn floaters_held(ctx: &egui::Context) {
     cascade::hold_all(ctx);
+    super::layout::arrivals_held(ctx);
 }
 
 /// Is the floater `id` reduced to its title bar?

@@ -75,6 +75,20 @@ impl Run {
         }
     }
 
+    /// Frames in which no window's code runs ("UI off").
+    fn interface_off(&mut self, width: f32, height: f32) {
+        for _ in 0..6 {
+            self.frame += 1;
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height))),
+                time: Some(self.frame as f64 / 60.0),
+                ..Default::default()
+            };
+            let mut output = self.ctx.run_ui(input, |ui| crate::ui::widgets::floaters_held(ui.ctx()));
+            output.textures_delta.clear();
+        }
+    }
+
     fn rect(&self) -> Rect {
         self.ctx.memory(|m| m.area_rect(Id::unique(WINDOW))).expect("the window was shown")
     }
@@ -191,4 +205,40 @@ fn a_window_returns_to_its_place_after_a_smaller_viewer() {
     whole(run.rect(), run.room(1280.0, 720.0), "smaller");
     run.frames(2560.0, 1417.0, true);
     assert_eq!(run.rect(), at, "back");
+}
+
+#[test]
+fn a_window_partly_outside_stays_so_over_an_interface_off() {
+    let mut run = Run::new(400.0);
+    run.frames(1280.0, 720.0, true);
+    place_floater(&run.ctx, WINDOW, Pos2::new(1100.0, 100.0), Vec2::new(WIDTH, 450.0));
+    run.frames(1280.0, 720.0, true);
+    let at = run.rect();
+    run.interface_off(1280.0, 720.0);
+    run.frames(1280.0, 720.0, true);
+    assert_eq!(run.rect(), at, "interface back");
+}
+
+/// Put past the left edge on purpose, its close button and most of its
+/// title bar still in the viewer: it keeps the place when opened again and
+/// at the next start. With the close button gone it comes whole.
+#[test]
+fn a_usable_place_partly_outside_is_kept_over_a_reopening_and_a_start() {
+    let mut run = Run::new(400.0);
+    run.frames(1280.0, 720.0, true);
+    place_floater(&run.ctx, WINDOW, Pos2::new(-100.0, 100.0), Vec2::new(WIDTH, 450.0));
+    run.frames(1280.0, 720.0, true);
+    let at = run.rect();
+    assert_eq!(at.left(), -100.0);
+    run.frames(1280.0, 720.0, false);
+    run.frames(1280.0, 720.0, true);
+    assert_eq!(run.rect(), at, "reopened");
+    let mut next = run.restart();
+    next.frames(1280.0, 720.0, true);
+    assert_eq!(next.rect(), at, "next start");
+    place_floater(&next.ctx, WINDOW, Pos2::new(1000.0, 100.0), Vec2::new(WIDTH, 450.0));
+    next.frames(1280.0, 720.0, true);
+    next.frames(1280.0, 720.0, false);
+    next.frames(1280.0, 720.0, true);
+    whole(next.rect(), next.room(1280.0, 720.0), "close button out of reach");
 }
