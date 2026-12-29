@@ -158,7 +158,8 @@ fn may_show(n: &Notification, m: &Moment) -> bool {
 /// (`ToastPrefs::im_in_bell` off) or the complexity notice, whose card
 /// leaves with its time.
 fn card(n: &Notification) -> bool {
-    !n.transient || matches!(n.data, Data::Message { .. } | Data::Complexity { .. })
+    // (`Data::None`: a notice that only passes, `World::notify_to_history`)
+    !n.transient || matches!(n.data, Data::Message { .. } | Data::Complexity { .. } | Data::None)
 }
 
 /// The count on the bell: what waits in "To do", without the cards still
