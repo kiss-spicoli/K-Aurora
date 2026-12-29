@@ -1480,6 +1480,15 @@ impl App {
         }
     }
 
+    /// Before a scripted walk: the adopted stand-in goes where nothing of
+    /// the demo scene is ahead of it (the plaza's fountain is solid and
+    /// stops it), and the walk is measured from there.
+    fn standin_demo_to_clear_ground(&mut self) {
+        let clear = self.world.own_agent().position + Vec3::new(0.0, 3.0, -STAND);
+        self.world.move_adopted_standin(clear);
+        self.standins.demo.from = self.world.agent.position;
+    }
+
     fn standin_position(&self, number: u32) -> Option<Vec3> {
         let id = self.world.standin_id(number)?;
         let index = self.world.objects.index_of_uuid(&id)?;
@@ -1788,7 +1797,7 @@ impl App {
             (true, 250) => {
                 let adopted = self.adopt_standin(numbers[0]).is_ok();
                 self.demo_check(adopted, "the locked one adopted");
-                self.standins.demo.from = self.standin_position(numbers[0]).unwrap_or_default();
+                self.standin_demo_to_clear_ground();
                 let ahead = self.world.agent.position + self.world.agent.forward() * 3.0;
                 self.standins.goto = Some((ahead, false));
             }
@@ -1817,6 +1826,9 @@ impl App {
             }
             (true, 700) => {
                 self.standin_demo_in_place(ids[0], "after landing");
+                // back within sight: how far it flew depends on the frame
+                // rate, and the second run looks at it from where we stand
+                self.standin_demo_to_clear_ground();
                 self.standin_menu_do(numbers[0], MenuAction::Dress);
             }
             (true, 750) => {
@@ -1975,6 +1987,9 @@ impl App {
                 let ok = self.adopt_standin(1).is_ok();
                 self.demo_check(ok && self.net.held(), "adopted, network held");
                 self.standins.demo.from = self.standin_position(1).unwrap_or_default();
+                // westward, over the open plaza: the fountain beside it is
+                // solid and would stop it
+                self.world.agent.yaw = std::f32::consts::PI;
             }
             31 => {
                 self.standin_menu_do(1, MenuAction::HoldPose);
@@ -2012,7 +2027,9 @@ impl App {
                     "an action is refused",
                 );
                 let at = self.world.agent.position;
-                let off = self.standin_floor(at, STAND, 0.5).map_or(f32::MAX, |f| (at.z - STAND - f).abs());
+                // (by its own height: a body is not the nominal one)
+                let half = self.world.standin_half(1);
+                let off = self.standin_floor(at, half, 0.5).map_or(f32::MAX, |f| (at.z - half - f).abs());
                 self.demo_check(off < 0.1, &format!("it stands on what is under it ({off:.2} m off)"));
                 // a view of its own, to find again
                 self.camera.orbit_yaw = 1.0;
