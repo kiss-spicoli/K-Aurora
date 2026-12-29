@@ -715,7 +715,7 @@ impl EnvironmentUi {
                     if self.confirm_reset {
                         // (on lines of its own: it says all that goes)
                         ui.label(
-                            RichText::new(aurora_i18n::tr!("ui-environment-return-to-shared-environment-2"))
+                            RichText::new(aurora_i18n::tr!("ui-environment-return-to-shared-environment-2-distances"))
                                 .size(12.0)
                                 .color(p.ink),
                         );
@@ -730,7 +730,7 @@ impl EnvironmentUi {
                             }
                         });
                     } else if widgets::flat_button(ui, p, aurora_i18n::tr!("common-reset"))
-                        .on_hover_text(aurora_i18n::tr!("ui-environment-close-and-return-to-shared-environment"))
+                        .on_hover_text(aurora_i18n::tr!("ui-environment-close-and-return-to-shared-environment-distances"))
                         .clicked()
                     {
                         self.confirm_reset = true;
