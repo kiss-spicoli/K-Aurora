@@ -554,6 +554,9 @@ pub struct Camera {
     focus_on_avatar: bool,
     /// mFocusTargetGlobal.
     focus_target: Vec3,
+    /// The focus was laid down with a view (`set_view`, `go_to_view`), not
+    /// picked: it may be a point in empty air.
+    focus_aimed: bool,
     focus_object: Option<Uuid>,
     gamepad_follow_avatar: bool,
     focus_geom: Option<FocusObject>,
@@ -737,6 +740,7 @@ impl Default for Camera {
             pitch: 0.0,
             focus_on_avatar: true,
             focus_target: Vec3::ZERO,
+            focus_aimed: false,
             focus_object: None,
             joint_follow_unlocked: false,
             gamepad_follow_avatar: false,
@@ -934,6 +938,13 @@ impl Camera {
     /// The point the camera is locked on (alt-camera), if not the avatar.
     pub fn focus_point(&self) -> Option<Vec3> {
         (!self.focus_on_avatar).then_some(self.focus_target)
+    }
+
+    /// `focus_point` when it was picked. A view that was set aims somewhere
+    /// without picking: what takes the subject of the picture from the focus
+    /// would otherwise change with where the camera stood before.
+    pub fn picked_focus_point(&self) -> Option<Vec3> {
+        self.focus_point().filter(|_| !self.focus_aimed)
     }
 
     pub fn focus_object_id(&self) -> Option<Uuid> {
@@ -1386,6 +1397,7 @@ impl Camera {
     fn set_focus_global(&mut self, focus: Option<Vec3>, object: Option<Uuid>, geom: Option<FocusObject>, s: &CameraSettings) {
         self.joint_follow_unlocked = false;
         self.gamepad_follow_avatar = false;
+        self.focus_aimed = false;
         self.focus_object = object;
         self.focus_geom = geom;
         match focus {
@@ -1513,6 +1525,7 @@ impl Camera {
     /// and account for the joint motion already present in the surface pick.
     pub fn focus_own_surface(&mut self, point: Vec3, object: Option<(Uuid, FocusObject)>, joint: Option<Vec3>, s: &CameraSettings) {
         self.focus_on_avatar = false;
+        self.focus_aimed = false;
         self.fov_zoom = self.current_fov_zoom;
         let virtual_eye = point + (self.position - point) / (1.0 + self.fov_zoom);
         self.set_camera_pos_and_focus(virtual_eye, point, object, s);
@@ -1526,6 +1539,7 @@ impl Camera {
     pub fn set_view(&mut self, camera: Vec3, focus: Vec3, agent: &mut AgentState, s: &CameraSettings) {
         self.unlock_view(agent, s);
         self.set_camera_pos_and_focus(camera, focus, None, s);
+        self.focus_aimed = true;
     }
 
     /// The poser's one-shot framing ("Frame the avatar while posing", an
@@ -1952,6 +1966,7 @@ impl Camera {
             self.tilt_set = Some(roll);
             let up = Quat::from_axis_angle(forward, roll) * Vec3::Z;
             self.flycam = Some(crate::joystick::flycam::Flycam::from_view(eye, eye + forward, up, s.fov));
+            self.focus_aimed = true;
             return;
         }
         self.clear_flycam();
@@ -1974,6 +1989,8 @@ impl Camera {
                 self.saved_view = Some((self.focus_target, self.focus_offset_target));
             }
         }
+        // (the free camera leaves the focus of the avatar's camera behind)
+        self.focus_aimed = true;
         self.set_tilt(roll);
         self.tilt_set = Some(roll);
     }
@@ -6019,6 +6036,36 @@ mod tests {
         cam.aim_at(point);
         assert_eq!(cam.framing().1, point);
         assert!(cam.framing().0.distance(eye) < 0.01, "the camera still goes to the shot");
+    }
+
+    #[test]
+    fn a_saved_view_leaves_no_picked_focus_behind() {
+        let eye = Vec3::new(140.0, 135.0, 35.0);
+        let forward = Vec3::new(-0.6, 0.5, -0.4).normalize();
+        let s = CameraSettings::default();
+        // from the avatar, from a focus picked before, and from the free
+        // camera over that focus
+        for from in ["avatar", "picked", "free"] {
+            let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+            let mut cam = Camera::default();
+            settle(&mut cam, &mut w, &s);
+            if from != "avatar" {
+                let picked = Vec3::new(150.0, 120.0, 30.0);
+                cam.alt_focus(picked, None, (cam.position, Vec3::X), &mut w.agent, &s);
+                assert_eq!(cam.picked_focus_point(), Some(picked), "{from}");
+            }
+            if from == "free" {
+                cam.start_free(&mut w.agent, &s);
+            }
+            cam.go_to_view(eye, forward, 0.0, &mut w.agent, &s);
+            settle(&mut cam, &mut w, &s);
+            assert_eq!(cam.picked_focus_point(), None, "{from}");
+            // a pick after the view counts again
+            let again = Vec3::new(120.0, 140.0, 26.0);
+            cam.end_free(&s);
+            cam.alt_focus(again, None, (cam.position, Vec3::X), &mut w.agent, &s);
+            assert_eq!(cam.picked_focus_point(), Some(again), "{from}");
+        }
     }
 
     #[test]
