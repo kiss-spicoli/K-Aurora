@@ -450,7 +450,11 @@ impl World {
     /// has loaded. Refused while RLVa holds the environment (@setenv): a
     /// save left waiting would be made once the lock lifts, unasked.
     pub fn save_parcel_environment(&mut self) {
-        if self.eep.rlva_locked || self.eep.saves_held_for_run() {
+        if self.eep.rlva_locked {
+            return;
+        }
+        if self.eep.saves_held_for_run() {
+            self.alerts.push_back(aurora_i18n::tr!("scenes-test-no-save").to_owned());
             return;
         }
         self.eep.arm_parcel_save();

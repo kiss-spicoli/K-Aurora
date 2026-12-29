@@ -18999,6 +18999,7 @@ scenes-test-no-place = Aucune position d’avatar enregistrée : une téléporta
 scenes-test-none = Aucune scène n’est cochée.
 scenes-test-may-arrive = Une téléportation déjà envoyée peut encore aboutir.
 scenes-test-view = Votre avatar a été téléporté : la caméra regarde dans le sens de son arrivée.
+scenes-test-no-save = L’environnement de la parcelle n’a pas été enregistré : des photos d’essai sont en cours.
 scenes-file-holds = Le fichier contient la grille, la région, la position et les angles de la caméra, le zoom, les proportions de la fenêtre, la distance d'affichage et le nom de la scène. Qui le reçoit apprend ce lieu.
 scenes-file-with-avatar = Inclure la position de mon avatar
 scenes-file-choose = Choisir le fichier…

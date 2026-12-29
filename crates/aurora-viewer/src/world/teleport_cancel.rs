@@ -44,6 +44,8 @@ pub struct TeleportCancel {
     /// A cancel was sent for a teleport that had left (mTeleportCanceled):
     /// a TeleportFinish that comes anyway resumes it.
     canceled: bool,
+    /// TeleportFinish has come: we are moved, whatever is still pending.
+    finished: bool,
 }
 
 impl TeleportCancel {
@@ -64,6 +66,7 @@ impl TeleportCancel {
     pub fn on_request(&mut self) {
         self.simulator = None;
         self.canceled = false;
+        self.finished = false;
     }
 
     /// RlvHandler::setCanCancelTp(false).
@@ -75,6 +78,7 @@ impl TeleportCancel {
     /// whether it resumes a cancelled teleport (canRestoreCanceledTeleport).
     pub fn on_finish(&mut self) -> bool {
         self.simulator = None;
+        self.finished = true;
         std::mem::take(&mut self.canceled)
     }
 
@@ -120,7 +124,7 @@ impl World {
     /// A test run's Stop (app/test_pictures.rs): the run's own teleport is
     /// given up even before the simulator offers a Cancel. RLVa still holds it.
     pub fn give_up_teleport(&mut self) -> Option<Cancelled> {
-        if !self.teleporting || self.tp_cancel.rlva_locked {
+        if !self.teleporting || self.tp_cancel.rlva_locked || self.tp_cancel.finished {
             return None;
         }
         Some(self.end_teleport_here())
@@ -184,6 +188,17 @@ mod tests {
         c.on_simulator_flags(0);
         assert!(!c.on_finish());
         assert!(!c.offered(true), "nothing to cancel after TeleportFinish");
+    }
+
+    #[test]
+    fn a_runs_stop_leaves_a_finished_teleport_alone() {
+        let mut w = world();
+        started(&mut w, 0);
+        w.tp_cancel.on_finish();
+        assert_eq!(w.give_up_teleport(), None);
+        assert!(w.teleporting);
+        started(&mut w, 0);
+        assert_eq!(w.give_up_teleport(), Some(Cancelled::Sent));
     }
 
     #[test]

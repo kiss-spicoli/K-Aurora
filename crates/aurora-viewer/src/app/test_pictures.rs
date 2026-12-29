@@ -88,15 +88,15 @@ struct Active {
     /// What is given back at the end.
     kept: Kept,
     camera: crate::camera::Camera,
-    /// The angle the Director's window was to give back.
-    director_opened: Option<f32>,
+    /// The angle and roll the Director's window was to give back.
+    director_opened: Option<(f32, f32)>,
     /// The user's own never-draw list and large-surface protection.
     protections: serde_json::Map<String, serde_json::Value>,
     /// The user's own sky, water and time of day.
     environment: OwnEnvironment,
     /// The run has put another over it since it was last given back.
     environment_touched: bool,
-    /// A teleport was asked for.
+    /// A teleport of the run's has arrived.
     teleported: bool,
     /// Stop could not be sure the last teleport will not arrive.
     may_arrive: bool,
@@ -198,7 +198,7 @@ impl App {
             kept: Kept::take(&mut self.settings),
             camera: self.camera.clone(),
             region: self.world.main_region,
-            director_opened: self.director.opened_lens(),
+            director_opened: self.director.opened_view(),
             protections,
             environment,
             environment_touched: false,
@@ -255,8 +255,25 @@ impl App {
     pub(super) fn test_run_wanted(&mut self, names: Option<Vec<String>>) -> Result<(), String> {
         let dir = crate::settings::account_dir(&self.world.agent_id).join(scenes::FOLDER);
         self.scene_store.follow(dir).map_err(|e| e.to_string())?;
+        // a list already read answers a wrong name at once
+        if !self.scene_store.entries().is_empty() {
+            self.test_run_files(names.as_deref())?;
+        }
         self.test_pictures.wanted = Some((Instant::now(), names));
         Ok(())
+    }
+
+    /// The files of the named Scenes (None: all). Err on a name none has.
+    fn test_run_files(&self, names: Option<&[String]>) -> Result<Vec<String>, String> {
+        let entries = self.scene_store.entries();
+        if let Some(name) = names.and_then(|names| names.iter().find(|n| !entries.iter().any(|e| e.scene.name == **n))) {
+            return Err(format!("no Scene is named {name}"));
+        }
+        Ok(entries
+            .iter()
+            .filter(|e| names.is_none_or(|names| names.contains(&e.scene.name)))
+            .map(|e| e.file.clone())
+            .collect())
     }
 
     /// Every frame: one step of the run.
@@ -268,20 +285,15 @@ impl App {
             .wanted
             .take_if(|(since, _)| listed || since.elapsed() >= LIST_WAIT)
         {
-            let files: Vec<String> = self
-                .scene_store
-                .entries()
-                .iter()
-                .filter(|e| names.as_ref().is_none_or(|names| names.contains(&e.scene.name)))
-                .map(|e| e.file.clone())
-                .collect();
-            self.test_run_start(&files);
+            match self.test_run_files(names.as_deref()) {
+                Ok(files) => self.test_run_start(&files),
+                Err(why) => log::warn!("test run: {why}"),
+            }
         }
         let Some(mut active) = self.test_pictures.run.take() else {
             return;
         };
         // a teleport that is not the run's counts as Stop
-        active.abandoned &= self.world.teleporting;
         let elsewhere = self.world.teleporting && active.landing.is_none() && !active.abandoned;
         if !self.in_world() || self.world.agent_id != active.account || elsewhere {
             let acts = active.run.stop();
@@ -342,6 +354,9 @@ impl App {
             let off = self.world.agent.position.distance(landing);
             active.log.push(format!("  arrived {off:.1} m from the point asked"));
             active.landing = None;
+            active.teleported = true;
+            // a teleport given up before this one cannot come any more
+            active.abandoned = false;
         }
         let acts = active.run.step(&Seen {
             now: Instant::now(),
@@ -419,10 +434,7 @@ impl App {
                     let name = active.scenes[scene].name.clone();
                     active.log.push(format!("{}. {name}: teleport", scene + 1));
                     match self.test_run_teleport(&active.scenes[scene]) {
-                        Ok(landing) => {
-                            active.landing = Some(landing);
-                            active.teleported = true;
-                        }
+                        Ok(landing) => active.landing = Some(landing),
                         Err(why) => acts.extend(active.run.refused(why)),
                     }
                 }
@@ -451,8 +463,10 @@ impl App {
                 }
                 Do::Note { scene, shot, why } => {
                     if why == Missing::NotArrived && self.world.teleporting {
-                        self.test_run_give_up_teleport();
-                        active.abandoned = self.world.teleporting;
+                        // (a cancel only sent may come too late)
+                        let stays = self.test_run_give_up_teleport();
+                        active.abandoned = !stays;
+                        active.may_arrive |= !stays;
                     }
                     active.picture = None;
                     active.landing = None;
@@ -467,7 +481,7 @@ impl App {
                     }
                 }
                 Do::CancelTeleport => {
-                    active.may_arrive = !self.test_run_give_up_teleport();
+                    active.may_arrive |= !self.test_run_give_up_teleport();
                     active.log.push("  Stop: the teleport was given up".to_owned());
                 }
                 Do::Finish(end) => {
@@ -520,19 +534,21 @@ impl App {
                 self.panels.time_of_day = self.settings.time_of_day;
                 active.environment_touched = true;
             }
-        } else if active.started_on {
-            if self.panels.time_of_day != self.settings.time_of_day {
-                self.panels.time_of_day = self.settings.time_of_day;
-                active.environment_touched = true;
-            }
-        } else if std::mem::take(&mut active.environment_touched) {
-            // both pictures with the Reference off show the user's own sky
-            if self.world.eep.parcel_held() {
+        } else if self.world.eep.parcel_held() {
+            // (a parcel's own sky stays; put on again if the run moved it)
+            if std::mem::take(&mut active.environment_touched) {
                 self.world.reapply_parcel_environment();
-            } else {
-                self.world.eep.give_back_own(&active.environment);
-                self.panels.time_of_day = self.world.eep.parcel_form().1;
             }
+        } else {
+            // every picture with the Reference off shows the user's own sky,
+            // whatever was picked while the run went on
+            self.world.eep.give_back_own(&active.environment);
+            self.panels.time_of_day = if active.started_on {
+                self.settings.time_of_day
+            } else {
+                self.world.eep.parcel_form().1
+            };
+            active.environment_touched = false;
         }
         self.snapshots.settings_changed = true;
         self.test_pictures.restoring = true;
@@ -545,7 +561,6 @@ impl App {
         // (a change of account or a lost connection stops the run before
         // the settings are swapped: back_to_login)
         active.kept.give_back(&mut self.settings);
-        self.director.set_opened_lens(active.director_opened);
         // what was taken at Start, whatever stands now; then the saves go on
         self.world.eep.give_back_own(&active.environment);
         self.panels.time_of_day = self.world.eep.parcel_form().1;
@@ -560,6 +575,11 @@ impl App {
             // the camera kept is placed in another region
             self.reset_camera_view_only();
         }
+        // (a tilt a Scene's view set is not one for the Director to keep)
+        self.camera.take_tilt_set();
+        let own = self.settings.photo_fov_before.unwrap_or(self.settings.camera.fov);
+        self.director
+            .restore_opened_view(&mut self.settings, active.director_opened, (own, active.camera.roll));
         self.snapshots.settings_changed = true;
         // (what the user changed during the run reaches the file)
         if !self.demo || demo_saves() {

@@ -257,14 +257,17 @@ impl DirectorState {
         false
     }
 
-    /// The angle the window gives back when it closes, while it is open.
-    pub(super) fn opened_lens(&self) -> Option<f32> {
-        self.before.map(|(fov, _)| fov)
+    /// The angle and roll the window gives back when it closes, while open.
+    pub(super) fn opened_view(&self) -> Option<(f32, f32)> {
+        self.before
     }
 
-    pub(super) fn set_opened_lens(&mut self, lens: Option<f32>) {
-        if let (Some((opened, _)), Some(lens)) = (self.before.as_mut(), lens) {
-            *opened = lens;
+    /// The end of a test run: an open window gives back what it would have at
+    /// Start, `own` when it was opened only during the run.
+    pub(super) fn restore_opened_view(&mut self, settings: &mut Settings, at_start: Option<(f32, f32)>, own: (f32, f32)) {
+        if self.before.is_some() {
+            self.before = Some(at_start.unwrap_or(own));
+            settings.director_fov_before = Some(own.0);
         }
     }
 

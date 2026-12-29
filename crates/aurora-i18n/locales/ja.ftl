@@ -18662,6 +18662,7 @@ scenes-test-no-place = アバターの位置が保存されていません。テ
 scenes-test-none = シーンが選択されていません。
 scenes-test-may-arrive = 送信済みのテレポートは、この後に完了することがあります。
 scenes-test-view = アバターがテレポートしたため、カメラは到着時の向きになっています。
+scenes-test-no-save = テスト撮影中のため、区画の環境は保存されませんでした。
 scenes-file-holds = ファイルには、グリッド、リージョン、カメラの位置と角度、ズーム、ウィンドウの縦横比、描画距離、シーンの名前が入ります。受け取った人にはその場所がわかります。
 scenes-file-with-avatar = アバターの位置も含める
 scenes-file-choose = ファイルを選択…

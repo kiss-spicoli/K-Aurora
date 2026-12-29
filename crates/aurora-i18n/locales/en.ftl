@@ -18984,6 +18984,7 @@ scenes-test-no-place = No avatar place saved: a teleport would put your avatar a
 scenes-test-none = No Scene is ticked.
 scenes-test-may-arrive = A teleport already sent may still arrive.
 scenes-test-view = Your avatar was teleported: the camera faces the way it arrived.
+scenes-test-no-save = The parcel environment was not saved: test pictures are being taken.
 scenes-file-holds = The file holds the grid, the region, the camera's position and angles, the zoom, the window's shape, the draw distance and the Scene's name. Whoever gets it learns that place.
 scenes-file-with-avatar = Include my avatar's place
 scenes-file-choose = Choose file…
