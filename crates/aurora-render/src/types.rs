@@ -2944,6 +2944,8 @@ pub struct FrameParams {
     /// The automatic exposure held where it is (the photo viewfinder's
     /// AE-L), as for a photo.
     pub exposure_lock: bool,
+    /// Read the auto exposure back often (`RenderStats::exposure_reading`).
+    pub exposure_watch: bool,
     /// Distance bands, None when off: the main view's light by distance.
     pub bands: Option<DistanceBands>,
     /// Share of the tone mapped color over the exposed linear one on skies
@@ -3424,6 +3426,8 @@ pub struct RenderStats {
     /// pipelines being made or waiting for others to compile first. False
     /// again once they are there, or cannot be made.
     pub order_pending: bool,
+    /// The auto exposure last read back from the GPU, and how many have been.
+    pub exposure_reading: Option<(u64, f32)>,
     /// The video memory refused the targets of the exact order
     /// (`RiggedBlendDepth::Exact`): the blended faces are to come sorted, as
     /// for a device that cannot draw it, until there is room for them.

@@ -5301,7 +5301,7 @@ impl Settings {
         if self.save_blocked {
             static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::warn!("settings not saved: settings.json was unreadable at start, or a controlled demo run");
+                log::warn!("settings not saved: settings.json was unreadable at start, a controlled demo run or a test picture run");
             }
             return None;
         }

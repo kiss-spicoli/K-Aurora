@@ -35,6 +35,8 @@ pub enum Command {
     Camera(CameraVerb),
     Get(Query),
     Capture(PathBuf),
+    /// Start or stop the test run over the saved Scenes.
+    TestRun(bool),
     Quit,
 }
 
@@ -177,6 +179,11 @@ fn parse(line: &str) -> Result<Command, String> {
         "camera" => parse_camera(rest).map(Command::Camera),
         "get" => parse_get(rest).map(Command::Get),
         "capture" if !rest.is_empty() => Ok(Command::Capture(rest.into())),
+        "testrun" => match rest {
+            "start" => Ok(Command::TestRun(true)),
+            "stop" => Ok(Command::TestRun(false)),
+            _ => Err("testrun start|stop".to_owned()),
+        },
         "quit" => Ok(Command::Quit),
         _ => Err("unknown command".to_owned()),
     }

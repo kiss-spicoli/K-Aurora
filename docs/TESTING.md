@@ -6766,7 +6766,9 @@ both open states and the selection count. Capture at frame 620.
   written to `settings.json` while it is on. `look reference on|off` switches
   the Calibration Reference, `look shared` loads the shared environment over it,
   `look undo` puts back what the last load replaced (again: forward) and
-  `look apply <name>` loads a saved look. `sky <field> <json>` sets one
+  `look apply <name>` loads a saved look. `testrun start|stop` starts and
+  stops the test pictures of the saved Scenes (the Scenes window's own run;
+  with `AURORA_DEMO_TELEPORT_FAILED` its teleports are refused). `sky <field> <json>` sets one
   control of Personal Lighting on the shown sky, which becomes a fixed local
   one as when that window opens: `ambient`, `sunlight`, `blue_horizon`,
   `blue_density`, `cloud_color` (`[r,g,b]`), `haze_horizon`, `haze_density`,

@@ -1,0 +1,445 @@
+//! A test run in the app (K-Aurora#39): on the user's press, each saved Scene
+//! is gone to and pictured with the Calibration Reference off, on and off
+//! again. The order of the steps is `crate::test_pictures`; here they are
+//! carried out. Nothing is saved to the settings file from Start until the
+//! settings are back.
+
+use super::App;
+use crate::looks::LookUndo;
+use crate::scenes::{self, Scene};
+use crate::test_pictures::{Do, End, Item, Missing, Run, Seen, Shot, Teleport, teleports};
+use crate::theme::Palette;
+use aurora_i18n::tr;
+use aurora_render::Renderer;
+use glam::Vec3;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+/// The folder of the pictures, in the account's.
+const FOLDER: &str = "test-pictures";
+/// The longest wait for the demo channel's start to find the list of Scenes.
+const LIST_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Default)]
+pub(super) struct State {
+    /// The run going on.
+    run: Option<Box<Active>>,
+    /// The demo channel asked for a run whose list of Scenes is still read.
+    wanted: Option<Instant>,
+}
+
+struct Active {
+    run: Run,
+    scenes: Vec<Scene>,
+    folder: PathBuf,
+    /// The lines of run.txt.
+    log: Vec<String>,
+    account: uuid::Uuid,
+    /// What is given back at the end.
+    camera: crate::camera::Camera,
+    look: LookUndo,
+    fov: f32,
+    director_fov: Option<f32>,
+    time_of_day: f32,
+    save_blocked: bool,
+    picture: Option<Picture>,
+    /// Where the current teleport was asked to land, until it has arrived.
+    landing: Option<Vec3>,
+    /// The demo's own region and its name: the offline teleport arrives in it,
+    /// and it is renamed to the destination for the run.
+    demo_home: Option<(aurora_net::RegionHandle, String)>,
+}
+
+/// A picture on its way.
+struct Picture {
+    path: PathBuf,
+    /// A frame without interface and name tags has been drawn.
+    staged: bool,
+    asked: bool,
+    saved: Option<bool>,
+}
+
+fn file_name(scene: usize, shot: Shot, name: &str) -> String {
+    let shot = match shot {
+        Shot::Before => "1-off",
+        Shot::Reference => "2-on",
+        Shot::After => "3-off",
+    };
+    format!("{:02}-{shot}-{}.png", scene + 1, scenes::file_stem(name))
+}
+
+impl App {
+    /// The saved Scenes of the list, the teleports a run over them would make,
+    /// and the folder it would write.
+    pub(super) fn test_run_plan(&self) -> (usize, usize, String) {
+        let items: Vec<Item> = self.scene_store.entries().iter().map(|e| item(&e.file, &e.scene)).collect();
+        let folder = crate::settings::account_dir(&self.world.agent_id).join(FOLDER);
+        (
+            items.len(),
+            teleports(&items, &self.world.region_name()),
+            folder.display().to_string(),
+        )
+    }
+
+    pub(super) fn test_run_on(&self) -> bool {
+        self.test_pictures.run.is_some()
+    }
+
+    /// A picture of the run is on its way: the world is drawn bare.
+    pub(super) fn test_picture_pending(&self) -> bool {
+        self.test_pictures.run.as_ref().is_some_and(|a| a.picture.is_some())
+    }
+
+    pub(super) fn test_run_start(&mut self) {
+        if let Err(why) = self.test_run_begin() {
+            log::warn!("test run: not started: {why}");
+            self.scene_message(tr!("scenes-test-not-started", error = why));
+        }
+    }
+
+    fn test_run_begin(&mut self) -> Result<(), String> {
+        if self.test_run_on() || !self.in_world() {
+            return Err(tr!("scenes-test-busy").to_owned());
+        }
+        let (files, scenes): (Vec<_>, Vec<_>) = self.scene_store.entries().iter().map(|e| (e.file.clone(), e.scene.clone())).unzip();
+        if scenes.is_empty() {
+            return Err(tr!("scenes-empty").to_owned());
+        }
+        if let Some(why) = super::scenes::restore_refused(self.world.rlva.camera_view_held(), self.vr_mode) {
+            return Err(why);
+        }
+        let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string();
+        let folder = crate::settings::account_dir(&self.world.agent_id).join(FOLDER).join(&stamp);
+        std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        let items = files.iter().zip(&scenes).map(|(file, scene)| item(file, scene)).collect();
+        let demo_home = self
+            .demo
+            .then(|| self.world.main_region)
+            .flatten()
+            .map(|handle| (handle, self.world.region_name()));
+        let active = Active {
+            run: Run::new(items),
+            scenes,
+            folder,
+            log: vec![format!("Test run {stamp}")],
+            account: self.world.agent_id,
+            camera: self.camera.clone(),
+            look: crate::looks::before_run(&self.settings),
+            fov: self.settings.camera.fov,
+            director_fov: self.settings.director_fov_before,
+            time_of_day: self.panels.time_of_day,
+            save_blocked: self.settings.save_blocked,
+            picture: None,
+            landing: None,
+            demo_home,
+        };
+        self.settings.save_blocked = true;
+        self.test_pictures.run = Some(Box::new(active));
+        log::info!("test run: started");
+        Ok(())
+    }
+
+    /// The user's Stop, and all that counts as one.
+    pub(super) fn test_run_stop(&mut self) {
+        self.test_pictures.wanted = None;
+        let Some(mut active) = self.test_pictures.run.take() else {
+            return;
+        };
+        let acts = active.run.stop();
+        self.test_run_obey(active, acts);
+    }
+
+    /// The demo channel's start: the Scenes are read first.
+    pub(super) fn test_run_wanted(&mut self) -> Result<(), String> {
+        let dir = crate::settings::account_dir(&self.world.agent_id).join(scenes::FOLDER);
+        self.scene_store.follow(dir).map_err(|e| e.to_string())?;
+        self.test_pictures.wanted = Some(Instant::now());
+        Ok(())
+    }
+
+    /// Every frame: one step of the run.
+    pub(super) fn test_run_frame(&mut self, renderer: &mut Renderer) {
+        if let Some(since) = self.test_pictures.wanted {
+            // (its answers are taken in by the Scenes window's frame)
+            if !self.scene_store.entries().is_empty() || since.elapsed() >= LIST_WAIT {
+                self.test_pictures.wanted = None;
+                self.test_run_start();
+            }
+        }
+        let Some(mut active) = self.test_pictures.run.take() else {
+            return;
+        };
+        // a teleport that is not the run's counts as Stop
+        let elsewhere = self.world.teleporting && active.landing.is_none();
+        if !self.in_world() || self.world.agent_id != active.account || elsewhere {
+            let acts = active.run.stop();
+            self.test_run_obey(active, acts);
+            return;
+        }
+        // the offline teleport lands in the same region: named as the one asked
+        if active.demo_home.is_some()
+            && active.landing.is_some()
+            && self.demo_tp_start.is_none()
+            && !self.world.tp_failed
+            && let Some(item) = active.run.items().get(active.run.scene())
+            && let Some(region) = self.world.main_region.and_then(|h| self.world.regions.get_mut(&h))
+        {
+            region.name = item.region.clone();
+        }
+        let teleport = if self.world.tp_failed && active.landing.is_some() {
+            Teleport::Failed
+        } else if self.world.teleporting || self.demo_tp_start.is_some() {
+            Teleport::Under
+        } else {
+            Teleport::None
+        };
+        let stats = &self.scene.stats;
+        let quiet = !self.world.teleporting
+            && self.scene.textures.pending_in_view() == 0
+            && stats.geom_pending == 0
+            && stats.jobs == 0
+            && stats.sync_backlog == 0
+            && self.scene.loading_avatars().is_empty()
+            && renderer.settings_applied()
+            && !renderer.order_pending()
+            && renderer.photo_ready();
+        let region = self.world.region_name();
+        if let Some(landing) = active.landing
+            && teleport == Teleport::None
+            && active
+                .run
+                .items()
+                .get(active.run.scene())
+                .is_some_and(|i| i.region.eq_ignore_ascii_case(&region))
+        {
+            let off = self.world.agent.position.distance(landing);
+            active.log.push(format!("  arrived {off:.1} m from the point asked"));
+            active.landing = None;
+        }
+        let acts = active.run.step(&Seen {
+            now: Instant::now(),
+            region: &region,
+            teleport,
+            quiet,
+            exposure: renderer.exposure_reading(),
+            picture: active.picture.as_ref().and_then(|p| p.saved),
+        });
+        if active.picture.as_ref().is_some_and(|p| p.saved.is_some()) {
+            active.picture = None;
+        }
+        self.test_run_obey(active, acts);
+    }
+
+    /// Before the frame is sent: ask for the run's picture, in turn with the
+    /// others who take one.
+    pub(super) fn test_run_request(&mut self, renderer: &mut Renderer) {
+        let others = self.scene_capture_pending
+            || self.inventory_images.capturing.is_some()
+            || self.inventory_images.staged
+            || self.inventory_images.auto_capture_pending
+            || self.report_abuse.capture_pending
+            || renderer.capture_scene;
+        let Some(picture) = self.test_pictures.run.as_mut().and_then(|a| a.picture.as_mut()) else {
+            return;
+        };
+        if !picture.staged {
+            picture.staged = true;
+        } else if !picture.asked && picture.saved.is_none() && !others {
+            picture.asked = true;
+            if renderer.can_capture() {
+                renderer.capture_scene = true;
+            } else {
+                picture.saved = Some(false);
+            }
+        }
+    }
+
+    /// The picture asked has come: save it.
+    pub(super) fn test_run_captured(&mut self, renderer: &mut Renderer) {
+        let Some(picture) = self.test_pictures.run.as_mut().and_then(|a| a.picture.as_mut()) else {
+            return;
+        };
+        if !picture.asked || picture.saved.is_some() {
+            return;
+        }
+        let Some((w, h, pixels)) = renderer.captured.take() else {
+            return;
+        };
+        if renderer.captured_order_pending() {
+            picture.asked = false;
+            return;
+        }
+        picture.saved = Some(
+            match image::save_buffer(&picture.path, &pixels, w, h, image::ExtendedColorType::Rgba8) {
+                Ok(()) => true,
+                Err(e) => {
+                    log::warn!("test run: picture not saved: {e}");
+                    false
+                }
+            },
+        );
+    }
+
+    fn test_run_obey(&mut self, mut active: Box<Active>, acts: Vec<Do>) {
+        let mut acts: std::collections::VecDeque<Do> = acts.into();
+        while let Some(act) = acts.pop_front() {
+            match act {
+                Do::Teleport { scene } => {
+                    let name = active.scenes[scene].name.clone();
+                    active.log.push(format!("{}. {name}: teleport", scene + 1));
+                    match self.test_run_teleport(&active.scenes[scene]) {
+                        Ok(landing) => active.landing = Some(landing),
+                        Err(why) => acts.extend(active.run.refused(why)),
+                    }
+                }
+                Do::Show { scene, shot } => {
+                    active.landing = None;
+                    self.test_run_reference(shot.reference_on());
+                    let file = active.run.items()[scene].file.clone();
+                    if let Err(why) = self.restore_scene(&file) {
+                        acts.extend(active.run.refused(why));
+                    }
+                }
+                Do::Take { scene, shot, exposure } => {
+                    let name = &active.scenes[scene].name;
+                    let file = file_name(scene, shot, name);
+                    active.log.push(format!("{}. {name}: {file}, exposure {exposure:.3}", scene + 1));
+                    active.picture = Some(Picture {
+                        path: active.folder.join(file),
+                        staged: false,
+                        asked: false,
+                        saved: None,
+                    });
+                }
+                Do::Note { scene, shot, why } => {
+                    active.picture = None;
+                    active.landing = None;
+                    let name = &active.scenes[scene].name;
+                    let what = match shot {
+                        Some(shot) => format!("no picture {}", file_name(scene, shot, name)),
+                        None => "skipped".to_owned(),
+                    };
+                    active.log.push(format!("{}. {name}: {what}, {}", scene + 1, said(&why)));
+                }
+                Do::Finish(end) => {
+                    self.test_run_finish(*active, end);
+                    return;
+                }
+            }
+        }
+        self.test_pictures.run = Some(active);
+    }
+
+    /// Err: why the Scene's region is not gone to.
+    fn test_run_teleport(&mut self, scene: &Scene) -> Result<Vec3, String> {
+        if let Some(why) = super::scenes::restore_refused(self.world.rlva.camera_view_held(), self.vr_mode) {
+            return Err(why);
+        }
+        let at = &scene.camera_specification.camera_location;
+        if self.world.rlva_hides_region(&at.sim) {
+            return Err(tr!("scenes-restore-hidden").to_owned());
+        }
+        let here = self.world.main_region.and_then(|h| self.world.grid_of(h));
+        let here = scenes::grid_id(&self.settings.grid, &self.settings.custom_login_uri, here.as_deref());
+        if here.as_ref() != Some(&at.grid) {
+            return Err(tr!("scenes-test-grid").to_owned());
+        }
+        let avatar = scene
+            .local_only_content
+            .me_avatar
+            .as_ref()
+            .filter(|a| a.sim.eq_ignore_ascii_case(&at.sim));
+        let landing = avatar.map_or(Vec3::new(at.x as f32, at.y as f32, at.z as f32), |a| {
+            Vec3::new(a.x as f32, a.y as f32, a.z as f32)
+        });
+        if self.teleport_to_location(at.sim.clone(), landing) {
+            Ok(landing)
+        } else {
+            Err("the teleport was refused".to_owned())
+        }
+    }
+
+    fn test_run_reference(&mut self, on: bool) {
+        let time_of_day = self.settings.time_of_day;
+        crate::looks::set_reference(&mut self.settings, on);
+        if self.settings.time_of_day != time_of_day && !self.settings.reference_sky {
+            self.panels.time_of_day = self.settings.time_of_day;
+        }
+        self.snapshots.settings_changed = true;
+    }
+
+    fn test_run_finish(&mut self, mut active: Active, end: End) {
+        // after a change of account the settings and the camera are another's
+        if self.world.agent_id == active.account {
+            crate::looks::after_run(&mut self.settings, active.look);
+            self.settings.camera.fov = active.fov;
+            self.settings.director_fov_before = active.director_fov;
+            self.settings.save_blocked = active.save_blocked;
+            self.panels.time_of_day = active.time_of_day;
+            self.camera = active.camera;
+            self.set_mouselook_grab(self.camera.mouselook());
+            self.snapshots.settings_changed = true;
+        }
+        if let Some((handle, name)) = active.demo_home
+            && let Some(region) = self.world.regions.get_mut(&handle)
+        {
+            region.name = name;
+        }
+        let folder = active.folder.display().to_string();
+        let (last, text) = match end {
+            End::Done => ("Done.", tr!("scenes-test-done", folder = folder)),
+            End::Failing => ("Ended: two Scenes in a row failed.", tr!("scenes-test-failing", folder = folder)),
+            End::Stopped => ("Stopped.", tr!("scenes-test-stopped", folder = folder)),
+        };
+        active.log.push(last.to_owned());
+        let file = active.folder.join("run.txt");
+        if let Err(e) = crate::atomic_file::write(&file, (active.log.join("\n") + "\n").as_bytes()) {
+            log::warn!("test run: run.txt not written: {e}");
+        }
+        log::info!("test run: {last}");
+        self.scene_message(text);
+    }
+
+    /// The sign over the world while a run goes on, with its Stop.
+    pub(super) fn test_run_sign(&mut self, ctx: &egui::Context, p: &Palette) {
+        let Some(active) = &self.test_pictures.run else {
+            return;
+        };
+        let scenes = active.run.items().len();
+        let scene = (active.run.scene() + 1).min(scenes);
+        let mut stop = false;
+        egui::Area::new(egui::Id::new("test_run_sign"))
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
+            .order(egui::Order::Foreground)
+            .show(ctx, |ui| {
+                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new(tr!("scenes-test-running", scene = scene, scenes = scenes)).color(p.warn));
+                        stop = ui.button(tr!("scenes-test-stop")).clicked();
+                    });
+                });
+            });
+        if stop {
+            self.test_run_stop();
+        }
+    }
+}
+
+fn item(file: &str, scene: &Scene) -> Item {
+    Item {
+        file: file.to_owned(),
+        region: scene.camera_specification.camera_location.sim.clone(),
+    }
+}
+
+/// Why, as run.txt says it.
+fn said(why: &Missing) -> &str {
+    match why {
+        Missing::Refused(why) => why,
+        Missing::TeleportFailed => "the teleport failed",
+        Missing::NotArrived => "did not arrive",
+        Missing::NotLoaded => "not loaded",
+        Missing::ExposureNotSettled => "exposure not settled",
+        Missing::NoPicture => "no picture came",
+    }
+}

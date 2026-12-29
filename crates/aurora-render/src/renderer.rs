@@ -23422,6 +23422,7 @@ impl Backend {
         self.bands_metered = (self.bands_metered + 1).min(BANDS_METER_FRAMES);
         let bands_hold = f.bands.is_some() && self.bands_metered >= BANDS_METER_FRAMES;
         mark(&mut encoder, MARK_EXPOSURE_BEGIN);
+        self.exposure.watch(f.exposure_watch);
         let eased = self.exposure.encode(
             &self.queue,
             &mut encoder,
@@ -23446,6 +23447,7 @@ impl Backend {
             POST_AUTO_EXPOSURE_OFFSET,
         );
         mark(&mut encoder, MARK_EXPOSURE_END);
+        stats.exposure_reading = self.exposure.reading();
         // ---- local exposure, from the image the tone mapping reads, before
         // its motion blur (the depth of field is in it)
         self.local_exposure.encode(

@@ -140,6 +140,7 @@ impl App {
     /// OpenSim's `/RESTART_X_…` (attempt_standard_notification,
     /// process_alert_core).
     pub(super) fn on_region_restart(&mut self, notice: Notice) {
+        self.test_run_stop();
         let sound = if notice.opensim {
             UiSound::RestartOpenSim
         } else {

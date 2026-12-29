@@ -278,6 +278,20 @@ fn shown(s: &Settings) -> LookUndo {
     LookUndo { values, held }
 }
 
+/// What a test run gives back when it ends (app/test_pictures.rs).
+pub(crate) fn before_run(s: &Settings) -> LookUndo {
+    shown(s)
+}
+
+/// Put back what `before_run` kept, the Reference's tuning with it.
+pub(crate) fn after_run(s: &mut Settings, kept: LookUndo) {
+    s.photo_held = None;
+    s.draw_stepping = None;
+    s.autotune_hold = None;
+    write(s, &kept.values);
+    s.look_held = kept.held;
+}
+
 /// Keep what is shown, before a load replaces it.
 fn keep_for_undo(s: &mut Settings) {
     s.look_undo = Some(Box::new(shown(s)));

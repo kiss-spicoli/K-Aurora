@@ -1822,6 +1822,12 @@ impl Renderer {
         self.last_stats.order_pending
     }
 
+    /// The auto exposure last read back and how many have been
+    /// (`FrameParams::exposure_watch`).
+    pub fn exposure_reading(&self) -> Option<(u64, f32)> {
+        self.last_stats.exposure_reading
+    }
+
     /// [`Self::order_pending`] for the frame the last picture in `captured`
     /// shows.
     pub fn captured_order_pending(&self) -> bool {

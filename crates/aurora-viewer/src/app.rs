@@ -399,6 +399,7 @@ mod task_notecards;
 mod teleport_lookup;
 mod teleport_moment;
 mod teleport_screen;
+mod test_pictures;
 mod texture_library;
 mod texture_refresh;
 mod toolbar_items;
@@ -1252,6 +1253,8 @@ pub struct App {
     debug_settings_ui: ui::debug_settings::DebugSettingsUi,
     camera_position_ui: ui::camera_position::CameraPositionUi,
     scenes_ui: ui::scenes::ScenesUi,
+    /// The test run over the saved Scenes (app/test_pictures.rs).
+    test_pictures: test_pictures::State,
     scene_store: crate::scenes::Store,
     debug_settings_demo_done: bool,
     /// Phototools (the toolbar's `phototools`).
@@ -2897,6 +2900,7 @@ impl App {
             debug_settings_ui: Default::default(),
             camera_position_ui: Default::default(),
             scenes_ui: Default::default(),
+            test_pictures: Default::default(),
             scene_store: Default::default(),
             debug_settings_demo_done: false,
             phototools_ui: Default::default(),
@@ -3245,6 +3249,18 @@ impl App {
                         (true, _) => control.answer(&format!("ok sky {field}")),
                         (false, Some(e)) => control.answer(&format!("error sky {field}: {e}")),
                         (false, None) => control.answer(&format!("error sky {field}: no sky to edit")),
+                    }
+                }
+                Command::TestRun(start) => {
+                    let done = if start {
+                        self.test_run_wanted()
+                    } else {
+                        self.test_run_stop();
+                        Ok(())
+                    };
+                    match done {
+                        Ok(()) => control.answer("ok testrun"),
+                        Err(e) => control.answer(&format!("error testrun: {e}")),
                     }
                 }
                 Command::Water(field, value) => {
@@ -4728,6 +4744,7 @@ impl App {
     }
 
     fn back_to_login(&mut self, error: Option<String>) {
+        self.test_run_stop();
         self.command_search.close();
         self.vf_end_session();
         self.director.session_ended();
@@ -9208,6 +9225,7 @@ impl App {
     }
 
     fn confirm_exit(&mut self, action: ui::exit::Action) {
+        self.test_run_stop();
         if action != ui::exit::Action::Cancel
             && (!self.close_wearable_editor() || !self.script_editors.prepare_exit() || !self.texture_library.prepare_exit(&self.egui_ctx))
         {
@@ -11307,6 +11325,9 @@ impl App {
     }
 
     fn begin_teleport(&mut self, dest: String, show_progress: bool) {
+        // the user's own teleport ends a test run (the run's own does not
+        // find it here)
+        self.test_run_stop();
         self.portal_journey = None;
         self.drop_clicks();
         self.stop_autopilot(true);
@@ -14047,6 +14068,7 @@ impl App {
         // final camera update. Skip the opening frame as before.
         let keep_photo_view = self.viewfinder_on() && self.settings.photo_fov_before.is_some();
         self.viewfinder_frame(&mut gfx.renderer);
+        self.test_run_frame(&mut gfx.renderer);
         self.director_frame(dt);
         self.director_pointer(&gfx.window);
         self.photo_isolate_frame(&mut gfx.renderer);
@@ -16208,6 +16230,7 @@ impl App {
             fog_density: env.fog_density,
             exposure: self.photo_exposure(),
             exposure_lock: self.viewfinder_on() && self.snapshots.vf.ae_lock,
+            exposure_watch: self.test_run_on(),
             bands: self
                 .demo_bands
                 .unwrap_or(self.settings.distance_bands)
@@ -17377,6 +17400,7 @@ impl App {
         self.poll_key_to_name();
 
         self.poll_outfit_photo(&gfx.renderer);
+        self.test_run_request(&mut gfx.renderer);
         if let Some(request) = self.inventory_images.capture.take() {
             if !gfx.renderer.can_capture() {
                 // a surface that cannot be read back never answers: refused
@@ -17388,6 +17412,7 @@ impl App {
                     Some(aurora_i18n::tr!("app-inventory-thumbnail-snapshot-unavailable").into()),
                 );
             } else if self.scene_capture_pending
+                || self.test_picture_pending()
                 || self.inventory_images.capturing.is_some()
                 || self.inventory_images.auto_capture_pending
                 // Bug report form (disabled, see main.rs):
@@ -17407,6 +17432,7 @@ impl App {
             }
         }
         if self.want_scene_capture
+            && !self.test_picture_pending()
             && !self.scene_capture_pending
             && self.inventory_images.capturing.is_none()
             && !self.inventory_images.staged
@@ -18275,6 +18301,7 @@ impl App {
         // }
         self.director_recorded(&mut gfx.renderer);
         self.report_abuse_captured(&mut gfx.renderer);
+        self.test_run_captured(&mut gfx.renderer);
         if self.inventory_images.capturing.is_some()
             && let Some((w, h, pixels)) = gfx.renderer.captured.take()
             && let Some(request) = self.inventory_images.capturing.take()
@@ -22874,7 +22901,7 @@ impl App {
                 // taken, `Capture::Scene`)
                 let filming = self.director_filming();
                 // (nor in an item's picture, #5652: inventory_thumbnail.rs)
-                let bare = held || filming || self.inventory_images.photo_pending();
+                let bare = held || filming || self.inventory_images.photo_pending() || self.test_picture_pending();
                 // what belongs to the world first: the HUD attachments, the bars and
                 // every window cover the name tags, the floating texts and the beacon
                 // the look-at crosshairs under the name tags (none over a held
@@ -25569,6 +25596,7 @@ impl App {
                 self.controls_window(&ctx, &p);
                 self.camera_position_window(&ctx, &p);
                 self.scenes_window(&ctx, &p, renderer.size());
+                self.test_run_sign(&ctx, &p);
                 self.movelock_window(&ctx, &p);
                 self.follow_window(&ctx, &p);
                 self.second_camera_window(&ctx, &p);
@@ -30191,6 +30219,7 @@ impl ApplicationHandler for App {
     /// closed connection and every exit ended in a segmentation fault (before
     /// the browsers' private profiles were cleaned up).
     fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.test_run_stop();
         self.hide_windows_for_exit();
         // a password the user asked to forget leaves the store before the
         // process ends (a store waiting on its unlock dialog is not waited

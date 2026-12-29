@@ -19,6 +19,9 @@ pub struct ScenesUi {
     pub with_avatar: bool,
     /// The Scene to save over the one of its name, once confirmed.
     pub replace: Option<Box<Scene>>,
+    /// A test run asked for, waiting for Start: the Scenes, the teleports and
+    /// the folder.
+    pub test_ask: Option<(usize, usize, String)>,
     /// The file being renamed, and the new name so far.
     pub renaming: Option<(String, String)>,
     /// The file whose deletion waits for a yes.
@@ -45,13 +48,28 @@ pub enum FileDone {
 
 #[derive(Debug)]
 pub enum Action {
-    Save { name: String },
+    Save {
+        name: String,
+    },
     Replace(Box<Scene>),
-    Restore { file: String },
-    Rename { file: String, name: String },
-    Delete { file: String },
-    Export { file: String, with_avatar: bool },
+    Restore {
+        file: String,
+    },
+    Rename {
+        file: String,
+        name: String,
+    },
+    Delete {
+        file: String,
+    },
+    Export {
+        file: String,
+        with_avatar: bool,
+    },
     Import,
+    /// Take test pictures (app/test_pictures.rs): say what it will do.
+    TestAsk,
+    TestStart,
 }
 
 impl ScenesUi {
@@ -71,6 +89,7 @@ impl ScenesUi {
             self.deleting = None;
             self.refusal = None;
             self.exporting = None;
+            self.test_ask = None;
             return None;
         }
         let mut action = None;
@@ -124,6 +143,28 @@ impl ScenesUi {
         let free = self.dialog.is_none();
         if ui.add_enabled(free, egui::Button::new(tr!("scenes-from-file"))).clicked() {
             action = Some(Action::Import);
+        }
+        if let Some((scenes, teleports, folder)) = &self.test_ask {
+            ui.label(tr!(
+                "scenes-test-plan",
+                scenes = *scenes,
+                teleports = *teleports,
+                pictures = *scenes * 3,
+                folder = folder.as_str()
+            ));
+            let (mut start, mut cancel) = (false, false);
+            ui.horizontal(|ui| {
+                start = ui.button(tr!("scenes-test-start")).clicked();
+                cancel = ui.button(tr!("common-cancel")).clicked();
+            });
+            if start {
+                action = Some(Action::TestStart);
+            }
+            if start || cancel {
+                self.test_ask = None;
+            }
+        } else if ui.add_enabled(!entries.is_empty(), egui::Button::new(tr!("scenes-test"))).clicked() {
+            action = Some(Action::TestAsk);
         }
         widgets::divider(ui, p);
         if entries.is_empty() {

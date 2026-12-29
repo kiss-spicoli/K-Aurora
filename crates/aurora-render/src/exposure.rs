@@ -56,6 +56,9 @@ const STATE_BYTES: u64 = 6 * 4;
 /// Legacy Viewer on the grid), and how long after a change of sky.
 const LOG_INTERVAL: Duration = Duration::from_secs(30);
 const LOG_AFTER_CHANGE: Duration = Duration::from_secs(4);
+/// Between the read backs while the exposure is watched (a test run waits
+/// for it to settle).
+const WATCH_INTERVAL: Duration = Duration::from_secs(1);
 
 const IDLE: u8 = 0;
 const ENCODED: u8 = 1;
@@ -252,6 +255,10 @@ pub(crate) struct Exposure {
     readback: wgpu::Buffer,
     read_state: Arc<AtomicU8>,
     next_log: Instant,
+    /// Watched: read every `WATCH_INTERVAL`, and what came last.
+    next_watch: Instant,
+    watch: bool,
+    reading: Option<(u64, f32)>,
     range: (f32, f32),
     read_range: (f32, f32),
     /// Whether the shadows could be given something back (`Eased::curve_max`),
@@ -354,11 +361,24 @@ impl Exposure {
             readback,
             read_state: Arc::new(AtomicU8::new(IDLE)),
             next_log: now + LOG_AFTER_CHANGE,
+            next_watch: now,
+            watch: false,
+            reading: None,
             range: (1.0, 1.0),
             read_range: (1.0, 1.0),
             gives: false,
             read_gives: false,
         }
+    }
+
+    /// Read the exposure back often (`reading`), or only for the log.
+    pub(crate) fn watch(&mut self, watch: bool) {
+        self.watch = watch;
+    }
+
+    /// The exposure last read back, and how many have been.
+    pub(crate) fn reading(&self) -> Option<(u64, f32)> {
+        self.reading
     }
 
     /// Maps the read back copied this frame, once its commands are
@@ -384,7 +404,10 @@ impl Exposure {
                 {
                     let f = |i: usize| f32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
                     let (lo, hi) = self.read_range;
-                    log::info!(
+                    let number = self.reading.map_or(0, |(n, _)| n);
+                    self.reading = Some((number + 1, f(0)));
+                    log::log!(
+                        if self.watch { log::Level::Debug } else { log::Level::Info },
                         "auto exposure: {:.3} (target {:.3}, average luminance {:.3}, level {:.4}, range {lo:.3} to {hi:.3}, {:.3} stops to give back)",
                         f(0),
                         f(4),
@@ -401,12 +424,13 @@ impl Exposure {
                 self.read_state.store(IDLE, Ordering::Release);
             }
             FAILED => self.read_state.store(IDLE, Ordering::Release),
-            IDLE if now >= self.next_log => {
+            IDLE if now >= self.next_log || (self.watch && now >= self.next_watch) => {
                 encoder.copy_buffer_to_buffer(&self.state, 0, &self.readback, 0, STATE_BYTES);
                 self.read_state.store(ENCODED, Ordering::Release);
                 self.read_range = self.range;
                 self.read_gives = self.gives;
                 self.next_log = now + LOG_INTERVAL;
+                self.next_watch = now + WATCH_INTERVAL;
             }
             _ => {}
         }
@@ -499,7 +523,8 @@ impl Exposure {
         }
         encoder.copy_buffer_to_buffer(&self.state, 0, post, offset, 4);
         self.gives = eased.curve_max > 0.0;
-        if !f.hold {
+        // (watched, a held one is read too: it stands still)
+        if !f.hold || self.watch {
             self.log(encoder, now);
         }
         eased

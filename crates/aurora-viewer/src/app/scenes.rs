@@ -16,7 +16,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 /// Why no Scene moves the camera now, whichever it is: RLVa holds the view,
 /// or a headset has it. Its views have a rig of their own (`apply_vr_mode`),
 /// and one that jumps or tilts by itself is bad for whoever wears it.
-fn restore_refused(held: bool, headset: Option<crate::camera::VrView>) -> Option<String> {
+pub(super) fn restore_refused(held: bool, headset: Option<crate::camera::VrView>) -> Option<String> {
     if held {
         Some(tr!("scenes-restore-held").to_owned())
     } else if headset.is_some() {
@@ -67,6 +67,14 @@ impl App {
             self.scenes_ui.refusal = None;
         }
         let request = match action {
+            Action::TestAsk => {
+                self.scenes_ui.test_ask = Some(self.test_run_plan());
+                return;
+            }
+            Action::TestStart => {
+                self.test_run_start();
+                return;
+            }
             Action::Save { name } => match self.capture_scene(name, self.scenes_ui.with_avatar, size) {
                 Ok(scene) => Request::Save {
                     scene: Box::new(scene),
@@ -115,7 +123,7 @@ impl App {
     /// hand; the draw distance stays the user's (the window names one that
     /// differs). Only where the Scene's region is connected: nothing travels
     /// yet. Err: the notice that says why not.
-    fn restore_scene(&mut self, file: &str) -> Result<(), String> {
+    pub(super) fn restore_scene(&mut self, file: &str) -> Result<(), String> {
         let scene = self
             .scene_store
             .entries()
@@ -394,7 +402,7 @@ impl App {
         })
     }
 
-    fn scene_message(&mut self, text: String) {
+    pub(super) fn scene_message(&mut self, text: String) {
         if self.viewfinder_on() {
             let now = self.egui_ctx.input(|i| i.time);
             self.snapshots.vf.say(text, true, now);
