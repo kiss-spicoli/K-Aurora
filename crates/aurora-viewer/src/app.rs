@@ -378,6 +378,7 @@ mod rlva;
 mod rlva_location_tests;
 mod rlva_selftest;
 mod safe_graphics;
+mod scenes;
 mod script_clicks;
 mod script_recovery;
 mod scripts;
@@ -1250,6 +1251,8 @@ pub struct App {
     /// Debug Settings (Advanced.ShowDebugSettings).
     debug_settings_ui: ui::debug_settings::DebugSettingsUi,
     camera_position_ui: ui::camera_position::CameraPositionUi,
+    scenes_ui: ui::scenes::ScenesUi,
+    scene_store: crate::scenes::Store,
     debug_settings_demo_done: bool,
     /// Phototools (the toolbar's `phototools`).
     phototools_ui: ui::phototools::PhototoolsUi,
@@ -2893,6 +2896,8 @@ impl App {
             avatar_mark_last: None,
             debug_settings_ui: Default::default(),
             camera_position_ui: Default::default(),
+            scenes_ui: Default::default(),
+            scene_store: Default::default(),
             debug_settings_demo_done: false,
             phototools_ui: Default::default(),
             phototools_demo_done: false,
@@ -4702,6 +4707,10 @@ impl App {
         self.panels.region_estate = false;
         self.sim_console_input = Default::default();
         self.panels.sim_console = false;
+        // a Scene's name being typed, and the question whether to replace one
+        self.scenes_ui = Default::default();
+        self.scene_store.session_ended();
+        self.panels.scenes = false;
         // the build tools: a question (Abandon land, Divide…) and its land, a
         // colour being tried, and what was asked too late to be sent
         self.build.session_ended();
@@ -12066,7 +12075,7 @@ impl App {
             // A stick held to look up/down keeps its aim while walking,
             // like held mouse steering, instead of fighting the pitch fade.
             let steering = self.mouse_mode == MouseMode::Steer || i.joystick_pitch != 0.0 || gamepad_movement;
-            let roll = self.camera.roll;
+            let tilt = self.camera.tilt();
             self.camera.reset_view(
                 &mut self.world.agent,
                 &self.settings.camera,
@@ -12079,7 +12088,7 @@ impl App {
             // being framed is the viewfinder's, levelled when it closes or by
             // a teleport's arrival (Camera::on_teleport_arrival)
             if self.viewfinder_on() {
-                self.camera.roll = roll;
+                self.camera.keep_tilt(tilt);
             }
         }
         self.input = i;
@@ -25531,6 +25540,7 @@ impl App {
                 self.photo_ui(&ctx, &p, projector, renderer);
                 self.controls_window(&ctx, &p);
                 self.camera_position_window(&ctx, &p);
+                self.scenes_window(&ctx, &p, renderer.size());
                 self.movelock_window(&ctx, &p);
                 self.follow_window(&ctx, &p);
                 self.second_camera_window(&ctx, &p);

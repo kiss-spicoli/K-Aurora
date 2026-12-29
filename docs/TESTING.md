@@ -9415,6 +9415,9 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_EMOJI_TOGGLE=right-click\|arrow\|off` | What shows and hides the recent emojis' row for the run: a right-click on the emoji button, the arrow, or neither |
 | `AURORA_DEMO_FAVORITE_EMOJIS=<emojis>` | Favourite emojis: first in that row, the picker opening on their tab |
 | `AURORA_DEMO_CHAT_INPUT=1\|long\|ime\|os-ime` | Paragraph drafts, Japanese IME composition in chat inputs, or an empty field for a real input method |
+| `AURORA_DEMO_SCENES=1` | The Scenes window saves, renames and deletes views in demo, then quits |
+| `AURORA_DEMO_SCENES=restore` | A later launch restores the saved "Demo view" from its file from several cameras, then quits |
+| `AURORA_DEMO_SCENES=files` | A later launch hands "Demo view" through a file, loads it twice, restores it, then quits |
 | `AURORA_DEMO_SPELLING=1\|menu\|replace` | Misspelled words underlined in the chat bar and Conversations; their suggestions; auto-replace while typing |
 | `AURORA_DEMO_CONV_EMOJI=1` | Messages of emoji alone in the friend's conversation, drawn large (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_PREVIEWS=1\|states\|videos\|clips\|services\|links\|net` | Picture, GIF and YouTube cards; `clips` shows video files and an animated WebP; `links[:gif\|image\|video]` isolates URL actions; `services[:gyazo,…]` shows service pages and social posts; `net` uses real sites |
@@ -12275,6 +12278,36 @@ Viewer's upload window.
   On the grid, send the message and a pasted chain of literal shortcodes;
   both should arrive converted. Unknown codes, words, times and URLs
   (including URLs containing emoji) must remain unchanged.
+- **`AURORA_DEMO_SCENES=1`** (`app/scenes.rs`), with `AURORA_DEMO`: the
+  Scenes window opens at frame 600. It saves "Demo view" (with the avatar's
+  place) and a second Scene, renames and deletes the second, has a save
+  refused in mouselook, and saves "Demo view" again so that the replace
+  question shows; the viewer quits at frame 1000. The log gives each saved
+  Scene. Stills: `AURORA_CAPTURE_FRAMES=730,770,880,960,980` (without
+  `AURORA_CAPTURE_EXIT`, so that the quit is the viewer's own).
+- **`AURORA_DEMO_SCENES=restore`** (`app/scenes.rs`), a launch after `=1`
+  with the same demo folder: at frame 760 "Demo view", read from its file, is
+  restored under a draw distance setting of 200 m, which stays. The camera is
+  then turned by hand (900), goes back by Escape (1000) and, restored again, by
+  walking (1240); it is restored from mouselook (1420) and, in photo mode (as
+  the side panel, for this launch), by the free camera (1660), which then flies
+  on and ends (1840), and by the avatar's camera (1960). Then the Director
+  opens over the restored view (2340), Escape resets the view under it (2360)
+  and it closes (2460); it opens again (2490), the Scene is restored under it
+  (2510) and it closes (2630). The viewer quits at 2660. The log gives the
+  file and the view each time: level once the free camera has ended and once
+  the Director has closed after Escape, tilted as the file whenever restored,
+  also once the Director has closed. The camera glides for
+  up to a second: run it with `AURORA_FPS_LIMIT=60` or less. Stills:
+  `AURORA_CAPTURE_FRAMES=750,870,990,1110,1370,1530,1650,1770,2070,2455,2655`. None of
+  the three launches saves settings: their lens, draw distance and photo
+  window end with them.
+- **`AURORA_DEMO_SCENES=files`** (`app/scenes.rs`), a launch after `=1`: the
+  panel that says what a Scene file holds (660 to 760), then "Demo view" saved
+  to a file in the demo's folder, deleted, loaded twice (the second load gets
+  a number) and restored at 1040 under a draw distance setting of 200 m; the
+  viewer quits at 1250. The file dialogs are not opened. Run it with
+  `AURORA_FPS_LIMIT=60` or less. Stills: `AURORA_CAPTURE_FRAMES=730,940,1150`.
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
   `ui/spelling.rs`): `1` puts "Helo, I will teleport to the sandbox with
   my frends" in the chat bar and "Teh avatar is waiting at the landng

@@ -70,7 +70,7 @@ impl super::snapshot::Snapshots {
 /// Closing levels either viewfinder without changing the saved composition.
 /// Return the ordinary preference and rebase any retained flycam lens.
 fn vf_close_framing(camera: &mut crate::camera::Camera, settings: &mut crate::settings::Settings, rlva: &crate::world::rlva::Rlva) -> bool {
-    camera.roll = 0.0;
+    camera.level();
     let Some(fov) = settings.photo_fov_before.take() else {
         return false;
     };
@@ -1808,10 +1808,12 @@ mod tests {
         let degrees = vf::step_roll(camera.roll.to_degrees(), 1);
         snapshots.vf_set_roll(false, &mut camera, degrees);
         let last_roll = camera.roll;
+        camera.take_tilt_set();
         assert_eq!(degrees, 21.0);
         // No vf_remember_framing call between this input and closing.
         vf_close_framing(&mut camera, &mut crate::settings::Settings::default(), &Default::default());
         assert_eq!(camera.roll, 0.0);
+        assert_eq!(camera.take_tilt_set(), Some(0.0), "the Director, open too, gives back no tilt");
         assert_eq!(snapshots.vf_saved_framing(false), Some(saved));
         assert_eq!(vf::tilt_back(true, camera.roll, snapshots.roll_kept), Some(last_roll));
 
