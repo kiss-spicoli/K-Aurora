@@ -18941,5 +18941,6 @@ standin-outfit-locked = The saved outfit of { $name } cannot be opened now. It i
 standin-outfit-unsaved = Outfits of stand-ins are not saved: no key could be kept on this computer to seal them.
 standin-file-left = The saved stand-ins are left as they are; nothing will be saved.
 standin-other-window = Another Aurora window is open, so your saved stand-ins are left as they are. Close it and log in again. Stand-ins made now are not saved.
+standin-other-window-delete = Not deleted: another Aurora window is open. Close it and try again.
 standin-none-here = No stand-ins here. /standin list all shows every grid and region.
 standin-web-acts-as-you = You are driving a stand-in: this page still acts as you.

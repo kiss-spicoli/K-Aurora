@@ -1193,7 +1193,7 @@ fn animation(
             }
         });
         ui.horizontal(|ui| {
-            let playing = super::plays::playing(&st.plays, it.asset_id);
+            let playing = super::plays::playing(&st.plays, it.asset_id, st.standin_adopted);
             for (local, label) in [
                 (false, aurora_i18n::tr!("ui-inventory-dialogs-play-for-everyone")),
                 (true, aurora_i18n::tr!("common-play-locally")),

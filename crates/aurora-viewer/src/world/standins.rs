@@ -2118,6 +2118,10 @@ mod tests {
         assert!(!open(false));
         assert!(!store::must_wait(&list, open(false)));
 
+        // nor is one some program only reads
+        let _reader = std::fs::File::open(logs.join("aurora-gone.log")).expect("opened");
+        assert!(!open(false));
+
         let other = held_log(&logs.join("aurora-other.log"));
         assert!(open(false) && !open(true), "a demo counts demos only");
         assert!(store::must_wait(&list, open(false)));

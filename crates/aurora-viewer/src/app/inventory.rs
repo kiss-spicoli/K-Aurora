@@ -575,7 +575,7 @@ impl App {
             return;
         }
         // (one that plays already starts over)
-        if let Some(play) = plays::take(&mut self.inventory_ui.plays, asset).filter(|play| !start || !play.over) {
+        if let Some(play) = plays::take(&mut self.inventory_ui.plays, asset, self.net.held()).filter(|play| !start || !play.over) {
             self.stop_preview_play(play);
             if !play.local {
                 self.send(NetCommand::AgentAnimation { anim: asset, start: false });
@@ -610,7 +610,7 @@ impl App {
     /// back (LLPreviewAnim::draw, cleanup).
     pub(super) fn preview_animation_finished(&mut self, asset: Uuid) {
         if self.inventory_ui.plays.iter().any(|p| p.asset == asset && p.standin.is_none()) {
-            plays::take(&mut self.inventory_ui.plays, asset);
+            plays::take(&mut self.inventory_ui.plays, asset, false);
         }
         self.world.preview_finished(asset);
     }

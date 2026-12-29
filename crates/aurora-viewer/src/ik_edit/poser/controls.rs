@@ -892,7 +892,10 @@ impl Editor {
         // its own lock). Under the fields: it never takes one of them out of a
         // small window
         let pinned: Vec<String> = self.poser.sessions.get(&self.poser.subject).map_or_else(Vec::new, |s| {
-            s.pose.locks.keys().map(|b| bones::label(&rig.canonical_names[*b])).collect()
+            // in the skeleton's order, the same at each look
+            let mut bones: Vec<_> = s.pose.locks.keys().copied().collect();
+            bones.sort_unstable();
+            bones.into_iter().map(|b| bones::label(&rig.canonical_names[b])).collect()
         });
         let line = if pinned.is_empty() {
             aurora_i18n::tr!("poser-pin-hint").to_string()

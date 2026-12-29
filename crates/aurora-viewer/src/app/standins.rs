@@ -556,7 +556,7 @@ impl App {
             });
             let Some(index) = found else { continue };
             if store::must_wait(&path, crate::logging::another_viewer_open()) {
-                self.standin_say(aurora_i18n::tr!("standin-other-window"));
+                self.standin_say(aurora_i18n::tr!("standin-other-window-delete"));
                 return Ok(());
             }
             let removed = saved.standins.remove(index);

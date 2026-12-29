@@ -591,8 +591,23 @@ pub(crate) fn other_log_held(dir: &Path, own: &[PathBuf], demo: bool) -> bool {
             .to_str()
             .is_some_and(|name| is_viewer_log(name) && name.starts_with("aurora-demo") == demo)
             && !own.contains(&entry.path())
-            && in_use(&entry.path())
+            && written_to(&entry.path())
     })
+}
+
+/// Whether some program has `path` open for writing, as a viewer has its
+/// log: one merely reading it (an editor, a backup) is no viewer.
+#[cfg(windows)]
+fn written_to(path: &Path) -> bool {
+    use std::os::windows::fs::OpenOptionsExt;
+    // FILE_SHARE_READ | FILE_SHARE_DELETE: only a writer stands in the way
+    std::fs::OpenOptions::new().read(true).share_mode(0x1 | 0x4).open(path).is_err()
+}
+
+/// (elsewhere the mark is a viewer's own advisory lock)
+#[cfg(not(windows))]
+fn written_to(path: &Path) -> bool {
+    in_use(path)
 }
 
 /// The log files to delete among `files` (path, last write): past the

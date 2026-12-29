@@ -18956,5 +18956,6 @@ standin-outfit-locked = La tenue enregistrée de { $name } ne s’ouvre pas pour
 standin-outfit-unsaved = Les tenues des doublures ne sont pas enregistrées : aucune clé n’a pu être conservée sur cet ordinateur pour les chiffrer.
 standin-file-left = Les doublures enregistrées sont laissées telles quelles ; rien ne sera enregistré.
 standin-other-window = Une autre fenêtre Aurora est ouverte : vos doublures enregistrées sont laissées telles quelles. Fermez-la puis reconnectez-vous. Les doublures créées maintenant ne sont pas enregistrées.
+standin-other-window-delete = Non supprimée : une autre fenêtre Aurora est ouverte. Fermez-la puis réessayez.
 standin-none-here = Aucune doublure ici. /standin list all les montre sur toutes les grilles et régions.
 standin-web-acts-as-you = Vous pilotez une doublure : cette page agit toujours en votre nom.

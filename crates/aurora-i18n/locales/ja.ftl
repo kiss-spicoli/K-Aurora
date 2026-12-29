@@ -18628,5 +18628,6 @@ standin-outfit-locked = { $name } の保存された服装は、今は開けま�
 standin-outfit-unsaved = このコンピューターに暗号化用の鍵を保管できないため、スタンドインの服装は保存されません。
 standin-file-left = 保存されたスタンドインはそのまま残し、今回は保存しません。
 standin-other-window = 別の Aurora ウィンドウが開いているため、保存されたスタンドインはそのまま残します。そのウィンドウを閉じて、ログインし直してください。今作るスタンドインは保存されません。
+standin-other-window-delete = 削除していません。別の Aurora ウィンドウが開いています。そのウィンドウを閉じて、もう一度試してください。
 standin-none-here = ここにスタンドインはありません。/standin list all で全グリッド・全リージョンを表示します。
 standin-web-acts-as-you = スタンドインを操作中です。このページではあなた本人として扱われます。

@@ -43,14 +43,21 @@ impl PreviewPlay {
     }
 }
 
+/// Whether the Play buttons see `play`. With `local_only` (a stand-in has
+/// the controls) one for everyone is neither shown nor taken: its stop cannot
+/// be sent, and it comes back once the stand-in is released.
+fn counts(play: &PreviewPlay, asset: Uuid, local_only: bool) -> bool {
+    play.asset == asset && (play.local || !local_only)
+}
+
 /// The play of `asset`, unless it is over.
-pub fn playing(plays: &[PreviewPlay], asset: Uuid) -> Option<PreviewPlay> {
-    plays.iter().find(|play| play.asset == asset && !play.over).copied()
+pub fn playing(plays: &[PreviewPlay], asset: Uuid, local_only: bool) -> Option<PreviewPlay> {
+    plays.iter().find(|play| counts(play, asset, local_only) && !play.over).copied()
 }
 
 /// Take the play of `asset` out, leaving the others.
-pub fn take(plays: &mut Vec<PreviewPlay>, asset: Uuid) -> Option<PreviewPlay> {
-    let at = plays.iter().position(|play| play.asset == asset)?;
+pub fn take(plays: &mut Vec<PreviewPlay>, asset: Uuid, local_only: bool) -> Option<PreviewPlay> {
+    let at = plays.iter().position(|play| counts(play, asset, local_only))?;
     Some(plays.remove(at))
 }
 
@@ -72,10 +79,10 @@ mod tests {
     fn previews_play_side_by_side_and_one_stops_alone() {
         let [first, second] = [Uuid::from_u128(10), Uuid::from_u128(11)];
         let mut plays = vec![PreviewPlay::new(first, true), PreviewPlay::new(second, false)];
-        assert_eq!(take(&mut plays, Uuid::from_u128(12)), None);
-        assert_eq!(take(&mut plays, first).map(|play| play.asset), Some(first));
-        assert!(playing(&plays, first).is_none());
-        assert!(playing(&plays, second).is_some());
+        assert_eq!(take(&mut plays, Uuid::from_u128(12), false), None);
+        assert_eq!(take(&mut plays, first, false).map(|play| play.asset), Some(first));
+        assert!(playing(&plays, first, false).is_none());
+        assert!(playing(&plays, second, false).is_some());
     }
 
     #[test]
@@ -83,15 +90,30 @@ mod tests {
         let asset = Uuid::from_u128(10);
         let mut plays = vec![PreviewPlay::new(asset, false)];
         follow(&mut plays, |_| false);
-        assert!(playing(&plays, asset).is_some(), "asked, not started yet");
+        assert!(playing(&plays, asset, false).is_some(), "asked, not started yet");
         follow(&mut plays, |_| true);
-        assert!(playing(&plays, asset).is_some());
+        assert!(playing(&plays, asset, false).is_some());
         follow(&mut plays, |_| false);
-        assert!(playing(&plays, asset).is_none());
+        assert!(playing(&plays, asset, false).is_none());
         // a list without it, then one with it again
         follow(&mut plays, |_| true);
-        assert!(playing(&plays, asset).is_some());
+        assert!(playing(&plays, asset, false).is_some());
         follow(&mut plays, |_| false);
-        assert!(take(&mut plays, asset).is_some(), "the close stops it");
+        assert!(take(&mut plays, asset, false).is_some(), "the close stops it");
+    }
+
+    #[test]
+    fn a_stand_in_leaves_a_play_for_everyone_as_it_is() {
+        let asset = Uuid::from_u128(10);
+        let mut plays = vec![PreviewPlay::new(asset, false)];
+        assert!(playing(&plays, asset, true).is_none(), "Play locally stays free");
+        assert!(take(&mut plays, asset, true).is_none());
+        plays.push(PreviewPlay::new(asset, true));
+        assert!(playing(&plays, asset, true).is_some_and(|play| play.local));
+        assert!(take(&mut plays, asset, true).is_some_and(|play| play.local));
+        assert!(
+            playing(&plays, asset, false).is_some_and(|play| !play.local),
+            "back after the release"
+        );
     }
 }
