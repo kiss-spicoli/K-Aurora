@@ -128,6 +128,8 @@ impl App {
         let paused = work.is_none()
             || !self.in_front()
             || self.vr_camera.is_some()
+            // (a test run pictures the values as they are)
+            || self.test_run_on()
             || !self.in_world()
             || self.world.teleporting
             || self.settings.photo_held.is_some()

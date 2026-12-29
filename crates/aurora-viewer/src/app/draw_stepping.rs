@@ -29,7 +29,7 @@ impl App {
     /// The login's first arrival, or a teleport to another region finished
     /// (LLStartUp STATE_STARTED, LLAgent::teleportCore).
     pub(super) fn start_draw_stepping(&mut self, why: &str) {
-        if !self.settings.draw_distance_stepping {
+        if !self.settings.draw_distance_stepping || self.test_run_on() {
             return;
         }
         let (steps, value) = draw_stepping::start(

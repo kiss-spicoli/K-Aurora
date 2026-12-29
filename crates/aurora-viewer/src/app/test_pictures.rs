@@ -7,6 +7,7 @@
 use super::App;
 use crate::looks::LookUndo;
 use crate::scenes::{self, Scene};
+use crate::settings::Settings;
 use crate::test_pictures::{Do, End, Item, Missing, Run, Seen, Shot, Teleport, teleports};
 use crate::theme::Palette;
 use aurora_i18n::tr;
@@ -26,6 +27,37 @@ pub(super) struct State {
     run: Option<Box<Active>>,
     /// The demo channel asked for a run whose list of Scenes is still read.
     wanted: Option<Instant>,
+    /// The run is restoring a Scene: that restore saves nothing.
+    pub(super) restoring: bool,
+}
+
+/// The settings a run changes, as they were at Start.
+struct Kept {
+    look: LookUndo,
+    fov: f32,
+    director_fov: Option<f32>,
+    save_blocked: bool,
+}
+
+impl Kept {
+    /// Keep them, and hold the settings file from here on.
+    fn take(s: &mut Settings) -> Self {
+        let kept = Kept {
+            look: crate::looks::before_run(s),
+            fov: s.camera.fov,
+            director_fov: s.director_fov_before,
+            save_blocked: s.save_blocked,
+        };
+        s.save_blocked = true;
+        kept
+    }
+
+    fn give_back(self, s: &mut Settings) {
+        crate::looks::after_run(s, self.look);
+        s.camera.fov = self.fov;
+        s.director_fov_before = self.director_fov;
+        s.save_blocked = self.save_blocked;
+    }
 }
 
 struct Active {
@@ -36,12 +68,13 @@ struct Active {
     log: Vec<String>,
     account: uuid::Uuid,
     /// What is given back at the end.
+    kept: Kept,
     camera: crate::camera::Camera,
-    look: LookUndo,
-    fov: f32,
-    director_fov: Option<f32>,
+    /// The region the camera kept is placed in.
+    region: Option<aurora_net::RegionHandle>,
     time_of_day: f32,
-    save_blocked: bool,
+    /// What was still loading at the last frame, for run.txt.
+    loading: String,
     picture: Option<Picture>,
     /// Where the current teleport was asked to land, until it has arrived.
     landing: Option<Vec3>,
@@ -123,17 +156,15 @@ impl App {
             folder,
             log: vec![format!("Test run {stamp}")],
             account: self.world.agent_id,
+            kept: Kept::take(&mut self.settings),
             camera: self.camera.clone(),
-            look: crate::looks::before_run(&self.settings),
-            fov: self.settings.camera.fov,
-            director_fov: self.settings.director_fov_before,
+            region: self.world.main_region,
             time_of_day: self.panels.time_of_day,
-            save_blocked: self.settings.save_blocked,
+            loading: String::new(),
             picture: None,
             landing: None,
             demo_home,
         };
-        self.settings.save_blocked = true;
         self.test_pictures.run = Some(Box::new(active));
         log::info!("test run: started");
         Ok(())
@@ -203,6 +234,19 @@ impl App {
             && renderer.settings_applied()
             && !renderer.order_pending()
             && renderer.photo_ready();
+        if !quiet {
+            active.loading = format!(
+                "textures {}, geometry {}, jobs {}, backlog {}, avatars {}, shaders applied {}, order pending {}, photo ready {}",
+                self.scene.textures.pending_in_view(),
+                stats.geom_pending,
+                stats.jobs,
+                stats.sync_backlog,
+                self.scene.loading_avatars().len(),
+                renderer.settings_applied(),
+                renderer.order_pending(),
+                renderer.photo_ready()
+            );
+        }
         let region = self.world.region_name();
         if let Some(landing) = active.landing
             && teleport == Teleport::None
@@ -247,6 +291,8 @@ impl App {
         } else if !picture.asked && picture.saved.is_none() && !others {
             picture.asked = true;
             if renderer.can_capture() {
+                // (one that came too late for an earlier shot is not this one)
+                renderer.captured = None;
                 renderer.capture_scene = true;
             } else {
                 picture.saved = Some(false);
@@ -296,7 +342,10 @@ impl App {
                     active.landing = None;
                     self.test_run_reference(shot.reference_on());
                     let file = active.run.items()[scene].file.clone();
-                    if let Err(why) = self.restore_scene(&file) {
+                    self.test_pictures.restoring = true;
+                    let restored = self.restore_scene(&file);
+                    self.test_pictures.restoring = false;
+                    if let Err(why) = restored {
                         acts.extend(active.run.refused(why));
                     }
                 }
@@ -320,6 +369,9 @@ impl App {
                         None => "skipped".to_owned(),
                     };
                     active.log.push(format!("{}. {name}: {what}, {}", scene + 1, said(&why)));
+                    if why == Missing::NotLoaded {
+                        active.log.push(format!("  still loading: {}", active.loading));
+                    }
                 }
                 Do::Finish(end) => {
                     self.test_run_finish(*active, end);
@@ -352,9 +404,16 @@ impl App {
         let landing = avatar.map_or(Vec3::new(at.x as f32, at.y as f32, at.z as f32), |a| {
             Vec3::new(a.x as f32, a.y as f32, a.z as f32)
         });
+        // (the run's own teleport: the stop in begin_teleport finds no run,
+        // which `test_run_obey` holds while it acts)
+        let asking = self.suitcase_ask.is_some();
         if self.teleport_to_location(at.sim.clone(), landing) {
             Ok(landing)
         } else {
+            // the Scene is skipped: no question stays behind for it
+            if !asking {
+                self.suitcase_ask = None;
+            }
             Err("the teleport was refused".to_owned())
         }
     }
@@ -369,17 +428,18 @@ impl App {
     }
 
     fn test_run_finish(&mut self, mut active: Active, end: End) {
-        // after a change of account the settings and the camera are another's
-        if self.world.agent_id == active.account {
-            crate::looks::after_run(&mut self.settings, active.look);
-            self.settings.camera.fov = active.fov;
-            self.settings.director_fov_before = active.director_fov;
-            self.settings.save_blocked = active.save_blocked;
-            self.panels.time_of_day = active.time_of_day;
+        // (a change of account or a lost connection stops the run before
+        // the settings are swapped: back_to_login)
+        active.kept.give_back(&mut self.settings);
+        self.panels.time_of_day = active.time_of_day;
+        if self.world.main_region == active.region {
             self.camera = active.camera;
             self.set_mouselook_grab(self.camera.mouselook());
-            self.snapshots.settings_changed = true;
+        } else {
+            // the camera kept is placed in another region
+            self.reset_camera_view_only();
         }
+        self.snapshots.settings_changed = true;
         if let Some((handle, name)) = active.demo_home
             && let Some(region) = self.world.regions.get_mut(&handle)
         {
@@ -412,7 +472,7 @@ impl App {
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
-                egui::Frame::popup(ui.style()).show(ui, |ui| {
+                crate::ui::widgets::overlay(ui, p, egui::Margin::same(8), |ui| {
                     ui.horizontal(|ui| {
                         ui.label(egui::RichText::new(tr!("scenes-test-running", scene = scene, scenes = scenes)).color(p.warn));
                         stop = ui.button(tr!("scenes-test-stop")).clicked();
@@ -441,5 +501,38 @@ fn said(why: &Missing) -> &str {
         Missing::NotLoaded => "not loaded",
         Missing::ExposureNotSettled => "exposure not settled",
         Missing::NoPicture => "no picture came",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_run_gives_the_settings_back_and_holds_the_file_meanwhile() {
+        let off = Settings {
+            exposure: 0.7,
+            max_particles: 123,
+            ..Default::default()
+        };
+        let mut on = off.clone();
+        crate::looks::set_reference(&mut on, true);
+        // the user's tuning of the Reference
+        on.exposure = 1.3;
+        for mut s in [off, on] {
+            s.save_blocked = false;
+            let before = serde_json::to_value(&s).unwrap();
+            let held = s.look_held.clone();
+            let kept = Kept::take(&mut s);
+            for shot in [false, true, false] {
+                crate::looks::set_reference(&mut s, shot);
+                assert!(s.save_blocked);
+                s.camera.fov = 0.5;
+            }
+            kept.give_back(&mut s);
+            assert!(!s.save_blocked);
+            assert_eq!(s.look_held, held);
+            assert_eq!(serde_json::to_value(&s).unwrap(), before);
+        }
     }
 }

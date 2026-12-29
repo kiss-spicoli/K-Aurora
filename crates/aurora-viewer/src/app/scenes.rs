@@ -179,7 +179,7 @@ impl App {
             self.set_mouselook_grab(false);
         }
         self.preview_at_rest();
-        if !self.demo {
+        if !self.demo && !self.test_pictures.restoring {
             self.settings.save();
         }
         log::info!("scenes: restored {file}");
