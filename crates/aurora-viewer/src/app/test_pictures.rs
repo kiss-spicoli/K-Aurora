@@ -155,7 +155,7 @@ impl App {
         let items = files.iter().zip(&scenes).map(|(file, scene)| item(file, scene)).collect();
         let demo_home = self
             .demo
-            .then(|| self.world.main_region)
+            .then_some(self.world.main_region)
             .flatten()
             .map(|handle| (handle, self.world.region_name()));
         let active = Active {
