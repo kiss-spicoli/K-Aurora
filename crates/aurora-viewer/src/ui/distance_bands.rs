@@ -161,7 +161,8 @@ fn tuning(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distan
     ui.label(RichText::new(text).size(12.0).color(p.muted));
     ui.add_enabled_ui(!colours_off, |ui| {
         widgets::switch_labeled(ui, p, &mut bands.show, aurora_i18n::tr!("distance-bands-show"))
-            .on_hover_text(aurora_i18n::tr!("distance-bands-show-help"));
+            .on_hover_text(aurora_i18n::tr!("distance-bands-show-help"))
+            .on_disabled_hover_text(aurora_i18n::tr!("distance-bands-show-director"));
     });
 }
 

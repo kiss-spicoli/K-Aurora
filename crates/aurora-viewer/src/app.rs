@@ -15727,9 +15727,16 @@ impl App {
                 64.0,
             );
         }
+        // Light balance, held with the distances while @setenv holds the
+        // environment: the window that sets them is closed then
+        let env_held = self.rlva_environment_windows_locked();
+        let [sun_gain, ambient_gain, reflection_gain] = crate::looks::drawn_gains(
+            [self.settings.sun_gain, self.settings.ambient_gain, self.settings.reflection_gain],
+            env_held,
+        );
         // the looks' sun gain, on the lit surfaces (not the classic skies)
         if !env.sky.no_post {
-            env.sun_color *= self.settings.sun_gain.clamp(0.0, *crate::looks::GAIN_RANGE.end());
+            env.sun_color *= sun_gain;
         }
         if let Some(sun) = self.demo.then(crate::demo::sun_override).flatten() {
             env.sun_dir = sun;
@@ -16147,10 +16154,12 @@ impl App {
                 || gfx.renderer.vr_engaged();
             if let Some(grid) = read_back.filter(|_| !held) {
                 let draw_distance = self.settings.own_draw_distance();
-                let readings = crate::world::distance_bands::auto::readings(&grid, Some(self.world.main_water_height()));
+                // (water hidden by the rendering types is no surface)
+                let water = (!self.settings.debug.hidden_types.water).then(|| self.world.main_water_height());
+                let readings = crate::world::distance_bands::auto::readings(&grid, water);
                 let rule = crate::world::distance_bands::DistanceBands::rule_edges(draw_distance);
                 let subject = self.band_subject(&grid);
-                let middle = crate::world::distance_bands::auto::middle_of_picture(&grid, Some(self.world.main_water_height()));
+                let middle = crate::world::distance_bands::auto::middle_of_picture(&grid, water);
                 self.band_finder.take(readings, middle, subject, grid.camera, draw_distance, rule);
             }
             self.band_finder.step(render_eye, dt, bands.points, held)
@@ -16300,25 +16309,21 @@ impl App {
             sky_zenith: env.zenith,
             sky_horizon: env.horizon,
             ground_color: env.ground,
-            ambient_gain: self.settings.ambient_gain.clamp(0.0, *crate::looks::GAIN_RANGE.end()),
+            ambient_gain,
             // (not on the classic skies, as the sun gain)
-            reflection_gain: if env.sky.no_post {
-                1.0
-            } else {
-                self.settings.reflection_gain.clamp(0.0, *crate::looks::GAIN_RANGE.end())
-            },
+            reflection_gain: if env.sky.no_post { 1.0 } else { reflection_gain },
             fog_color: env.fog_color,
             fog_density: env.fog_density,
             exposure: self.photo_exposure(),
             exposure_lock: self.viewfinder_on() && self.snapshots.vf.ae_lock,
             bands: bands
-                .frame(self.settings.own_draw_distance(), self.band_finder.edges())
+                .drawn(env_held, self.settings.own_draw_distance(), self.band_finder.edges())
                 // Show bands colours the window, never a film
                 .map(|mut frame| {
-                    // not while @setenv holds the light, nor under the avatar
-                    // studio's own lighting (neither is the sky's)
+                    // not under the avatar studio's own lighting (it is not
+                    // the sky's)
                     let studio = studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio;
-                    if !self.world.rlva.has("setenv") && !studio {
+                    if !studio {
                         frame.light = bands.light(
                             &sky_frame,
                             crate::world::env::colored_ambient_now(self.settings.colored_sky_ambient),

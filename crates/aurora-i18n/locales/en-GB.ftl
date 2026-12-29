@@ -949,6 +949,7 @@ ui-options-lod-lighten-hint = A mesh with many triangles that does not fill the 
 
 looks-ambient-gain-help = Brightens or darkens the ambient light of the whole view, on top of the sky's Ambient colour. At 1 the sky is as it is.
 distance-bands-show-help = Colours the bands on screen: Midground amber, Background blue. Foreground stays clear. Never appears in snapshots.
+distance-bands-show-director = Grey while the Director is open: the colours would be in the film.
 distance-bands-tint-help = Tint of the band. White leaves the colour alone.
 
 import-tile-textures-off = plain colours only

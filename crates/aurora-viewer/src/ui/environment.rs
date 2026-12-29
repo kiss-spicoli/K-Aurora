@@ -585,13 +585,7 @@ impl EnvironmentUi {
             // without a local sky the one shown is edited, and becomes the
             // local one at the first change: the distances work without
             // leaving the shared environment
-            // a photo light chosen is what the user sees: it becomes the sky
-            // edited here, before its values are shown
-            if !eep.photo_choice().is_empty() {
-                eep.capture_personal();
-            }
-            let local = eep.personal_sky();
-            let mut s = local.unwrap_or_else(|| eep.shown_sky());
+            let (mut s, local) = edited_sky(eep);
             let before = s;
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
             ui.spacing_mut().slider_width = 160.0;
@@ -761,13 +755,7 @@ impl EnvironmentUi {
                     }
                 });
             if !same_sky(&before, &s) {
-                if local.is_none() {
-                    eep.capture_personal();
-                }
-                eep.edit_personal(|sky| {
-                    *sky = s;
-                    true
-                });
+                write_sky(eep, local, s);
             }
         });
         if out.is_some() {
@@ -778,6 +766,31 @@ impl EnvironmentUi {
         }
         out
     }
+}
+
+/// The sky "Personal lighting" shows, and whether it is the local one already.
+/// A photo light chosen (a photo window's, the Director's sun) is what the user
+/// sees: it is shown, and drawing it keeps nothing of it.
+fn edited_sky(eep: &EnvSelector) -> (SkyFrame, bool) {
+    if !eep.photo_choice().is_empty() {
+        return (eep.photo_sky(), false);
+    }
+    match eep.personal_sky() {
+        Some(sky) => (sky, true),
+        None => (eep.shown_sky(), false),
+    }
+}
+
+/// A change in the window: `sky` becomes the local sky (`local`: it is edited
+/// already), the light shown becoming the user's first.
+fn write_sky(eep: &mut EnvSelector, local: bool, sky: SkyFrame) {
+    if !local {
+        eep.capture_personal();
+    }
+    eep.edit_personal(|own| {
+        *own = sky;
+        true
+    });
 }
 
 /// Personal Lighting's night sky rows: the same place, latitude and
@@ -874,18 +887,18 @@ fn light_balance(ui: &mut egui::Ui, p: &Palette, gains: &mut [f32; 3], classic_s
         slider(ui, p, aurora_i18n::tr!("looks-ambient-gain"), ambient, range.clone())
             .on_hover_text(aurora_i18n::tr!("looks-ambient-gain-help"));
         slider(ui, p, aurora_i18n::tr!("looks-reflection-gain"), reflection, range);
-    });
-    ui.horizontal(|ui| {
-        if let Some(stops) = crate::looks::contrast_stops(*sun, *ambient) {
-            ui.label(
-                RichText::new(aurora_i18n::tr!("looks-contrast", stops = format!("{stops:+.1}")))
-                    .size(11.0)
-                    .color(p.muted_dim),
-            );
-        }
-        if widgets::flat_button(ui, p, aurora_i18n::tr!("looks-reset")).clicked() {
-            (*sun, *ambient, *reflection) = (1.0, 1.0, 1.0);
-        }
+        ui.horizontal(|ui| {
+            if let Some(stops) = crate::looks::contrast_stops(*sun, *ambient) {
+                ui.label(
+                    RichText::new(aurora_i18n::tr!("looks-contrast", stops = format!("{stops:+.1}")))
+                        .size(11.0)
+                        .color(p.muted_dim),
+                );
+            }
+            if widgets::flat_button(ui, p, aurora_i18n::tr!("looks-reset")).clicked() {
+                (*sun, *ambient, *reflection) = (1.0, 1.0, 1.0);
+            }
+        });
     });
 }
 
@@ -1378,6 +1391,47 @@ mod tests {
             output.textures_delta.clear();
         }
         assert_eq!(gains, [1.234, 0.0, 2.999]);
+    }
+
+    #[test]
+    fn a_photos_light_is_shown_and_kept_only_at_a_change() {
+        use crate::world::eep_env::FrameInput;
+        use crate::world::eep_photo::PhotoChoice;
+        let input = |now| FrameInput {
+            main_region: None,
+            eep_region: Some(false),
+            legacy_sun: Vec3::Z,
+            unix_secs: 1000.0,
+            now,
+            altitude: 25.0,
+        };
+        let sun = rotation_from(45.0, 10.0);
+        let mut eep = EnvSelector::default();
+        // as the app does, every frame the Director's sun is up
+        eep.set_photo(PhotoChoice {
+            sun: Some(sun),
+            ..PhotoChoice::default()
+        });
+        eep.frame(&input(1.0));
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut window = EnvironmentUi::default();
+        let mut bands = DistanceBands::default();
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                window.show_lighting(ui.ctx(), &p, &mut eep, &mut bands, 256.0, None, &mut true);
+            });
+            output.textures_delta.clear();
+        }
+        assert!(eep.personal_sky().is_none(), "drawing keeps nothing");
+        assert!(!eep.photo_choice().is_empty());
+        assert!(!eep.take_local_dirty());
+        let (mut sky, local) = edited_sky(&eep);
+        assert!(!local && sky.sun_rotation.abs_diff_eq(sun, 1e-6), "the photo's sun is shown");
+        sky.gamma = 3.0;
+        write_sky(&mut eep, local, sky);
+        let kept = eep.personal_sky().expect("a change keeps the light");
+        assert!((kept.gamma - 3.0).abs() < 1e-6 && kept.sun_rotation.abs_diff_eq(sun, 1e-6));
     }
 
     #[test]

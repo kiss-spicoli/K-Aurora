@@ -73,12 +73,33 @@ fn lum(c: vec3<f32>) -> f32 {
     return dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
 }
 
+// What a pixel `c` was before a distance's `gain`: c / gain. Lamps and glow
+// never took the gain, so no more than the brightest the sun and sky light a
+// surface (`ceiling`), unless the pixel is seen brighter than that.
+fn band_lit(c: vec3<f32>, gain: vec3<f32>, ceiling: f32) -> vec3<f32> {
+    let lit = c / max(gain, vec3<f32>(1.0 / 4096.0));
+    let y = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let most = max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), ceiling);
+    if (y <= most) {
+        return lit;
+    }
+    return lit * (most / y);
+}
+
+struct Band {
+    gain: vec3<f32>,
+    // the weights of Mid and Far, for Show bands' tint
+    w: vec2<f32>,
+    // a surface the depth knows, not the sky or the sea
+    surface: bool,
+}
+
 // What the distance bands multiplied the pixel at `uv` by (common.wgsl
 // `band_gain` and `band_water_gain`). The exposure meters the picture without
 // it, or it would undo the bands. Water writes no depth: where the pixel's ray
 // meets the water before any surface, the water's distance counts, and where
 // it meets neither, the sky's Far.
-fn band_gain(uv: vec2<f32>) -> vec3<f32> {
+fn band_at(uv: vec2<f32>) -> Band {
     let size = textureDimensions(depth);
     let d = textureLoad(depth, min(vec2<u32>(uv * vec2<f32>(size)), size - vec2<u32>(1u)), 0);
     let ndc = uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
@@ -101,9 +122,9 @@ fn band_gain(uv: vec2<f32>) -> vec3<f32> {
     if (far < 0.0) {
         // (under water the void is the water's fog, which takes no band)
         if (p.water.w < 0.0) {
-            return vec3<f32>(1.0);
+            return Band(vec3<f32>(1.0), vec2<f32>(0.0), false);
         }
-        return p.band_far.rgb;
+        return Band(p.band_far.rgb, vec2<f32>(1.0), false);
     }
     let e = p.band_edges;
     let w = vec2<f32>(smoothstep(e.x, e.y, far), smoothstep(e.z, e.w, far));
@@ -111,7 +132,7 @@ fn band_gain(uv: vec2<f32>) -> vec3<f32> {
     if (sea) {
         gain *= mix(mix(p.band_water.x, p.band_water.y, w.x), p.band_water.z, w.y);
     }
-    return gain;
+    return Band(gain, w, d > 0.0 && !sea);
 }
 
 // The luminance of one cell of the grid (luminanceF.glsl).
@@ -123,7 +144,18 @@ fn cell_luminance(cell: vec2<u32>) -> f32 {
     let px = min(vec2<u32>(uv * vec2<f32>(dims)), dims - vec2<u32>(1u));
     var c = textureLoad(scene, px, 0).rgb;
     if (p.band_mid.w > 0.5) {
-        c /= max(band_gain(uv), vec3<f32>(0.0625));
+        let band = band_at(uv);
+        // Show bands: the tint is no light (common.wgsl `band_shown`)
+        if (p.band_mid.w > 1.5) {
+            let tint = mix(vec3<f32>(1.0, 0.32, 0.01), vec3<f32>(0.03, 0.21, 1.0), band.w.y);
+            let k = 0.4 * max(band.w.x, band.w.y);
+            c = max(c - tint * k, vec3<f32>(0.0)) / (1.0 - k);
+        }
+        if (band.surface) {
+            c = band_lit(c, band.gain, p.band_near.w);
+        } else {
+            c /= max(band.gain, vec3<f32>(1.0 / 4096.0));
+        }
     }
     // RenderDiffuseLuminanceScale on everything but what no surface wrote
     // (luminanceF.glsl): the Legacy Viewer reads the G-buffer's flags, cleared

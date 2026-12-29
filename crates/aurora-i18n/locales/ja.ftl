@@ -18108,6 +18108,7 @@ distance-bands-rays-help = 距離の調整を使っている間の光線の明�
 distance-bands-about = 「すべて」は画面全体です。近景・中景・遠景はスライダーを動かすまで「すべて」に従います。点は変更した距離を示します。あなたにだけ見えます。
 distance-bands-show = 距離を表示
 distance-bands-show-help = 画面上で距離帯に色を付けます。中景は琥珀色、遠景は青です。近景は色を付けません。スナップショットには写りません。
+distance-bands-show-director = ディレクターを開いている間は使えません：色が映像に入ってしまうためです。
 distance-bands-edges = 中景は { $inner } m から、遠景は { $outer } m からです。
 distance-bands-from = 境界の決め方
 distance-bands-from-help = 描画距離：境界は描画距離に合わせます。シーン：カメラに映るものに合わせます。手動：自分で設定します。
