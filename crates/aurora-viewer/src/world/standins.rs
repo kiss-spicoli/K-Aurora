@@ -1312,6 +1312,10 @@ impl World {
     }
 
     fn report_arrival(&mut self) {
+        // not from a list still being read
+        if self.standins.loading {
+            return;
+        }
         let main = self.main_region;
         if !self.standins.in_transit && self.standins.reported == main {
             return;
@@ -1869,6 +1873,10 @@ mod tests {
         // us, the other waits where it was
         let mut w = world();
         w.main_region = Some(home + 1);
+        // frames pass while the list is read: nothing is reported from none
+        w.standins_loading();
+        w.update_standins(0.02);
+        assert!(w.take_standin_arrival().is_none());
         w.restore_standins(serde_json::from_str(&text).expect("read back"), |_| Err(outfits::Unread::Lost));
         w.update_standins(0.02);
         let arrival = w.take_standin_arrival().expect("reported");
@@ -2615,13 +2623,19 @@ mod tests {
         assert!(w.standin_sources(&id).is_empty(), "{:?}", w.standin_sources(&id));
         assert!(!w.avatar_poses.contains_key(&id), "what it held cannot be taken again");
         assert!(!w.standin_settled(&id));
+        // one held anew has only the rights it was read with
+        let mut anew = a_pose();
+        anew.rights = held::Rights::Free;
+        w.set_standin_held(&id, Some(anew));
+        assert_eq!(w.standin_sources(&id), [Source::Pose(held::Rights::Free)]);
+        assert!(!w.set_standin_held(&id, None));
         // a refused one is remembered
         let mut refused = a_pose();
         refused.rights = held::Rights::Refused("made up".into());
         let source = Source::Pose(refused.rights.clone());
         w.set_standin_held(&id, Some(refused));
         assert!(!w.set_standin_held(&id, None));
-        assert_eq!(w.standin_sources(&id), [source]);
+        assert!(w.standin_sources(&id).contains(&source));
     }
 
     #[test]

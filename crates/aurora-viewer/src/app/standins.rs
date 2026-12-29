@@ -301,6 +301,8 @@ impl App {
 
     fn standin_verb_run(&mut self, verb: crate::standin_verb::Verb) -> Result<String, String> {
         use crate::standin_verb::Verb;
+        // it can come before the frame has asked for the kept ones
+        self.standin_load();
         let known = |app: &Self, n: u32| {
             if app.world.standin_name(n).is_some() {
                 Ok(())
@@ -424,6 +426,7 @@ impl App {
 
     /// Carry out one command; false when it was refused (or not understood).
     fn standin_one(&mut self, cmd: StandInCommand) -> bool {
+        self.standin_load();
         let result = match cmd {
             StandInCommand::New { follow } => self.world.new_standin(follow).map(|n| {
                 self.standins.last = Some(n);
@@ -608,6 +611,8 @@ impl App {
             if store::must_wait(&path, true) {
                 self.standin_say(if crate::logging::another_viewer_open() {
                     aurora_i18n::tr!("standin-other-window-delete")
+                } else if !seals.kept {
+                    aurora_i18n::tr!("standin-no-key")
                 } else {
                     aurora_i18n::tr!("standin-no-copy")
                 });
@@ -752,6 +757,7 @@ impl App {
     }
 
     fn standin_menu_do(&mut self, number: u32, action: MenuAction) {
+        self.standin_load();
         self.standins.last = Some(number);
         let result = match action {
             MenuAction::Adopt => self.adopt_standin(number),
@@ -1378,6 +1384,9 @@ impl App {
             self.standin_bring_in(Saved::default());
             return;
         }
+        // none is made until the kept ones are in: from the first frame of
+        // every login, a job of an earlier one still running or not
+        self.world.standins_loading();
         match self.standins.loading.take() {
             Some(mut job) if !job.thread.is_finished() => {
                 if !job.said && job.since.elapsed() >= LOADING_WORD {
@@ -1444,7 +1453,6 @@ impl App {
         });
         match thread {
             Ok(thread) => {
-                self.world.standins_loading();
                 self.standins.loading = Some(Loading {
                     agent,
                     grid,
