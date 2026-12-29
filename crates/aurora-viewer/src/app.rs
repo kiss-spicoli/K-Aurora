@@ -2411,6 +2411,9 @@ impl App {
         // the grid's clock, refined from the event queues' replies (#4233)
         aurora_net::caps::on_grid_date(ui::bars::clock::grid_reply_date);
         let mut settings = Settings::load();
+        if std::env::var("AURORA_DEMO").is_ok_and(|v| v == "1") {
+            crate::world_time::from_demo_env();
+        }
         // a test changes settings while it runs: none of it is written
         let demo_control = std::env::var("AURORA_DEMO")
             .is_ok_and(|v| v == "1")
@@ -13473,6 +13476,10 @@ impl App {
         let world_frame = hold.map_or(now, |h| h.at);
         let start = self.start;
         let world_clock = move || hold.map_or_else(|| start.elapsed().as_secs_f32(), |h| h.clock);
+        // (what is drawn from that clock: it may be stood at a named time,
+        // world_time.rs; what counts time keeps `world_clock`)
+        let stands = crate::world_time::stands();
+        let drawn_clock = move || crate::world_time::drawn(stands, world_clock());
         let dt = if still {
             0.0
         } else {
@@ -15188,7 +15195,7 @@ impl App {
                 &self.world,
                 self.settings.maps.ban_lines,
                 self.camera.position,
-                world_clock(),
+                drawn_clock(),
                 !self.settings.reduce_motion,
             );
             self.scene.portals.update(
@@ -15223,9 +15230,9 @@ impl App {
                 self.scene.update_portal_clipping(&mut gfx.renderer, &self.world);
                 // (the frame's water clock, as FrameParams::time below)
                 self.scene.water_clock = if self.demo {
-                    crate::demo::water::inspection_time(world_clock())
+                    crate::demo::water::inspection_time(drawn_clock())
                 } else {
-                    world_clock()
+                    drawn_clock()
                 };
                 let t_part = Instant::now();
                 let around = self.land_around();
@@ -15639,7 +15646,12 @@ impl App {
         // cloud scroll (LLEnvironment::updateCloudScroll: rate / 100 per
         // second), held still by the photo's light (pauseCloudScroll)
         if !self.photo_clouds_paused() {
-            self.world.cloud_scroll += sky_frame.cloud_scroll_rate * world_dt / 100.0;
+            self.world.cloud_scroll = crate::world_time::cloud_scroll(
+                crate::world_time::stands(),
+                self.world.cloud_scroll,
+                sky_frame.cloud_scroll_rate,
+                world_dt,
+            );
         }
         self.world.cloud_scroll = glam::Vec2::new(
             self.world.cloud_scroll.x.rem_euclid(1024.0),
@@ -15773,6 +15785,8 @@ impl App {
                 // what it looks at, for where the sea grid lies
                 self.camera.target,
                 world_clock(),
+                // (the sea's own waves)
+                drawn_clock(),
                 self.settings.water_effects.render(),
                 wind,
                 tune,
@@ -15785,7 +15799,7 @@ impl App {
             self.scene.avatar_wet.clock = world_clock();
             self.scene.avatar_wet.eye = self.camera.position;
             // and the flexible prims under it sway with it (scene/flexible.rs)
-            self.scene.flexi_water = Some((self.settings.water_effects.render(), world_clock()));
+            self.scene.flexi_water = Some((self.settings.water_effects.render(), drawn_clock()));
             // floating objects ride the same sea (scene/water_ride.rs)
             let held = self.held_for_water();
             crate::scene::water_ride::update(
@@ -15794,6 +15808,7 @@ impl App {
                 &self.scene.lists.water_sea,
                 &self.scene.lists.water_ground,
                 world_clock(),
+                drawn_clock(),
                 self.camera.position,
                 &held,
             );
@@ -16183,14 +16198,14 @@ impl App {
             far: self.settings.draw_distance,
             fov_y: render_fov,
             time: if self.demo {
-                crate::demo::water::inspection_time(world_clock())
+                crate::demo::water::inspection_time(drawn_clock())
             } else {
-                world_clock()
+                drawn_clock()
             },
             // (objects still rez in while the world is frozen: the camera
             // finds new ones)
             anim_at: hold.filter(|_| !frozen).map(|h| h.at),
-            tex_anim_at: hold.map(|h| h.at),
+            tex_anim_at: stands.map(|s| gfx.renderer.anim_clock().after(s)).or(hold.map(|h| h.at)),
             sun_dir: env.sun_dir,
             sun_visible: env.sun_visible,
             sun_color: env.sun_color,

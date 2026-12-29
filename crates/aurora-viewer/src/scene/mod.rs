@@ -2132,7 +2132,13 @@ fn tex_anim_record(
         scale: [tf.scale_s, tf.scale_t],
         offset: [tf.offset_s, tf.offset_t],
     };
-    record_anim(&params, clock.ms(o.tex_anim_clock.start), o.tex_anim_clock.phase, &te)
+    // (a stood clock counts every object's animation from the same instant:
+    // when it arrived differs from start to start)
+    let (start, phase) = match crate::world_time::stands() {
+        Some(_) => (0, 0.0),
+        None => (clock.ms(o.tex_anim_clock.start), o.tex_anim_clock.phase),
+    };
+    record_anim(&params, start, phase, &te)
 }
 
 /// Layer rank of a rigged face (`DrawRecord::set_layer_rank`).

@@ -1416,6 +1416,8 @@ impl Scene {
         eye: Vec3,
         focus: Vec3,
         time: f32,
+        // (the sea's phases: `time`, unless the clock is stood, world_time.rs)
+        drawn: f32,
         settings: WaterEffects,
         wind: glam::Vec2,
         tune: aurora_render::water_sea::SeaTune,
@@ -1439,7 +1441,7 @@ impl Scene {
         // behind its switch: it rests, its whitecaps not measured twice a
         // second, and takes the wind as it is when turned on again)
         self.lists.water_sea = if settings.enabled {
-            effects.sea.advance(time, wind, eye.truncate())
+            effects.sea.advance(drawn, wind, eye.truncate())
         } else {
             effects.sea.rest();
             self.lists.water_sea

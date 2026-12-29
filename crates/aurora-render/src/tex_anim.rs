@@ -252,6 +252,11 @@ impl AnimClock {
         AnimClock { epoch }
     }
 
+    /// The instant `seconds` (not negative) after the epoch.
+    pub fn after(&self, seconds: f32) -> Instant {
+        self.epoch + std::time::Duration::from_secs_f32(seconds)
+    }
+
     /// Signed milliseconds of `t` since the epoch.
     fn signed_ms(&self, t: Instant) -> i64 {
         match t.checked_duration_since(self.epoch) {

@@ -48,7 +48,16 @@ struct Afloat {
 /// and once more at rest. `held`: the linksets selected in Edit (their
 /// roots' indices), which ease back to flat while they are, so the edit
 /// tools stay on what they move.
-pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &WaterGround, time: f32, eye: Vec3, held: &[usize]) {
+pub fn update(
+    world: &mut World,
+    settings: WaterEffects,
+    sea: &Sea,
+    ground: &WaterGround,
+    time: f32,
+    drawn: f32,
+    eye: Vec3,
+    held: &[usize],
+) {
     if !settings.enabled || !settings.waves {
         for id in world.water_ride.clear() {
             set_riding(world, &id, false);
@@ -131,7 +140,7 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
         let sea_at = |q: Vec2| {
             let ground_z = ground.sample(q).map_or(a.level - 20.0, |g| g[0]);
             let at = ground.sea_point(q, sea, a.level - ground_z);
-            aurora_render::water_effects::surface_level(q, time, settings, sea, a.level, &at) - a.level
+            aurora_render::water_effects::surface_level(q, drawn, settings, sea, a.level, &at) - a.level
         };
         let mut samples = [(0.0, 0.0, 0.0); HULL_POINTS];
         let mut n = 0;

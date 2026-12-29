@@ -1801,7 +1801,7 @@ impl Scene {
             && let Some(ta) = o.tex_anim
         {
             let params = crate::world::objects::tex_anim_params(&ta);
-            let time = clock.now(now);
+            let time = clock.now(crate::world_time::stands().map_or(now, |s| clock.after(s)));
             let counter = clock_counter(
                 &params,
                 time[0].wrapping_sub(anim.anim[0]) as i32,

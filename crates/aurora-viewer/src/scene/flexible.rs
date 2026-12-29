@@ -270,6 +270,7 @@ impl Scene {
         let clock = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0.0, |d| (d.as_secs() % 3600) as f32 + d.subsec_millis() as f32 * 1e-3);
+        let clock = crate::world_time::drawn(crate::world_time::stands(), clock);
         self.flexibles
             .retain(|&idx, s| world.objects.get(idx).is_some_and(|o| o.full_id == s.id && o.is_flexible()));
         for &idx in synced {
