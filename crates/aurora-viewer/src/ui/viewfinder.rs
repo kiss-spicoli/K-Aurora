@@ -3,7 +3,7 @@
 //! viewfinder. Its three display levels (DISP), the AF point that hunts,
 //! turns green and beeps, the distance scale with the zone kept sharp, the
 //! exposure bar, the histogram, the level, the dock for the mouse, the
-//! quick menu, the help, a drawer with every setting of the photo panel,
+//! quick menu (`quick_menu`), the help, a drawer with every setting of the photo panel,
 //! the isolation panel (`isolate`) and the camera presets (`presets`). The logic is `snapshot::viewfinder`, the frames and the keys
 //! `app::viewfinder`; the AV plan (photo window, part 6) tells what it does.
 
@@ -21,6 +21,7 @@ mod light;
 mod looks;
 pub mod placed_lights;
 mod presets;
+mod quick_menu;
 pub(super) mod side_panel;
 pub(super) use controls::segmented;
 pub use controls::{CamMode, Pad, roll_text};
@@ -113,8 +114,10 @@ pub struct Viewfinder {
     covered: Option<(String, Option<(String, bool)>)>,
     /// The shutter button is held by the mouse.
     mouse_down: bool,
-    /// The dock's columns this frame (`columns_on`).
+    /// The dock's columns this frame, and the room between two of its buttons
+    /// (`dock_on`).
     columns: usize,
+    dock_gap: f32,
     /// AE-L: the automatic exposure held.
     pub ae_lock: bool,
     /// The self-timer runs: when the photo goes (egui's clock).
@@ -737,7 +740,7 @@ impl Viewfinder {
         let before = s.clone();
         let light_before = panel.light;
         let screen = ctx.content_rect();
-        self.columns = columns_on(screen, f.inventory);
+        (self.columns, self.dock_gap) = dock_on(screen, f.inventory);
         let display = s.viewfinder.display;
         let full = display == Display::Full;
         let shows = display != Display::Hidden;
@@ -838,7 +841,15 @@ impl Viewfinder {
         self.fly_to_tray(ctx, p, f);
         self.countdown(ctx, p, screen, f.now);
         if self.menu {
-            self.quick_menu(ctx, p, screen, s, panel, f, &mut out);
+            let given = quick_menu::Given {
+                window: f.window,
+                first_person: f.first_person,
+                first_person_allowed: f.first_person_allowed,
+                camera_held: view.free_refused,
+                sky_held: view.env.locked,
+            };
+            let right = dock_left(screen, self.columns);
+            quick_menu::show(ctx, p, screen, right, s, panel, &given, f.keys.menu, &mut out);
         }
         if self.help {
             self.help_panel(ctx, p, screen, f);
@@ -1119,7 +1130,10 @@ impl Viewfinder {
         if panel.light.clouds_paused {
             line(&mut y, "cloud-filled", aurora_i18n::tr!("photo-vf-clouds-frozen"), p.ink);
         }
-        if !panel.light.attached_lights {
+        // (the world's lights: the worn ones among them)
+        if f.placed.as_ref().is_some_and(|v| v.world_out) {
+            line(&mut y, "bulb-off", aurora_i18n::tr!("photo-vf-world-lights-off"), p.amber);
+        } else if !panel.light.attached_lights {
             line(&mut y, "bulb-off", aurora_i18n::tr!("photo-vf-lights-off"), p.amber);
         }
 
@@ -1821,7 +1835,7 @@ impl Viewfinder {
             .fixed_pos(Pos2::new(screen.right() - 20.0, screen.center().y))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.spacing_mut().item_spacing.y = DOCK_GAP;
+                    ui.spacing_mut().item_spacing.y = self.dock_gap;
                     self.dock_shot(ui, p, s, panel, f, out);
                     if one {
                         ui.add_space(SHUTTER_ROOM);
@@ -1841,7 +1855,7 @@ impl Viewfinder {
             .fixed_pos(Pos2::new(screen.right() - 20.0 - SHUTTER_SIDE - DOCK_GAP, top))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.spacing_mut().item_spacing.y = DOCK_GAP;
+                    ui.spacing_mut().item_spacing.y = self.dock_gap;
                     self.dock_scene(ui, p, s, panel, f, out);
                 });
             });
@@ -2137,64 +2151,6 @@ impl Viewfinder {
         ui.painter().circle_filled(c, if self.pressed { 25.0 * 0.86 } else { 25.0 }, fill);
         keep_keys(&resp);
         resp.on_hover_text(aurora_i18n::tr!("photo-vf-shutter-tip"));
-    }
-
-    /// The quick menu: a tile per setting, a click for the next value.
-    #[allow(clippy::too_many_arguments)]
-    fn quick_menu(
-        &mut self,
-        ctx: &egui::Context,
-        p: &Palette,
-        screen: Rect,
-        s: &mut Settings,
-        panel: &mut SnapshotUi,
-        f: &Frame,
-        out: &mut Vec<Out>,
-    ) {
-        let cols = 9.0;
-        let width = (screen.width() - 2.0 * GAP - 120.0).min(1300.0);
-        egui::Area::new(Id::unique("vf_menu"))
-            .order(Order::Foreground)
-            .fade_in(false)
-            .pivot(Align2::CENTER_BOTTOM)
-            .fixed_pos(Pos2::new(screen.center().x, screen.bottom() - 128.0))
-            .show(ctx, |ui| {
-                widgets::overlay(ui, p, egui::Margin::same(14), |ui| {
-                    ui.set_width(width - 28.0);
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            egui::RichText::new(aurora_i18n::tr!("photo-vf-menu"))
-                                .font(bold(ctx, 14.0))
-                                .color(p.ink),
-                        );
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.label(
-                                egui::RichText::new(aurora_i18n::tr!("photo-vf-menu-hint", key = f.keys.menu))
-                                    .size(12.0)
-                                    .color(p.muted),
-                            );
-                        });
-                    });
-                    ui.add_space(6.0);
-                    let tile_w = (width - 28.0 - 8.0 * (cols - 1.0)) / cols;
-                    let tiles = tiles(s, panel, f);
-                    egui::Grid::new("vf_tiles")
-                        .num_columns(cols as usize)
-                        .spacing(Vec2::splat(8.0))
-                        .show(ui, |ui| {
-                            for (i, (label, value, step)) in tiles.into_iter().enumerate() {
-                                if tile(ui, p, Vec2::new(tile_w, 68.0), label, &value)
-                                    && let Some(o) = step(s, panel)
-                                {
-                                    out.push(o);
-                                }
-                                if (i + 1) % cols as usize == 0 {
-                                    ui.end_row();
-                                }
-                            }
-                        });
-                });
-            });
     }
 
     /// The keys and the mouse, in a panel in the middle.
@@ -2511,6 +2467,8 @@ enum Face<'a> {
 pub(crate) const DOCK_SIDE: f32 = 44.0;
 /// Between two of the dock's buttons.
 const DOCK_GAP: f32 = 10.0;
+/// The same where that keeps the dock in one column on a short window.
+const DOCK_GAP_CLOSE: f32 = 6.0;
 /// The shutter's button, and the room above and under it.
 const SHUTTER_SIDE: f32 = 66.0;
 const SHUTTER_ROOM: f32 = 6.0;
@@ -2518,11 +2476,15 @@ const SHUTTER_ROOM: f32 = 6.0;
 /// sharp zone's text, at the dock's side.
 const DOCK_CLEAR: f32 = 58.0;
 
-/// The dock's columns, for `buttons` in `room` points of height: a second
-/// one, left of the shutter's, when one is too tall (a 1080p screen at 125 %).
-fn dock_columns(room: f32, buttons: usize) -> usize {
-    let height = buttons as f32 * (DOCK_SIDE + DOCK_GAP) + SHUTTER_SIDE + 2.0 * SHUTTER_ROOM;
-    if height <= room { 1 } else { 2 }
+/// The dock's columns, and the room between two buttons, for `buttons` in
+/// `room` points of height: closer together when one column is too tall, then
+/// a second one, left of the shutter's (a 1080p screen at 125 %).
+fn dock_columns(room: f32, buttons: usize) -> (usize, f32) {
+    let fits = |gap: f32| buttons as f32 * (DOCK_SIDE + gap) + SHUTTER_SIDE + 2.0 * SHUTTER_ROOM <= room;
+    match [DOCK_GAP, DOCK_GAP_CLOSE].into_iter().find(|gap| fits(*gap)) {
+        Some(gap) => (1, gap),
+        None => (2, DOCK_GAP),
+    }
 }
 
 /// Left of the dock: where its panels open and the windows over the picture
@@ -2543,9 +2505,9 @@ fn histogram_place(screen: Rect, columns: usize) -> Rect {
     Rect::from_min_size(Pos2::new(dock_left(screen, columns) - size.x, screen.top() + 52.0), size)
 }
 
-/// The dock's columns on this `screen`: thirteen buttons, and the inventory's
+/// `dock_columns` on this `screen`: thirteen buttons, and the inventory's
 /// with Edit's, which are absent together (the outfit's square photo mode).
-fn columns_on(screen: Rect, inventory: DockTool) -> usize {
+fn dock_on(screen: Rect, inventory: DockTool) -> (usize, f32) {
     let buttons = if inventory == DockTool::Absent { 13 } else { 15 };
     dock_columns(screen.height() - 2.0 * DOCK_CLEAR, buttons)
 }
@@ -2554,7 +2516,7 @@ fn columns_on(screen: Rect, inventory: DockTool) -> usize {
 /// the whole `screen` but the dock, whose shutter stays in reach. A window
 /// against the right edge moves clear of it, and comes back with the room.
 pub(crate) fn windows_room(screen: Rect, inventory: DockTool) -> Rect {
-    let right = dock_left(screen, columns_on(screen, inventory));
+    let right = dock_left(screen, dock_on(screen, inventory).0);
     Rect::from_min_max(screen.min, Pos2::new(right, screen.bottom()))
 }
 
@@ -2617,313 +2579,6 @@ fn dock_button_if(ui: &mut egui::Ui, p: &Palette, face: Face, tip: &str, on: boo
     resp.on_hover_text(tip).clicked()
 }
 
-/// A tile of the quick menu; true when clicked.
-fn tile(ui: &mut egui::Ui, p: &Palette, size: Vec2, label: &str, value: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    let radius = ui.visuals().window_corner_radius;
-    ui.painter().rect_filled(rect, radius, p.panel.gamma_multiply(0.85));
-    let edge = if resp.hovered() {
-        p.teal.gamma_multiply(0.6)
-    } else {
-        p.ink.gamma_multiply(0.08)
-    };
-    ui.painter().rect_stroke(rect, radius, Stroke::new(1.0, edge), StrokeKind::Inside);
-    let left = rect.left() + 12.0;
-    ui.painter().text(
-        Pos2::new(left, rect.center().y - 4.0),
-        Align2::LEFT_BOTTOM,
-        label,
-        regular(11.0),
-        p.muted,
-    );
-    let galley = ui
-        .painter()
-        .layout(value.to_owned(), bold(ui.ctx(), 14.0), p.ink, rect.width() - 24.0);
-    let mut job_rect = Rect::from_min_size(Pos2::new(left, rect.center().y), galley.size());
-    job_rect.max.x = job_rect.max.x.min(rect.right() - 12.0);
-    ui.painter().with_clip_rect(rect.shrink(2.0)).galley(job_rect.min, galley, p.ink);
-    keep_keys(&resp);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand).clicked()
-}
-
-type Step = Box<dyn FnOnce(&mut Settings, &mut SnapshotUi) -> Option<Out>>;
-
-/// The quick menu's tiles: (label, value, what a click does).
-fn tiles(s: &Settings, panel: &SnapshotUi, f: &Frame) -> Vec<(&'static str, String, Step)> {
-    let yes_no = |on: bool| on_off(on, aurora_i18n::tr!("photo-vf-on"), aurora_i18n::tr!("photo-vf-off")).to_owned();
-    let mut v: Vec<(&'static str, String, Step)> = Vec::new();
-    let window = f.window;
-    v.push((
-        aurora_i18n::tr!("photo-section-format"),
-        if panel.pano {
-            aurora_i18n::tr!("photo-format-360").to_owned()
-        } else {
-            aspect_label(s.aspect).to_owned()
-        },
-        Box::new(move |s, panel| {
-            if panel.pano {
-                // (as the window's chips: the next click leaves the 360° format)
-                panel.set_pano(false);
-                return Some(Out::Panel(Action::Changed));
-            }
-            let i = Aspect::ALL.iter().position(|a| *a == s.aspect).unwrap_or(0);
-            s.set_aspect(Aspect::ALL[(i + 1) % Aspect::ALL.len()], window);
-            None
-        }),
-    ));
-    // the size: the disk's resolution, or the destination's own sizes
-    let size_value = match panel.destination {
-        _ if panel.pano => {
-            let (w, h) = panel.pano_output(s);
-            format!("{w} × {h}")
-        }
-        Destination::Disk => match s.resolution {
-            Resolution::Window => aurora_i18n::tr!("photo-resolution-window").to_owned(),
-            Resolution::Custom => aurora_i18n::tr!("photo-resolution-custom").to_owned(),
-            r => r.short().unwrap_or("").to_owned(),
-        },
-        Destination::Inventory => s
-            .inventory_size
-            .side()
-            .map_or_else(|| aurora_i18n::tr!("photo-resolution-window").to_owned(), |v| v.to_string()),
-        Destination::Profile | Destination::Email => {
-            let (w, h) = f.photo;
-            format!("{w} × {h}")
-        }
-    };
-    v.push((
-        aurora_i18n::tr!("photo-section-resolution"),
-        size_value,
-        Box::new(|s, panel| {
-            next_size(s, panel.destination, panel.pano);
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-section-destination"),
-        destination_label(panel.destination).to_owned(),
-        Box::new(|_, panel| {
-            panel.destination = next_destination(panel.destination, panel.pano);
-            Some(Out::Panel(Action::Changed))
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-file-format"),
-        if panel.pano {
-            aurora_i18n::tr!("photo-360-format").to_owned()
-        } else {
-            s.format.label().to_owned()
-        },
-        Box::new(|s, panel| {
-            if !panel.pano {
-                let i = FileFormat::ALL.iter().position(|x| *x == s.format).unwrap_or(0);
-                s.format = FileFormat::ALL[(i + 1) % FileFormat::ALL.len()];
-            }
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-quality"),
-        if panel.pano {
-            aurora_i18n::tr!("photo-vf-off").to_owned()
-        } else {
-            yes_no(s.quality)
-        },
-        Box::new(|s, panel| {
-            // (not in a 360° picture)
-            if !panel.pano {
-                s.quality = !s.quality;
-            }
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-huds"),
-        on_off(s.huds, aurora_i18n::tr!("photo-vf-visible"), aurora_i18n::tr!("photo-vf-hidden")).to_owned(),
-        Box::new(|s, _| {
-            s.huds = !s.huds;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-section-dof"),
-        yes_no(s.dof.enabled),
-        Box::new(|s, _| {
-            s.dof.enabled = !s.dof.enabled;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-time"),
-        time_label(panel.light.env.time).replace(
-            aurora_i18n::tr!("photo-vf-sky-current"),
-            aurora_i18n::tr!("photo-light-time-current"),
-        ),
-        Box::new(|_, panel| {
-            panel.light.env.set_time(next_time(panel.light.env.time));
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-clouds"),
-        on_off(
-            panel.light.clouds_paused,
-            aurora_i18n::tr!("photo-vf-clouds-still"),
-            aurora_i18n::tr!("photo-vf-clouds-moving"),
-        )
-        .to_owned(),
-        Box::new(|_, panel| {
-            panel.light.clouds_paused = !panel.light.clouds_paused;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-light-attached"),
-        on_off(
-            panel.light.attached_lights,
-            aurora_i18n::tr!("photo-vf-lights-on"),
-            aurora_i18n::tr!("photo-vf-lights-out"),
-        )
-        .to_owned(),
-        Box::new(|_, panel| {
-            panel.light.attached_lights = !panel.light.attached_lights;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-guide"),
-        guide_label(s.guide).to_owned(),
-        Box::new(|s, _| {
-            s.guide = next_guide(s.guide);
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-peaking"),
-        peaking_label(s.viewfinder.peaking).to_owned(),
-        Box::new(|s, _| {
-            let i = Peaking::ALL.iter().position(|k| *k == s.viewfinder.peaking).unwrap_or(0);
-            s.viewfinder.peaking = Peaking::ALL[(i + 1) % Peaking::ALL.len()];
-            None
-        }),
-    ));
-    let sounds = Sounds::of(s.viewfinder.beep, s.sound);
-    v.push((
-        aurora_i18n::tr!("photo-vf-sounds"),
-        sounds_label(sounds).to_owned(),
-        Box::new(move |s, _| {
-            let i = Sounds::ALL.iter().position(|k| *k == sounds).unwrap_or(0);
-            let (beep, shutter) = Sounds::ALL[(i + 1) % Sounds::ALL.len()].split();
-            s.viewfinder.beep = beep;
-            s.sound = shutter;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-free-camera"),
-        yes_no(panel.free.on),
-        Box::new(|_, panel| {
-            panel.free.on = !panel.free.on;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-look-at-camera"),
-        yes_no(s.look_at_camera),
-        Box::new(|s, _| {
-            s.look_at_camera = !s.look_at_camera;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-look-others"),
-        yes_no(s.look_at_camera_others),
-        Box::new(|s, _| {
-            s.look_at_camera_others = !s.look_at_camera_others;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-look-intensity"),
-        format!("{} %", s.look_intensity),
-        Box::new(|s, _| {
-            s.look_intensity = crate::snapshot::next_look_intensity(s.look_intensity);
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-turn-to-camera"),
-        aurora_i18n::tr!("photo-turn-now").to_owned(),
-        Box::new(|_, _| Some(Out::Panel(Action::TurnToCamera))),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-freeze"),
-        yes_no(panel.freeze),
-        Box::new(|_, panel| {
-            panel.freeze = !panel.freeze;
-            Some(Out::Panel(Action::Freeze(panel.freeze)))
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-freeze-world"),
-        yes_no(panel.freeze_world),
-        Box::new(|_, panel| {
-            panel.freeze_world = !panel.freeze_world;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-hints"),
-        on_off(
-            s.viewfinder.hints,
-            aurora_i18n::tr!("photo-vf-shown"),
-            aurora_i18n::tr!("photo-vf-hidden-one"),
-        )
-        .to_owned(),
-        Box::new(|s, _| {
-            s.viewfinder.hints = !s.viewfinder.hints;
-            None
-        }),
-    ));
-    v.push((
-        aurora_i18n::tr!("photo-vf-keep-framing"),
-        yes_no(s.viewfinder.keep_framing),
-        Box::new(|s, _| {
-            s.viewfinder.keep_framing = !s.viewfinder.keep_framing;
-            None
-        }),
-    ));
-    let timer = s.viewfinder.timer;
-    v.push((
-        aurora_i18n::tr!("photo-vf-timer"),
-        if timer == 0 {
-            aurora_i18n::tr!("photo-vf-timer-off").to_owned()
-        } else {
-            format!("{timer} s")
-        },
-        Box::new(move |s, _| {
-            let i = vf::TIMERS.iter().position(|t| *t == timer).unwrap_or(0);
-            s.viewfinder.timer = vf::TIMERS[(i + 1) % vf::TIMERS.len()];
-            None
-        }),
-    ));
-    let first = f.first_person;
-    if !f.first_person_allowed && !first {
-        return v;
-    }
-    v.push((
-        aurora_i18n::tr!("photo-vf-view"),
-        on_off(
-            first,
-            aurora_i18n::tr!("photo-vf-first-person"),
-            aurora_i18n::tr!("photo-vf-third-person"),
-        )
-        .to_owned(),
-        Box::new(move |_, _| Some(Out::FirstPerson(!first))),
-    ));
-    v
-}
-
 #[cfg(test)]
 mod origin_tests {
     use super::*;
@@ -2958,17 +2613,20 @@ mod dock_tests {
 
     #[test]
     fn the_dock_folds_in_two_when_the_window_is_too_short() {
-        // a column of 13 is 780 points tall, of 15, 888
-        assert_eq!(dock_columns(888.0, 15), 1);
-        assert_eq!(dock_columns(887.0, 15), 2);
-        assert_eq!(dock_columns(780.0, 13), 1);
-        assert_eq!(dock_columns(779.0, 13), 2);
-        let on = |height: f32, inventory| columns_on(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, height)), inventory);
-        assert_eq!(on(1004.0, DockTool::Closed), 1);
-        assert_eq!(on(1003.0, DockTool::Closed), 2);
+        // a column of 13 is 780 points tall, of 15, 888; closer together,
+        // 728 and 828
+        assert_eq!(dock_columns(888.0, 15), (1, 10.0));
+        assert_eq!(dock_columns(887.0, 15), (1, 6.0));
+        assert_eq!(dock_columns(828.0, 15), (1, 6.0));
+        assert_eq!(dock_columns(827.0, 15), (2, 10.0));
+        assert_eq!(dock_columns(780.0, 13), (1, 10.0));
+        assert_eq!(dock_columns(728.0, 13), (1, 6.0));
+        assert_eq!(dock_columns(727.0, 13), (2, 10.0));
+        let on = |height: f32, inventory| dock_on(Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, height)), inventory).0;
+        assert_eq!(on(944.0, DockTool::Closed), 1);
+        assert_eq!(on(943.0, DockTool::Closed), 2);
         assert_eq!(on(864.0, DockTool::Closed), 2, "a 1080p screen at 125 %");
-        assert_eq!(on(896.0, DockTool::Absent), 1);
-        assert_eq!(on(895.0, DockTool::Absent), 2);
+        assert_eq!(on(864.0, DockTool::Absent), 1);
     }
 
     /// The Inventory button with @showinv: seen, greyed, and it does nothing.

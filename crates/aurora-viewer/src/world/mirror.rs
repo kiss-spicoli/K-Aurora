@@ -48,6 +48,10 @@ struct Part {
     /// The id it had.
     source: Uuid,
     material: Option<Arc<[(u8, aurora_assets::material::PbrOverride)]>>,
+    /// Its still frame, for a copy made at once. Not kept on disk: the
+    /// texture entry taken already shows it.
+    #[serde(skip)]
+    still: Option<objects::StillFrame>,
 }
 
 /// The mirror's objects.
@@ -90,7 +94,7 @@ pub(super) fn copy_of(object: &objects::Object, full_id: Uuid, local_id: u32, pa
         text_color: [0; 4],
         media_url: String::new(),
         tree_species: object.tree_species,
-        texture_anim: object.tex_anim,
+        texture_anim: object.copied_tex_anim(),
         foot_plane: None,
         particles: aurora_net::objects::ParticleUpdate::Keep,
         sound: Default::default(),
@@ -162,9 +166,12 @@ impl World {
             update: copy_of(avatar, Uuid::nil(), 0, 0),
             source: avatar.full_id,
             material: self.gltf_overrides.get(&avatar.key).cloned(),
+            still: avatar.still_frame(),
         }];
         let mut index_of = HashMap::new();
         index_of.insert(avatar.key, 0usize);
+        // what we wear, parents before their children; not the HUDs, which
+        // would show twice on the screen
         for idx in self.objects.subtree(own).into_iter().skip(1) {
             // (not the copies drawn from the cache, which go when the
             // region's objects come: the copy would keep them)
@@ -190,6 +197,7 @@ impl World {
                 update,
                 source: object.full_id,
                 material: self.gltf_overrides.get(&object.key).cloned(),
+                still: object.still_frame(),
             });
         }
         Some(AvatarParts(parts))
@@ -220,7 +228,7 @@ impl World {
                 region: PREVIEW_REGION,
                 local_id,
             });
-            self.objects.upsert_preview(parent_key, update);
+            self.objects.upsert_preview_copy(parent_key, update, part.still.clone());
             // (PBR material overrides are held apart from the objects)
             let key = ObjKey {
                 region: PREVIEW_REGION,
@@ -283,6 +291,24 @@ mod tests {
     #[test]
     fn the_mirror_copies_us_and_what_we_wear_but_not_the_huds() {
         let mut world = world_with_avatar();
+        // a texture animation at rate 0 on the hat, which its script has
+        // moved since: the copy has both
+        let still = aurora_net::objects::TextureAnim {
+            mode: aurora_net::objects::TextureAnim::ON,
+            face: -1,
+            ..Default::default()
+        };
+        let own = world.objects.index_of_uuid(&world.agent_id).expect("us");
+        let hat = (world.objects.subtree(own).into_iter())
+            .find(|&i| world.objects.get(i).is_some_and(|o| !o.is_avatar() && o.attachment_point() == 2))
+            .expect("the hat");
+        let te = {
+            let hat = world.objects.get_mut(hat).expect("the hat");
+            hat.tex_anim = Some(still);
+            let te = std::sync::Arc::make_mut(hat.te.get_or_insert_with(Default::default));
+            te.faces[0].offset_s = 0.375;
+            hat.te.clone()
+        };
         let id = world.spawn_mirror().expect("a mirror");
         assert_ne!(id, world.agent_id);
         assert_eq!(world.spawn_mirror(), Some(id), "the same one again");
@@ -297,6 +323,9 @@ mod tests {
             .map(|o| o.attachment_point())
             .collect();
         assert_eq!(worn, vec![2], "the hat, not the HUD");
+        let copy = world.objects.children_of(&mirror.key)[0];
+        let copy = world.objects.get(copy).expect("the hat's copy");
+        assert_eq!((copy.tex_anim, &copy.te), (Some(still), &te));
         assert_eq!(world.appearance_of(&id), world.agent_id);
         world.remove_mirror();
         assert!(world.objects.index_of_uuid(&id).is_none());
