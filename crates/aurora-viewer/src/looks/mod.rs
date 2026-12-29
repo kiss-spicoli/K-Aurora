@@ -292,6 +292,18 @@ pub(crate) fn after_run(s: &mut Settings, kept: LookUndo) {
     s.look_held = kept.held;
 }
 
+/// The user's own never-draw list and large-surface protection, which the
+/// Reference's set empties and switches off: a test run keeps them as they are.
+pub(crate) fn own_protections(s: &Settings) -> Map<String, Value> {
+    let mut own = s.look_held.as_deref().cloned().unwrap_or_else(|| read(&s.to_saved()));
+    own.retain(|key, _| key == "render_exceptions" || key.starts_with("large_surface_"));
+    own
+}
+
+pub(crate) fn keep_protections(s: &mut Settings, own: &Map<String, Value>) {
+    write(s, own);
+}
+
 /// Keep what is shown, before a load replaces it.
 fn keep_for_undo(s: &mut Settings) {
     s.look_undo = Some(Box::new(shown(s)));

@@ -90,6 +90,16 @@ pub struct LocalOnlyContent {
     pub me_avatar: Option<AvatarLocation>,
 }
 
+impl Scene {
+    /// Where the avatar stood, when that was saved in the camera's region: a
+    /// teleport to a Scene without it lands at the camera's point.
+    pub fn avatar_place(&self) -> Option<[f64; 3]> {
+        let sim = &self.camera_specification.camera_location.sim;
+        let avatar = self.local_only_content.me_avatar.as_ref()?;
+        avatar.sim.eq_ignore_ascii_case(sim).then_some([avatar.x, avatar.y, avatar.z])
+    }
+}
+
 /// The avatar's place, on the camera's grid.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AvatarLocation {

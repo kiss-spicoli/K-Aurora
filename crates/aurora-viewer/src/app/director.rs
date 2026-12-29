@@ -257,6 +257,17 @@ impl DirectorState {
         false
     }
 
+    /// The angle the window gives back when it closes, while it is open.
+    pub(super) fn opened_lens(&self) -> Option<f32> {
+        self.before.map(|(fov, _)| fov)
+    }
+
+    pub(super) fn set_opened_lens(&mut self, lens: Option<f32>) {
+        if let (Some((opened, _)), Some(lens)) = (self.before.as_mut(), lens) {
+            *opened = lens;
+        }
+    }
+
     /// The user went to a saved view while the window is open: its lens stays
     /// when the window closes. The photo mode's note of the user's own angle
     /// is left alone, for its own closing.

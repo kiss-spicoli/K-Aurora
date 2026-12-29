@@ -117,6 +117,8 @@ pub enum Do {
         shot: Option<Shot>,
         why: Missing,
     },
+    /// Give up the run's own teleport under way (the user's Stop).
+    CancelTeleport,
     /// Give the Reference choice and the camera back. Said once.
     Finish(End),
 }
@@ -200,7 +202,17 @@ impl Run {
         matches!(self.step, Step::Over)
     }
 
-    /// The user's Stop, or anything that counts as one.
+    /// The user's Stop: the run's own teleport under way is given up too.
+    pub fn user_stop(&mut self) -> Vec<Do> {
+        let arriving = matches!(self.step, Step::Arriving { .. });
+        let mut out = self.stop();
+        if arriving {
+            out.insert(0, Do::CancelTeleport);
+        }
+        out
+    }
+
+    /// What counts as Stop: a teleport of the user's own, a lost connection.
     pub fn stop(&mut self) -> Vec<Do> {
         if matches!(self.step, Step::Over) {
             return Vec::new();

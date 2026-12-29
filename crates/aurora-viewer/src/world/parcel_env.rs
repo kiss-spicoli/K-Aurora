@@ -450,11 +450,23 @@ impl World {
     /// has loaded. Refused while RLVa holds the environment (@setenv): a
     /// save left waiting would be made once the lock lifts, unasked.
     pub fn save_parcel_environment(&mut self) {
-        if self.eep.rlva_locked {
+        if self.eep.rlva_locked || self.eep.saves_held_for_run() {
             return;
         }
         self.eep.arm_parcel_save();
         self.parcel_env.saving = Some(self.agent_place().map_or(Saving::Unknown, Saving::At));
+    }
+
+    /// A test run begins: a save asked and not made yet is dropped, and
+    /// nothing is saved until it ends.
+    pub fn hold_environment_saves(&mut self) {
+        self.parcel_env.saving = None;
+        self.eep.hold_saves_for_run(true);
+    }
+
+    /// Put the parcel's saved environment on again at the next frame.
+    pub fn reapply_parcel_environment(&mut self) {
+        self.parcel_env.here = None;
     }
 
     /// One frame: put on or take off the parcel's saved environment, and do

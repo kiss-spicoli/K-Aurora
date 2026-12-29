@@ -2419,7 +2419,7 @@ impl App {
             .is_ok_and(|v| v == "1")
             .then(crate::demo_control::Control::from_env)
             .flatten();
-        settings.save_blocked |= demo_control.is_some();
+        settings.save_blocked |= demo_control.is_some() && !test_pictures::demo_saves();
         crate::language_file::select(&settings.language, settings.custom_language);
         // Preferences' link table, read by their first opening
         crate::ui::options::prepare_setting_links();
@@ -3251,12 +3251,14 @@ impl App {
                         (false, None) => control.answer(&format!("error sky {field}: no sky to edit")),
                     }
                 }
-                Command::TestRun(start) => {
-                    let done = if start {
-                        self.test_run_wanted()
-                    } else {
-                        self.test_run_stop();
-                        Ok(())
+                Command::TestRun(verb) => {
+                    let done = match verb {
+                        crate::demo_control::TestRunVerb::All => self.test_run_wanted(None),
+                        crate::demo_control::TestRunVerb::Named(names) => self.test_run_wanted(Some(names)),
+                        crate::demo_control::TestRunVerb::Stop => {
+                            self.test_run_user_stop();
+                            Ok(())
+                        }
                     };
                     match done {
                         Ok(()) => control.answer("ok testrun"),
@@ -11363,7 +11365,12 @@ impl App {
         let Some(outcome) = self.world.cancel_teleport(self.settings.always_show_tp_cancel) else {
             return;
         };
-        // (the user's Cancel stops a test run; the run's own cancel finds
+        self.teleport_cancelled(outcome);
+    }
+
+    /// What a teleport given up leaves behind, on the screen and on the wire.
+    fn teleport_cancelled(&mut self, outcome: crate::world::teleport_cancel::Cancelled) {
+        // (the user's Cancel stops a test run; the run's own giving up finds
         // none, held by `test_run_obey`)
         self.test_run_stop();
         self.scene.travels(crate::scene::Travel::Refused);
@@ -12287,7 +12294,7 @@ impl App {
     /// LLEnvironment's local_environment_data.bin, in the account folder
     /// (never in the offline demo).
     fn local_env_path(&self) -> Option<std::path::PathBuf> {
-        (!self.demo && !self.world.agent_id.is_nil())
+        ((!self.demo || test_pictures::demo_saves()) && !self.world.agent_id.is_nil())
             .then(|| crate::settings::account_dir(&self.world.agent_id).join(crate::world::eep_env::LOCAL_ENV_FILE))
     }
 
@@ -14919,7 +14926,8 @@ impl App {
                 || self.director_playing()
                 || self.director_filming()
                 || self.interface.ui_off
-                || self.inventory_images.photo_pending();
+                || self.inventory_images.photo_pending()
+                || self.test_picture_pending();
             // (and LiveMesh's Fit lab clipping map)
             if bare {
                 self.scene.fit_clip = None;
@@ -16113,13 +16121,13 @@ impl App {
             part_joints: self
                 .ik_editor
                 .poser_part_overlay()
-                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending())
+                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending() && !self.test_picture_pending())
                 .map_or([0; 8], |(_, mask)| mask),
             part_classes: self.ik_editor.poser_pick_classes(&self.world.avatar_lib.rig),
             part_pick: self
                 .ik_editor
                 .poser_pick_subject()
-                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending())
+                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending() && !self.test_picture_pending())
                 .filter(|_| self.cursor_pos.0 >= 0.0 && self.cursor_pos.1 >= 0.0)
                 .map(|_| [self.cursor_pos.0 as u32, self.cursor_pos.1 as u32]),
             // softer than a selection: the alpha scales the halo, its dark
@@ -16134,7 +16142,7 @@ impl App {
                 .scene
                 .fit_clip
                 .as_ref()
-                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending())
+                .filter(|_| self.snapshots.capturing.is_none() && !self.inventory_images.photo_pending() && !self.test_picture_pending())
                 .map(|_| {
                     let [r, g, b, _] = egui::Rgba::from(self.palette.danger).to_array();
                     let [tr, tg, tb, _] = egui::Rgba::from(self.palette.warn).to_array();
@@ -17295,7 +17303,9 @@ impl App {
             sync_auto_render_scale(&mut self.settings, gfx.window.scale_factor());
             gfx.renderer.apply_settings(self.photo_render_settings());
             // (a parcel's saved preset is not in the settings: it stays shown)
-            if !self.world.eep.parcel_held() {
+            // (nor while a test run goes on: the Reference's time of day would
+            // replace the user's sky)
+            if !self.world.eep.parcel_held() && !self.test_run_on() {
                 self.panels.time_of_day = self.settings.time_of_day;
             }
             apply_ui_scale(&self.egui_ctx, &self.settings);
@@ -23087,7 +23097,7 @@ impl App {
                 }
                 // (nor in an item's picture: the beacons go with render_ui
                 // too, `ImageJobs::photo_pending`)
-                if !filming && !self.inventory_images.photo_pending() {
+                if !filming && !self.inventory_images.photo_pending() && !self.test_picture_pending() {
                     ui::sky_beacons::draw(
                         &ctx,
                         &p,
@@ -25606,12 +25616,11 @@ impl App {
                 self.controls_window(&ctx, &p);
                 self.camera_position_window(&ctx, &p);
                 self.scenes_window(&ctx, &p, renderer.size());
-                self.test_run_sign(&ctx, &p);
                 self.movelock_window(&ctx, &p);
                 self.follow_window(&ctx, &p);
                 self.second_camera_window(&ctx, &p);
                 // (over the Avatar Studio's stage, `studio_overlay` draws them)
-                if !self.avatar_studio.active {
+                if !self.avatar_studio.active && !self.test_picture_pending() {
                     self.studio_lights(&ctx, projector);
                 }
                 self.portals_window(&ctx, &p);
@@ -26333,7 +26342,7 @@ impl App {
                 self.settings.show_ao = self.panels.ao;
                 // (the photo's time of day is its own layer, never saved)
                 let time_of_day = self.world.eep.session_time_of_day(self.panels.time_of_day);
-                if time_of_day != self.settings.time_of_day {
+                if time_of_day != self.settings.time_of_day && !self.test_run_on() {
                     self.settings.time_of_day = time_of_day;
                 }
                 if let Some(msg) = self.world.alerts.pop_front() {
@@ -26405,6 +26414,8 @@ impl App {
                 if tp_cancel_pressed {
                     self.cancel_teleport();
                 }
+                // after the teleport screen: a test run's Stop is above it
+                self.test_run_sign(&ctx, &p);
             }
         }
         // Bug report form (disabled, see main.rs):

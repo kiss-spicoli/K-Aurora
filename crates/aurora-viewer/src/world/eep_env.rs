@@ -266,6 +266,14 @@ struct Outside {
     pending: VecDeque<Pending>,
 }
 
+/// The user's own local environment as a test run found it, and whether it
+/// waited to be saved.
+#[derive(Debug, Clone)]
+pub struct OwnEnvironment {
+    outside: Outside,
+    dirty: bool,
+}
+
 /// The local environment set aside by a look load, for its undo.
 #[derive(Debug, Clone)]
 pub struct LocalAside(Outside);
@@ -481,6 +489,8 @@ pub struct EnvSelector {
     failed_local: Vec<Uuid>,
     /// The local environment changed since the last save.
     local_dirty: bool,
+    /// A test run is on: nothing of the environment is saved.
+    saves_held: bool,
     /// EnvironmentPersistAcrossLogin was off at the last look
     /// ([`Self::take_to_save`]).
     not_kept: bool,
@@ -675,6 +685,42 @@ impl EnvSelector {
         self.note_local_choice();
         self.drain_pending();
         now
+    }
+
+    /// The user's own: under a parcel's saved environment, the one set aside.
+    pub fn own_environment(&self) -> OwnEnvironment {
+        OwnEnvironment {
+            outside: self.held.clone().unwrap_or_else(|| self.outside_now()),
+            dirty: self.local_dirty,
+        }
+    }
+
+    /// Give it back at the end of a test run: shown again, or set aside again
+    /// while a parcel's saved environment is on. Under RLVa what shows is
+    /// left alone, and the file too.
+    pub fn give_back_own(&mut self, own: &OwnEnvironment) {
+        if !self.rlva_locked {
+            // what a save for a parcel would set aside, likewise
+            if self.arrival.is_some() {
+                self.arrival = Some(own.outside.clone());
+            }
+            if self.held.is_some() {
+                self.held = Some(own.outside.clone());
+            } else {
+                self.put_back(LocalAside(own.outside.clone()));
+                self.preset_dropped = false;
+            }
+        }
+        self.local_dirty = own.dirty;
+    }
+
+    /// While a test run goes on: no save, of the session's file or a parcel's.
+    pub fn hold_saves_for_run(&mut self, held: bool) {
+        self.saves_held = held;
+    }
+
+    pub fn saves_held_for_run(&self) -> bool {
+        self.saves_held
     }
 
     pub fn apply_local_water(&mut self, water: WaterFrame, rights: SourceRights) {
@@ -1214,6 +1260,9 @@ impl EnvSelector {
     /// EnvironmentPersistAcrossLogin). LLEnvironment::saveToSettings looks at
     /// the option as the session ends, changed environment or not.
     pub fn take_to_save(&mut self, persist: bool) -> bool {
+        if self.saves_held {
+            return false;
+        }
         if self.not_kept == persist {
             self.not_kept = !persist;
             self.local_dirty = true;

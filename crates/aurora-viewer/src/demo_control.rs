@@ -35,9 +35,17 @@ pub enum Command {
     Camera(CameraVerb),
     Get(Query),
     Capture(PathBuf),
-    /// Start or stop the test run over the saved Scenes.
-    TestRun(bool),
+    /// Start or stop the test run over saved Scenes.
+    TestRun(TestRunVerb),
     Quit,
+}
+
+/// `testrun`: the Scenes are named, or `all` is said.
+#[derive(Debug, PartialEq)]
+pub enum TestRunVerb {
+    All,
+    Named(Vec<String>),
+    Stop,
 }
 
 /// What a `look` line asks of the looks (`looks/mod.rs`).
@@ -179,10 +187,13 @@ fn parse(line: &str) -> Result<Command, String> {
         "camera" => parse_camera(rest).map(Command::Camera),
         "get" => parse_get(rest).map(Command::Get),
         "capture" if !rest.is_empty() => Ok(Command::Capture(rest.into())),
-        "testrun" => match rest {
-            "start" => Ok(Command::TestRun(true)),
-            "stop" => Ok(Command::TestRun(false)),
-            _ => Err("testrun start|stop".to_owned()),
+        "testrun" => match rest.split_once(' ') {
+            None if rest == "stop" => Ok(Command::TestRun(TestRunVerb::Stop)),
+            Some(("start", "all")) => Ok(Command::TestRun(TestRunVerb::All)),
+            Some(("start", names)) => Ok(Command::TestRun(TestRunVerb::Named(
+                names.split(';').map(|name| name.trim().to_owned()).collect(),
+            ))),
+            _ => Err("testrun start all|<name>[; <name>]|stop".to_owned()),
         },
         "quit" => Ok(Command::Quit),
         _ => Err("unknown command".to_owned()),

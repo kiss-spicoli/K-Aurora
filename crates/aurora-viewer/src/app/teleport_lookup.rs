@@ -57,6 +57,11 @@ impl NamedTeleport {
         }
     }
 
+    /// Drop the lookup under way: its answer sends nothing. False when none is.
+    pub fn forget(&mut self) -> bool {
+        self.pending.take().is_some()
+    }
+
     pub fn resolve(&mut self, request: Uuid, result: Result<RegionHandle, String>) -> Option<(Uuid, Result<NetCommand, String>)> {
         if self.pending.as_ref()?.request != request {
             return None;

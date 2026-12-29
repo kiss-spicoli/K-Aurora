@@ -114,6 +114,19 @@ impl World {
         if !self.teleporting || !self.tp_cancel.offered(always_offered) {
             return None;
         }
+        Some(self.end_teleport_here())
+    }
+
+    /// A test run's Stop (app/test_pictures.rs): the run's own teleport is
+    /// given up even before the simulator offers a Cancel. RLVa still holds it.
+    pub fn give_up_teleport(&mut self) -> Option<Cancelled> {
+        if !self.teleporting || self.tp_cancel.rlva_locked {
+            return None;
+        }
+        Some(self.end_teleport_here())
+    }
+
+    fn end_teleport_here(&mut self) -> Cancelled {
         // hasPendingTeleportRequest: a request held for the maturity sync
         // never left, so there is nothing to tell the simulator
         let outcome = if self.maturity.holds_teleport() {
@@ -139,7 +152,7 @@ impl World {
         self.teleporting = false;
         self.tp_failed = true;
         self.local_teleport = false;
-        Some(outcome)
+        outcome
     }
 }
 

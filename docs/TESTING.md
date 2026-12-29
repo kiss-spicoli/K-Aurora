@@ -6766,9 +6766,13 @@ both open states and the selection count. Capture at frame 620.
   written to `settings.json` while it is on. `look reference on|off` switches
   the Calibration Reference, `look shared` loads the shared environment over it,
   `look undo` puts back what the last load replaced (again: forward) and
-  `look apply <name>` loads a saved look. `testrun start|stop` starts and
-  stops the test pictures of the saved Scenes (the Scenes window's own run;
-  with `AURORA_DEMO_TELEPORT_FAILED` its teleports are refused). `sky <field> <json>` sets one
+  `look apply <name>` loads a saved look. `testrun start all` or
+  `testrun start <name>; <name>` starts the test pictures of those saved Scenes
+  (the Scenes window's own run; with `AURORA_DEMO_TELEPORT_FAILED` its
+  teleports are refused) and `testrun stop` is the user's Stop. With
+  `AURORA_DEMO_SAVE_SETTINGS=1`, and only in a test install
+  (`AURORA_UPDATE_TEST_ROOT`), the demo writes `settings.json` and the local
+  environment like a session, to show what a run leaves in the files. `sky <field> <json>` sets one
   control of Personal Lighting on the shown sky, which becomes a fixed local
   one as when that window opens: `ambient`, `sunlight`, `blue_horizon`,
   `blue_density`, `cloud_color` (`[r,g,b]`), `haze_horizon`, `haze_density`,

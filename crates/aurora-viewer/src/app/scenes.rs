@@ -68,11 +68,11 @@ impl App {
         }
         let request = match action {
             Action::TestAsk => {
-                self.scenes_ui.test_ask = Some(self.test_run_plan());
+                self.scenes_ui.test_ask = Some(self.test_run_ask());
                 return;
             }
-            Action::TestStart => {
-                self.test_run_start();
+            Action::TestStart(files) => {
+                self.test_run_start(&files);
                 return;
             }
             Action::Save { name } => match self.capture_scene(name, self.scenes_ui.with_avatar, size) {

@@ -6,12 +6,14 @@ use crate::scenes::{Entry, NAME_LIMIT, Scene};
 use crate::theme::Palette;
 use aurora_i18n::tr;
 use egui::{Pos2, RichText, Vec2};
+use std::collections::BTreeSet;
 use std::sync::mpsc::Receiver;
 
 /// The window's id.
 pub const WINDOW: &str = "scenes";
 pub const WIDTH: f32 = 380.0;
 const LIST_HEIGHT: f32 = 260.0;
+const PICKS_HEIGHT: f32 = 120.0;
 
 #[derive(Default)]
 pub struct ScenesUi {
@@ -19,9 +21,8 @@ pub struct ScenesUi {
     pub with_avatar: bool,
     /// The Scene to save over the one of its name, once confirmed.
     pub replace: Option<Box<Scene>>,
-    /// A test run asked for, waiting for Start: the Scenes, the teleports and
-    /// the folder.
-    pub test_ask: Option<(usize, usize, String)>,
+    /// A test run asked for: the Scenes are being ticked, then Start.
+    pub test_ask: Option<TestAsk>,
     /// The file being renamed, and the new name so far.
     pub renaming: Option<(String, String)>,
     /// The file whose deletion waits for a yes.
@@ -37,6 +38,31 @@ pub struct ScenesUi {
     pub dialog: Option<Receiver<FileDone>>,
     /// The account logged in when it was opened.
     pub dialog_account: uuid::Uuid,
+}
+
+/// A test run not started yet.
+pub struct TestAsk {
+    /// The region the avatar is in.
+    pub here: String,
+    /// Where the pictures will go.
+    pub folder: String,
+    /// The files of the Scenes ticked.
+    pub ticked: BTreeSet<String>,
+}
+
+impl TestAsk {
+    pub fn new(here: String, folder: String) -> Self {
+        TestAsk {
+            here,
+            folder,
+            ticked: BTreeSet::new(),
+        }
+    }
+}
+
+/// The ticked Scenes, in the list's order.
+pub fn picked<'a>(entries: &'a [Entry], ticked: &BTreeSet<String>) -> Vec<&'a Entry> {
+    entries.iter().filter(|e| ticked.contains(&e.file)).collect()
 }
 
 /// What a file dialog ended with; None: nothing was chosen.
@@ -69,7 +95,8 @@ pub enum Action {
     Import,
     /// Take test pictures (app/test_pictures.rs): say what it will do.
     TestAsk,
-    TestStart,
+    /// The files of the Scenes shown before Start.
+    TestStart(Vec<String>),
 }
 
 impl ScenesUi {
@@ -144,21 +171,41 @@ impl ScenesUi {
         if ui.add_enabled(free, egui::Button::new(tr!("scenes-from-file"))).clicked() {
             action = Some(Action::Import);
         }
-        if let Some((scenes, teleports, folder)) = &self.test_ask {
+        if let Some(ask) = &self.test_ask {
+            let picks = picked(entries, &ask.ticked);
+            ui.label(tr!("scenes-test-pick"));
+            crate::ui::scroll_area::ScrollArea::vertical()
+                .id_salt("test_picks")
+                .max_height(PICKS_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for entry in &picks {
+                        ui.label(RichText::new(picked_line(&entry.scene, hidden)).size(11.5));
+                    }
+                });
+            let items: Vec<_> = picks
+                .iter()
+                .map(|e| crate::test_pictures::Item {
+                    file: e.file.clone(),
+                    region: e.scene.camera_specification.camera_location.sim.clone(),
+                })
+                .collect();
             ui.label(tr!(
                 "scenes-test-plan",
-                scenes = *scenes,
-                teleports = *teleports,
-                pictures = *scenes * 3,
-                folder = folder.as_str()
+                scenes = picks.len(),
+                teleports = crate::test_pictures::teleports(&items, &ask.here),
+                pictures = picks.len() * 3,
+                folder = ask.folder.as_str()
             ));
             let (mut start, mut cancel) = (false, false);
             ui.horizontal(|ui| {
-                start = ui.button(tr!("scenes-test-start")).clicked();
+                start = ui
+                    .add_enabled(!picks.is_empty(), egui::Button::new(tr!("scenes-test-start")))
+                    .clicked();
                 cancel = ui.button(tr!("common-cancel")).clicked();
             });
             if start {
-                action = Some(Action::TestStart);
+                action = Some(Action::TestStart(items.into_iter().map(|i| i.file).collect()));
             }
             if start || cancel {
                 self.test_ask = None;
@@ -193,7 +240,21 @@ impl ScenesUi {
         } else {
             at.sim.as_str()
         };
-        ui.label(RichText::new(&entry.scene.name).strong());
+        if let Some(ask) = &mut self.test_ask {
+            let mut on = ask.ticked.contains(&entry.file);
+            if widgets::checkbox(ui, p, &mut on, RichText::new(&entry.scene.name).strong()).changed() {
+                if on {
+                    ask.ticked.insert(entry.file.clone());
+                } else {
+                    ask.ticked.remove(&entry.file);
+                }
+            }
+            if entry.scene.avatar_place().is_none() {
+                ui.label(RichText::new(tr!("scenes-test-no-place")).size(11.5).color(p.warn));
+            }
+        } else {
+            ui.label(RichText::new(&entry.scene.name).strong());
+        }
         ui.label(RichText::new(format!("{sim} · {}", at.grid)).size(11.5).color(p.muted));
         if let Some((saved, own)) = other_draw_distance(&entry.scene, own) {
             ui.label(
@@ -277,6 +338,22 @@ impl ScenesUi {
         }
         widgets::divider(ui, p);
         action
+    }
+}
+
+/// A ticked Scene as the list before Start says it: its name and where the
+/// avatar would be taken.
+fn picked_line(scene: &Scene, hidden: &dyn Fn(&str) -> bool) -> String {
+    let at = &scene.camera_specification.camera_location;
+    if hidden(&at.sim) {
+        return format!("{} — {}", scene.name, tr!("rlva-hidden-region"));
+    }
+    let place = scene.avatar_place();
+    let [x, y, z] = place.unwrap_or([at.x, at.y, at.z]);
+    let line = format!("{} — {} ({x:.0}, {y:.0}, {z:.0})", scene.name, at.sim);
+    match place {
+        Some(_) => line,
+        None => format!("{line}. {}", tr!("scenes-test-no-place")),
     }
 }
 
