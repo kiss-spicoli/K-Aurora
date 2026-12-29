@@ -227,6 +227,7 @@ impl App {
         let s = &self.settings;
         let balance = [s.sun_gain, s.ambient_gain, s.reflection_gain];
         self.env_ui.balance = balance;
+        self.env_ui.reference = crate::looks::reference_on(&self.settings);
         // (the sky is captured as the local one at the first change of it,
         // not on opening: the distances' values alone stay with the shared
         // environment)

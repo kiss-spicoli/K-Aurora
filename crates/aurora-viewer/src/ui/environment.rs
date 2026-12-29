@@ -161,6 +161,8 @@ pub struct EnvironmentUi {
     /// "Personal lighting"'s "Light balance": the gains of sunlight, ambient
     /// light and reflections (kept by the app).
     pub balance: [f32; 3],
+    /// The Calibration Reference is on (kept by the app).
+    pub reference: bool,
     /// The sun and moon beacons of "Personal lighting" (kept by the app).
     pub beacons: [bool; 2],
     /// Where the real night sky is seen from (kept by the app in the
@@ -576,6 +578,11 @@ impl EnvironmentUi {
                     // first and outside the distances' choice: it acts on the
                     // whole view, whatever is chosen there
                     light_balance(ui, p, &mut self.balance);
+                    // (the gains are part of the reference's look, as the
+                    // Looks window says of every one of them)
+                    if self.reference {
+                        ui.weak(aurora_i18n::tr!("looks-reference-hint"));
+                    }
                     widgets::divider(ui, p);
                     crate::ui::distance_bands::section(
                         ui,
