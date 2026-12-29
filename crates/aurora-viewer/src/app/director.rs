@@ -164,6 +164,11 @@ fn moved(old: (u32, u32), new: (u32, u32)) -> Vec3 {
 }
 
 impl DirectorState {
+    /// A thumbnail is still to be asked of the renderer.
+    pub(super) fn thumbnail_wanted(&self) -> bool {
+        self.library.thumbnail_wanted()
+    }
+
     /// Each frame in a world: the main region's corner is where positions
     /// are measured from. When it changed, by a border crossing, a teleport
     /// or another login, the track, its steps to undo and the montage move

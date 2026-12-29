@@ -30,6 +30,9 @@ fn a_window_whose_sizing_is_not_followed_outside_stays_inside() {
     let mut tall = window("e");
     tall.height_only = true;
     assert!(!tall.goes_outside());
+    // unless its body scrolls at any size (Personal lighting)
+    tall.height_rule = 1;
+    assert!(tall.goes_outside());
     // a picture of a kept shape keeps it in its window outside, a compact
     // view is drawn there too, and a window over an overlay of the
     // viewer's is a window of its own there

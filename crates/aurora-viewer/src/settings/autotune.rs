@@ -243,6 +243,16 @@ impl Hold {
         h.user
     }
 
+    /// The user's draw distance where `distance` is what Autotune wrote;
+    /// another one is theirs already.
+    pub fn own_draw_distance(&self, distance: f32) -> f32 {
+        if distance == self.applied.draw_distance {
+            self.user.draw_distance
+        } else {
+            distance
+        }
+    }
+
     /// A value the user changed becomes theirs. Not while the photo quality
     /// holds the live values, nor the draw distance the steps have set:
     /// theirs are not the user's. (Another distance than the step's is the

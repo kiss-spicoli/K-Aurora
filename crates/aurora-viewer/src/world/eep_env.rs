@@ -1195,6 +1195,16 @@ impl EnvSelector {
         true
     }
 
+    /// The sky last shown ("Personal lighting" without a local one).
+    pub fn shown_sky(&self) -> SkyFrame {
+        self.shown.map_or_else(SkyFrame::default, |s| s.target_sky)
+    }
+
+    /// The sky shown, with the photo's layer and without the crossfade.
+    pub fn photo_sky(&self) -> SkyFrame {
+        self.shown.map_or_else(SkyFrame::default, |s| s.photo_sky)
+    }
+
     /// The local fixed sky, if any ("Personal lighting" shows it).
     pub fn personal_sky(&self) -> Option<SkyFrame> {
         self.local.as_ref().and_then(|l| l.sky.map(|s| s.1))
