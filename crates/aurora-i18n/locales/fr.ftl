@@ -18395,6 +18395,7 @@ distance-bands-points = Points lus
 distance-bands-points-help = La finesse de lecture de l'image, sur une grille. Plus il y a de points, plus les limites suivent la scène.
 distance-bands-inner = Début du plan moyen
 distance-bands-outer = Début de l'arrière-plan
+distance-bands-all = Tout
 distance-bands-near = Premier plan
 distance-bands-mid = Plan moyen
 distance-bands-far = Arrière-plan

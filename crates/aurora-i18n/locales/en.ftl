@@ -18381,6 +18381,7 @@ distance-bands-points = Points read
 distance-bands-points-help = How finely the picture is read, on a grid over it. More points follow the scene more closely.
 distance-bands-inner = Midground starts at
 distance-bands-outer = Background starts at
+distance-bands-all = All
 distance-bands-near = Foreground
 distance-bands-mid = Midground
 distance-bands-far = Background

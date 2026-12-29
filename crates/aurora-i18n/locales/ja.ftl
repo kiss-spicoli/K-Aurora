@@ -18094,6 +18094,7 @@ distance-bands-points = 読み取る点数
 distance-bands-points-help = 画面上の格子で読み取る細かさです。点が多いほどシーンに細かく合います。
 distance-bands-inner = 中景の開始
 distance-bands-outer = 遠景の開始
+distance-bands-all = すべて
 distance-bands-near = 近景
 distance-bands-mid = 中景
 distance-bands-far = 遠景
