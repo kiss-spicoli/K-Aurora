@@ -76,7 +76,7 @@ struct Active {
     camera: crate::camera::Camera,
     /// The region the camera kept is placed in.
     region: Option<aurora_net::RegionHandle>,
-    time_of_day: f32,
+    time_of_day: u8,
     /// The Reference was on at Start.
     started_on: bool,
     /// A teleport given up on is still under way.
@@ -501,7 +501,7 @@ impl App {
         let scenes = active.run.items().len();
         let scene = (active.run.scene() + 1).min(scenes);
         let mut stop = false;
-        egui::Area::new(egui::Id::new("test_run_sign"))
+        egui::Area::new(egui::Id::unique("test_run_sign"))
             .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 48.0))
             .order(egui::Order::Foreground)
             .show(ctx, |ui| {
