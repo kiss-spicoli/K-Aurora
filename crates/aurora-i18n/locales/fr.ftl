@@ -19058,6 +19058,7 @@ standin-dress-me-word = Les tenues qui sont vous commencent par
 standin-dress-shut = Sa tenue enregistrée ne s’ouvre pas pour le moment : elle ne peut pas être modifiée en partie.
 standin-dress-reading = Vos propres tenues sont encore en cours de lecture. Réessayez dans un instant.
 standin-dress-no-me = Aucune tenue qui soit vous n’est connue. Portez-en une en entier, puis réessayez.
+standin-dress-unread = L’une de vos propres tenues n’a pas pu être lue. Le viewer la redemande.
 standin-dress-too-much = C’est plus qu’une doublure ne peut porter.
 standin-dressed-worn = { $name } porte ce que vous portez maintenant.
 standin-menu-release = Quitter

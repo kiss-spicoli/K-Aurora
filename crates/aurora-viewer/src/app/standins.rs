@@ -47,6 +47,9 @@ const QUIET: &[&str] = &[
 /// Stand-ins of the `stress` scenario; the capacity is `MAX_STANDINS`.
 const DEMO_STRESS: usize = 8;
 
+/// How often "Dress like..." asks again for the outfits not read.
+const ME_ASK_SECONDS: f64 = 3.0;
+
 /// What a row of a stand-in's right click menu does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MenuAction {
@@ -161,8 +164,9 @@ pub(super) struct StandInSession {
     goto: Option<(Vec3, bool)>,
     /// The stand-in whose hover height is being set.
     hover: Option<u32>,
-    /// The stand-in "Dress like..." is open for.
-    dress_like: Option<u32>,
+    /// "Dress like...", when open: for whom, the word being typed, and when
+    /// the "Me" outfits were last asked for.
+    dress_like: Option<(u32, String, f64)>,
     /// The camera as it was before adopting.
     pub home: Option<crate::camera::Camera>,
     /// The stand-in the camera is on.
@@ -225,6 +229,7 @@ fn refusal(r: Refusal) -> &'static str {
         Refusal::OutfitLoading => aurora_i18n::tr!("standin-outfit-loading"),
         Refusal::OutfitShut => aurora_i18n::tr!("standin-dress-shut"),
         Refusal::MeReading => aurora_i18n::tr!("standin-dress-reading"),
+        Refusal::MeFailed => aurora_i18n::tr!("standin-dress-unread"),
         Refusal::NoMeOutfit => aurora_i18n::tr!("standin-dress-no-me"),
         Refusal::TooMuch => aurora_i18n::tr!("standin-dress-too-much"),
         Refusal::Full => aurora_i18n::tr!("standin-full"),
@@ -325,6 +330,7 @@ impl App {
             Refusal::OutfitLoading => "not ready: our outfit is still loading".to_owned(),
             Refusal::OutfitShut => format!("the saved outfit of n={n} cannot be opened"),
             Refusal::MeReading => "not ready: our outfits are still being read".to_owned(),
+            Refusal::MeFailed => "a \"Me\" outfit could not be read".to_owned(),
             Refusal::NoMeOutfit => "no \"Me\" outfit is worn or noted".to_owned(),
             Refusal::TooMuch => "too much for one stand-in".to_owned(),
             Refusal::Full => "no room for another stand-in".to_owned(),
@@ -793,8 +799,8 @@ impl App {
                 self.standin_say(aurora_i18n::tr!("standin-dressed", name = name.as_str()));
             }),
             MenuAction::DressLike => {
-                self.standins.dress_like = Some(number);
-                self.standin_read_me_outfits();
+                let word = self.settings.standin_me_word.clone();
+                self.standins.dress_like = Some((number, word, f64::MIN));
                 Ok(())
             }
             MenuAction::Release => {
@@ -1010,17 +1016,25 @@ impl App {
     /// "Dress like...": nothing changes until a choice is picked.
     fn standin_dress_window(&mut self, ctx: &egui::Context, p: &Palette) {
         self.world.set_me_word(&self.settings.standin_me_word);
-        let Some(number) = self.standins.dress_like else {
+        let Some((number, mut word, mut asked)) = self.standins.dress_like.take() else {
             return;
         };
         let Some(name) = self.world.standin_name(number) else {
-            self.standins.dress_like = None;
             return;
         };
         let me = self.world.standin_me_outfit(number);
+        // (a read can fail or find the queue full: asked again, slowly)
+        let now = ctx.input(|i| i.time);
+        if now - asked >= ME_ASK_SECONDS {
+            self.standin_read_me_outfits();
+            asked = now;
+        }
+        if matches!(me, Err(Refusal::MeReading | Refusal::MeFailed)) {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(ME_ASK_SECONDS));
+        }
         let (mut worn, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
-        let mut word = self.settings.standin_me_word.clone();
-        let (mut typed, mut entered) = (false, false);
+        let typed_already = word != self.settings.standin_me_word;
+        let mut entered = false;
         egui::Area::new(egui::Id::unique("standin_dress_like"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -1036,7 +1050,8 @@ impl App {
                             ui.label(refusal(*r));
                         }
                     }
-                    ui.add_enabled_ui(me.is_ok(), |ui| {
+                    // (not before what it would keep is shown for the word typed)
+                    ui.add_enabled_ui(me.is_ok() && !typed_already, |ui| {
                         worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-worn")).clicked();
                     });
                     ui.separator();
@@ -1044,31 +1059,27 @@ impl App {
                     let field = widgets::text_field(ui, true, &mut word, |b, _| {
                         egui::TextEdit::singleline(b).desired_width(f32::INFINITY).char_limit(32)
                     });
-                    typed = field.changed();
                     entered = field.lost_focus();
                     cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();
                 });
             });
-        if typed {
-            self.settings.standin_me_word = word;
-        }
-        if entered {
+        // Cancel leaves everything as it was, the word too
+        if entered && !cancel && word != self.settings.standin_me_word {
+            self.settings.standin_me_word = word.clone();
             self.settings.save();
-            self.standin_read_me_outfits();
+            asked = f64::MIN;
         }
         if worn {
             self.standin_load();
             match self.world.dress_standin_in_worn(number) {
-                Ok(()) => {
-                    self.standin_say(aurora_i18n::tr!("standin-dressed-worn", name = name.as_str()));
-                    self.standin_save();
-                }
+                Ok(()) => self.standin_say(aurora_i18n::tr!("standin-dressed-worn", name = name.as_str())),
                 Err(r) => self.standin_say(refusal(r)),
             }
+            // (one that cannot be drawn here has its outfit all the same)
+            self.standin_save();
         }
-        if worn || cancel {
-            self.standins.dress_like = None;
-            self.settings.save();
+        if !worn && !cancel {
+            self.standins.dress_like = Some((number, word, asked));
         }
     }
 

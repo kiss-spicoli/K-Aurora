@@ -18721,6 +18721,7 @@ standin-dress-me-word = 自分自身の服装の名前の先頭
 standin-dress-shut = 保存された服装が今は開けないため、一部だけを変えることはできません。
 standin-dress-reading = 自分自身の服装を読み込み中です。少し待ってからもう一度お試しください。
 standin-dress-no-me = 自分自身の服装が分かりません。そのうちの一つをすべて装着してから、もう一度お試しください。
+standin-dress-unread = 自分自身の服装の一つを読み込めませんでした。ビューアーが再度取得しています。
 standin-dress-too-much = 一人の代役が身につけられる量を超えています。
 standin-dressed-worn = { $name }に今の自分の服装を着せました。
 standin-menu-release = 操作を終了

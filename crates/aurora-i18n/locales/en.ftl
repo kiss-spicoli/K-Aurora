@@ -19043,6 +19043,7 @@ standin-dress-me-word = The outfits that are you begin with
 standin-dress-shut = Its saved outfit cannot be opened now, so it cannot be changed in part.
 standin-dress-reading = Your own outfits are still being read. Try again in a moment.
 standin-dress-no-me = No outfit that is you is known. Wear one of them whole, then try again.
+standin-dress-unread = One of your own outfits could not be read. The viewer is asking for it again.
 standin-dress-too-much = That is more than one stand-in can wear.
 standin-dressed-worn = { $name } wears what you wear now.
 standin-menu-release = Release

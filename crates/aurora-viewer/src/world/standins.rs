@@ -208,6 +208,8 @@ pub enum Refusal {
     OutfitShut,
     /// Our "Me" outfits are not all read yet.
     MeReading,
+    /// A "Me" outfit could not be read, and no other serves.
+    MeFailed,
     /// We wear no "Me" outfit whole, and none is noted on it.
     NoMeOutfit,
     /// More than a stand-in can wear.
@@ -802,7 +804,11 @@ impl World {
         };
         let number = self.standins.last_number + 1;
         let id = self.standin_uuid(number);
-        let me = self.worn_me_outfit();
+        // one made while adopted is a copy of that one, not of us
+        let me = match self.standins.adopted.and_then(|n| self.standins.position_of(n)) {
+            Some(index) => self.standins.list[index].me,
+            None => self.worn_me_outfit(),
+        };
         self.standins.list.push(StandIn {
             number,
             id,

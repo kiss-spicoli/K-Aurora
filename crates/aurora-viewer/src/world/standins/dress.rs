@@ -28,7 +28,7 @@ impl World {
 
     fn me_outfits(&self) -> impl Iterator<Item = &Folder> {
         let inv = &self.inventory;
-        inv.folders.values().filter(|f| {
+        inv.folders.values().filter(move |f| {
             !f.library
                 && f.info.type_default == appearance::FT_OUTFIT
                 && outfit_folders::container(inv, f.info.parent)
@@ -80,12 +80,22 @@ impl World {
         if standin.outfit.is_none() || !self.own_outfit_whole() {
             return Err(Refusal::OutfitLoading);
         }
-        if self.me_outfits().any(|f| f.state != FetchState::Fetched) {
+        // one that failed to be read does not stand in the way of another
+        if self
+            .me_outfits()
+            .any(|f| matches!(f.state, FetchState::Unknown | FetchState::Fetching))
+        {
             return Err(Refusal::MeReading);
         }
-        let id = self.current_me_outfit(standin.me).ok_or(Refusal::NoMeOutfit)?;
-        let name = self.inventory.folders.get(&id).map(|f| f.info.name.clone()).unwrap_or_default();
-        Ok((id, name))
+        let found = self
+            .current_me_outfit(standin.me)
+            .and_then(|id| self.inventory.folders.get(&id))
+            .filter(|f| f.state == FetchState::Fetched);
+        match found {
+            Some(f) => Ok((f.info.id, f.info.name.clone())),
+            None if self.me_outfits().any(|f| f.state == FetchState::Failed) => Err(Refusal::MeFailed),
+            None => Err(Refusal::NoMeOutfit),
+        }
     }
 
     /// "What you wear now": it keeps its shape and its "Me" outfit's
@@ -109,9 +119,9 @@ impl World {
             bakes: ours.bakes.clone(),
             generation: ours.generation,
         };
-        self.put_on(index, Arc::new(dressed))?;
+        // (kept with the outfit, which is on even when it cannot be drawn here)
         self.standins.list[index].me = Some(me);
-        Ok(())
+        self.put_on(index, Arc::new(dressed))
     }
 }
 
@@ -158,12 +168,17 @@ mod tests {
 
     /// A "Me" outfit under My Outfits holding a link to the hat.
     fn me_outfit(w: &mut World, state: FetchState) -> Uuid {
-        let (root, my, me, link) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3), Uuid::from_u128(4));
+        named_me_outfit(w, state, "Me", 3)
+    }
+
+    fn named_me_outfit(w: &mut World, state: FetchState, name: &str, at: u128) -> Uuid {
+        let (root, my) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let (me, link) = (Uuid::from_u128(at), Uuid::from_u128(at + 1));
         w.inventory.root = root;
         for (id, parent, name, kind) in [
             (root, Uuid::nil(), "My Inventory", 8),
             (my, root, "My Outfits", appearance::FT_MY_OUTFITS),
-            (me, my, "Me", appearance::FT_OUTFIT),
+            (me, my, name, appearance::FT_OUTFIT),
         ] {
             w.inventory.folders.insert(
                 id,
@@ -267,6 +282,61 @@ mod tests {
         me_outfit(&mut w, FetchState::Fetched);
         assert_eq!(w.dress_standin_in_worn(n), Err(Refusal::NoMeOutfit), "not worn");
         assert_eq!(items(&w, n), before);
+    }
+
+    #[test]
+    fn two_me_outfits_that_fit_leave_it_to_the_noted_one() {
+        let (mut w, n, me) = made_as_me();
+        named_me_outfit(&mut w, FetchState::Fetched, "me - again", 13);
+        assert_eq!(w.standin_me_outfit(n).map(|(id, _)| id), Ok(me));
+    }
+
+    #[test]
+    fn one_that_failed_to_be_read_does_not_stand_in_the_way() {
+        let (mut w, n, me) = made_as_me();
+        let other = named_me_outfit(&mut w, FetchState::Failed, "me - other", 13);
+        assert_eq!(w.standin_me_outfit(n).map(|(id, _)| id), Ok(me));
+        w.inventory.folders.get_mut(&me).expect("me").state = FetchState::Failed;
+        assert_eq!(w.standin_me_outfit(n), Err(Refusal::MeFailed));
+        w.inventory.folders.get_mut(&other).expect("other").state = FetchState::Fetching;
+        assert_eq!(w.standin_me_outfit(n), Err(Refusal::MeReading));
+    }
+
+    #[test]
+    fn its_body_stays_its_own() {
+        let (mut w, n, _) = made_as_me();
+        let index = w.standins.position_of(n).expect("listed");
+        let before = w.standins.list[index].outfit.clone().expect("dressed");
+        wear(&mut w, SCARF, SCARF_ITEM);
+        w.dress_standin_in_worn(n).expect("dressed");
+        let after = w.standins.list[index].outfit.clone().expect("dressed");
+        assert_eq!(
+            (&after.params, after.half, after.hover),
+            (&before.params, before.half, before.hover)
+        );
+        assert_eq!(after.generation, before.generation + 1);
+        assert_ne!(after.id, before.id);
+    }
+
+    #[test]
+    fn a_new_one_made_while_adopted_takes_the_adopted_ones_note() {
+        let (mut w, n, me) = made_as_me();
+        take_off(&mut w, crate::world::standins::tests::HAT);
+        w.adopt_standin(n).expect("adopted");
+        let new = w.new_standin(false).expect("made");
+        let index = w.standins.position_of(new).expect("listed");
+        assert_eq!(w.standins.list[index].me, Some(me));
+    }
+
+    #[test]
+    fn the_note_is_kept_with_the_stand_in() {
+        let (w, _, me) = made_as_me();
+        let saved = w.saved_standins();
+        assert_eq!(saved.standins[0].me, Some(me));
+        let mut old = serde_json::to_value(&saved).expect("written");
+        old["standins"][0].as_object_mut().expect("entry").remove("me");
+        let old: store::Saved = serde_json::from_value(old).expect("read");
+        assert_eq!(old.standins[0].me, None);
     }
 
     #[test]
