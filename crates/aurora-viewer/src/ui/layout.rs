@@ -516,7 +516,88 @@ fn partial_outside(ctx: &egui::Context, id: Id) -> bool {
 }
 
 pub(crate) fn edges_for(ctx: &egui::Context, id: Id) -> Edges {
-    if partial_outside(ctx, id) { Edges::OPEN } else { window_edges(ctx) }
+    if arrival_of(ctx, id).is_some_and(|a| a.on) {
+        Edges {
+            left: true,
+            right: true,
+            bottom: true,
+        }
+    } else if partial_outside(ctx, id) {
+        Edges::OPEN
+    } else {
+        window_edges(ctx)
+    }
+}
+
+/// A window arrives: opened by a press, by a preset or at a start, or the
+/// viewer changed size around one that was whole in it. Until its size has
+/// settled every edge stops it, so it stands wholly in the viewer if it
+/// fits, else with its title bar. After that the user's edges hold again.
+#[derive(Clone, Copy)]
+struct Arrival {
+    /// The frame the window was last open in.
+    seen: u64,
+    on: bool,
+    /// Its recorded place was not whole in its viewer: the anchor is made
+    /// anew from where it comes to stand.
+    repair: bool,
+    /// Its size the frame before, `ZERO` before it is measured.
+    size: Vec2,
+}
+
+fn arrival_id(id: Id) -> Id {
+    id.with("arrival")
+}
+
+fn arrival_of(ctx: &egui::Context, id: Id) -> Option<Arrival> {
+    ctx.data(|d| d.get_temp::<Arrival>(arrival_id(id)))
+}
+
+fn root_frame(ctx: &egui::Context) -> u64 {
+    ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT)
+}
+
+/// Window `id` is about to be shown: ask before its `slot`.
+pub(crate) fn arrival(ctx: &egui::Context, id: Id) {
+    let frame = root_frame(ctx);
+    let screen = ctx.content_rect();
+    let room = move_area(ctx);
+    if !usable(screen) {
+        return;
+    }
+    let recorded = windows(ctx, |w| w.placed.get(&id.value()).copied());
+    let whole = recorded.map(|p| p.room.unwrap_or(p.screen).expand(0.5).contains_rect(p.rect));
+    let moved = recorded.is_some_and(|p| p.screen != screen || p.room != Some(room));
+    let mut now = match arrival_of(ctx, id).filter(|a| frame <= a.seen + 1) {
+        None => Arrival {
+            seen: frame,
+            on: true,
+            repair: whole == Some(false),
+            size: Vec2::ZERO,
+        },
+        Some(a) => a,
+    };
+    if !now.on && moved && whole == Some(true) {
+        now.on = true;
+        now.repair = false;
+        now.size = Vec2::ZERO;
+    }
+    now.seen = frame;
+    ctx.data_mut(|d| d.insert_temp(arrival_id(id), now));
+}
+
+/// Window `id` is open but not drawn this frame: it does not arrive again
+/// when it is.
+pub(crate) fn arrival_held(ctx: &egui::Context, id: Id) {
+    if let Some(mut now) = arrival_of(ctx, id) {
+        now.seen = root_frame(ctx);
+        ctx.data_mut(|d| d.insert_temp(arrival_id(id), now));
+    }
+}
+
+/// Window `id` is closed: its next opening is an arrival.
+pub(crate) fn departed(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|d| d.remove::<Arrival>(arrival_id(id)));
 }
 
 /// The rect a window of `size` is kept in (`egui::Window::constrain_to`):
@@ -961,6 +1042,14 @@ impl Slot {
         let screen = ctx.content_rect();
         let room = move_area(ctx);
         let partial_outside = partial_outside(ctx, self.id);
+        let arriving = arrival_of(ctx, self.id).filter(|a| a.on);
+        let repair = self.sized && arriving.is_some_and(|a| a.repair);
+        if let Some(mut now) = arriving {
+            let dragged = ctx.dragged_id() == Some(self.id.with("move"));
+            now.on = !(dragged || self.sized && now.size == rect.size());
+            now.size = if self.sized { rect.size() } else { Vec2::ZERO };
+            ctx.data_mut(|d| d.insert_temp(arrival_id(self.id), now));
+        }
         windows(ctx, |w| {
             let key = self.id.value();
             let recorded = w.placed.get(&key).copied();
@@ -974,6 +1063,7 @@ impl Slot {
                 _ => rect,
             };
             let anchor = recorded
+                .filter(|_| !repair)
                 .and_then(|old| {
                     old.anchor.map(|anchor| {
                         // Content growth and collapse change the window's own
@@ -1088,6 +1178,9 @@ pub(crate) fn resizing(ctx: &egui::Context, p: &Palette, id: Id, rect: Rect, edg
     }
     rect
 }
+
+#[cfg(test)]
+mod arrival_tests;
 
 #[cfg(test)]
 mod tests {

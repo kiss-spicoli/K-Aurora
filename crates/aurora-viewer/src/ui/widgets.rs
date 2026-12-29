@@ -1316,7 +1316,13 @@ impl<'a> Floater<'a> {
             super::layout::drop_stale_reset(ctx, window_id);
         }
         let stays_outside = *open && outside && !super::layout::reset_pending(ctx, window_id);
+        if !*open {
+            super::layout::departed(ctx, window_id);
+        }
         if hidden && !stays_outside {
+            if *open {
+                super::layout::arrival_held(ctx, window_id);
+            }
             // its toolbar button still closes it with the interface hidden,
             // as it does the windows it toggles itself
             if close_asked(ctx, self.id) {
@@ -1625,6 +1631,7 @@ impl<'a> Floater<'a> {
         }
         // the viewer window changed size: the floater follows its edges;
         // a placement asked this frame and a resize in progress come after
+        super::layout::arrival(ctx, window_id);
         let slot = super::layout::slot(ctx, window_id);
         if opening.is_some() || return_pos.is_some() {
             super::layout::reanchor(ctx, window_id);
