@@ -49,6 +49,9 @@ pub struct SavedStandIn {
     /// A hover height of its own (m).
     #[serde(default)]
     pub hover: Option<f32>,
+    /// The "Me" outfit last noted on it (`dress.rs`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub me: Option<uuid::Uuid>,
     /// The pose it holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub held: Option<super::held::HeldPose>,

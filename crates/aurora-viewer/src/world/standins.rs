@@ -30,6 +30,7 @@ use crate::agent::{AgentState, MoveInput};
 use crate::own_motion::{ANIM_FLY, ANIM_HOVER, ANIM_RUN, ANIM_STAND, ANIM_WALK};
 
 pub mod backup;
+pub mod dress;
 pub mod held;
 pub mod outfits;
 pub mod store;
@@ -107,6 +108,8 @@ pub struct StandIn {
     region: RegionHandle,
     /// What it wears; taken from the avatar it was made from.
     outfit: Option<Arc<Outfit>>,
+    /// Which of our "Me" outfits we wore when it was last made like us.
+    me: Option<Uuid>,
     /// Its kept outfit, which would not open: still the one the file names,
     /// and what it has on meanwhile is not written.
     locked: Option<Uuid>,
@@ -158,6 +161,8 @@ pub struct StandIns {
     last_number: u32,
     /// Those kept on disk have been brought in (or there is no file).
     loaded: bool,
+    /// The word a "Me" outfit's name begins with; empty for the usual one.
+    me_word: String,
     /// They are being read: none is made meanwhile, which could take the
     /// number of a kept one.
     loading: bool,
@@ -199,6 +204,14 @@ pub enum Refusal {
     Loading,
     /// What we wear is still coming, so it cannot be copied yet.
     OutfitLoading,
+    /// Its saved outfit cannot be opened, so it cannot be changed in part.
+    OutfitShut,
+    /// Our "Me" outfits are not all read yet.
+    MeReading,
+    /// We wear no "Me" outfit whole, and none is noted on it.
+    NoMeOutfit,
+    /// More than a stand-in can wear.
+    TooMuch,
     Full,
     NoSuchStandIn,
     /// It waits in another region, or is not drawn yet.
@@ -579,7 +592,7 @@ impl World {
         }))
     }
 
-    /// Dress it as we are now (what the right-click menu's "Dress as me"
+    /// Dress it as we are now (what the right-click menu's "Make like me"
     /// does).
     pub fn dress_standin_as_me(&mut self, number: u32) -> Result<(), Refusal> {
         let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
@@ -588,9 +601,18 @@ impl World {
             return Err(Refusal::OutfitLoading);
         }
         let outfit = self.capture_outfit(generation).ok_or(Refusal::NotReady)?;
+        self.put_on(index, outfit)?;
+        if let Some(me) = self.worn_me_outfit() {
+            self.standins.list[index].me = Some(me);
+        }
+        Ok(())
+    }
+
+    /// Give the stand-in at `index` this outfit and draw it in it.
+    fn put_on(&mut self, index: usize, outfit: Arc<Outfit>) -> Result<(), Refusal> {
         // a taller or shorter body: its root rises or falls to keep the feet
         let rise = outfit.half - self.half_of(index);
-        if self.standins.adopted == Some(number) {
+        if self.standins.adopted == Some(self.standins.list[index].number) {
             self.agent.position.z += rise;
             self.agent.server_pos.z += rise;
         } else {
@@ -721,10 +743,12 @@ impl World {
             return Err(Refusal::OutfitLoading);
         }
         let (held, locked) = (self.standins.list[index].held.clone(), self.standins.list[index].locked);
+        let me = self.standins.list[index].me;
         let new = self.insert_standin(slot, copy, follows, false, outfit)?;
         if let Some(copy) = self.standins.list.last_mut() {
             copy.held = held;
             copy.locked = locked;
+            copy.me = me;
         }
         if let Some(name) = name {
             // "Rose-2", "Rose-3"…, cut so that the whole stays a name
@@ -778,6 +802,7 @@ impl World {
         };
         let number = self.standins.last_number + 1;
         let id = self.standin_uuid(number);
+        let me = self.worn_me_outfit();
         self.standins.list.push(StandIn {
             number,
             id,
@@ -786,6 +811,7 @@ impl World {
             agent,
             region,
             outfit,
+            me,
             locked: None,
             hover: None,
             unsettled: true,
@@ -1214,6 +1240,7 @@ impl World {
                 agent,
                 region: kept.region,
                 outfit: worn,
+                me: kept.me,
                 locked,
                 hover: kept.hover.filter(|h| h.is_finite()),
                 unsettled: false,
@@ -1279,6 +1306,7 @@ impl World {
                     view: s.view,
                     outfit: s.locked.or_else(|| s.outfit.as_ref().map(|o| o.id)),
                     hover: s.hover,
+                    me: s.me,
                 }
             })
             .collect();
@@ -1455,11 +1483,11 @@ mod tests {
 
     use super::*;
 
-    const HAT: u32 = 70_001;
+    pub(super) const HAT: u32 = 70_001;
     const MANY: usize = 8;
 
     /// The demo's avatar with a hat, arrived.
-    fn world() -> World {
+    pub(super) fn world() -> World {
         let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let me = Uuid::from_u128(0xA0E0_A6E1_0000_0000_0000_0000_0000_0001);
         world.agent_id = me;
@@ -1702,6 +1730,7 @@ mod tests {
                 agent: AgentState::default(),
                 region,
                 outfit: None,
+                me: None,
                 locked: None,
                 hover: None,
                 unsettled: false,

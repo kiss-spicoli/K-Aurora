@@ -54,6 +54,7 @@ enum MenuAction {
     Rename,
     Duplicate,
     Dress,
+    DressLike,
     Release,
     Hide(bool),
     Follow(bool),
@@ -160,6 +161,8 @@ pub(super) struct StandInSession {
     goto: Option<(Vec3, bool)>,
     /// The stand-in whose hover height is being set.
     hover: Option<u32>,
+    /// The stand-in "Dress like..." is open for.
+    dress_like: Option<u32>,
     /// The camera as it was before adopting.
     pub home: Option<crate::camera::Camera>,
     /// The stand-in the camera is on.
@@ -220,6 +223,10 @@ fn refusal(r: Refusal) -> &'static str {
         Refusal::NotReady => aurora_i18n::tr!("standin-not-ready"),
         Refusal::Loading => aurora_i18n::tr!("standin-loading"),
         Refusal::OutfitLoading => aurora_i18n::tr!("standin-outfit-loading"),
+        Refusal::OutfitShut => aurora_i18n::tr!("standin-dress-shut"),
+        Refusal::MeReading => aurora_i18n::tr!("standin-dress-reading"),
+        Refusal::NoMeOutfit => aurora_i18n::tr!("standin-dress-no-me"),
+        Refusal::TooMuch => aurora_i18n::tr!("standin-dress-too-much"),
         Refusal::Full => aurora_i18n::tr!("standin-full"),
         Refusal::NoSuchStandIn => aurora_i18n::tr!("standin-unknown"),
         Refusal::NotHere => aurora_i18n::tr!("standin-not-here"),
@@ -316,6 +323,10 @@ impl App {
             Refusal::NotReady => "not ready: our avatar is not drawn yet".to_owned(),
             Refusal::Loading => "not ready: the kept stand-ins are being read".to_owned(),
             Refusal::OutfitLoading => "not ready: our outfit is still loading".to_owned(),
+            Refusal::OutfitShut => format!("the saved outfit of n={n} cannot be opened"),
+            Refusal::MeReading => "not ready: our outfits are still being read".to_owned(),
+            Refusal::NoMeOutfit => "no \"Me\" outfit is worn or noted".to_owned(),
+            Refusal::TooMuch => "too much for one stand-in".to_owned(),
             Refusal::Full => "no room for another stand-in".to_owned(),
             Refusal::NotHere => format!("stand-in n={n} is in another region"),
             Refusal::BadName => "bad name: one word, not a number".to_owned(),
@@ -755,6 +766,8 @@ impl App {
         };
         self.context_menu = None;
         self.standins.menu = Some((number, self.cursor_pos));
+        // (read by the time one of them is asked for)
+        self.standin_read_me_outfits();
         true
     }
 
@@ -779,6 +792,11 @@ impl App {
                 let name = self.world.standin_name(number).unwrap_or_default();
                 self.standin_say(aurora_i18n::tr!("standin-dressed", name = name.as_str()));
             }),
+            MenuAction::DressLike => {
+                self.standins.dress_like = Some(number);
+                self.standin_read_me_outfits();
+                Ok(())
+            }
             MenuAction::Release => {
                 self.release_standin();
                 Ok(())
@@ -979,6 +997,79 @@ impl App {
         self.standin_menu_window(ctx, p);
         self.standin_rename_window(ctx, p);
         self.standin_hover_window(ctx, p);
+        self.standin_dress_window(ctx, p);
+    }
+
+    fn standin_read_me_outfits(&mut self) {
+        self.world.set_me_word(&self.settings.standin_me_word);
+        for command in self.world.fetch_me_outfits() {
+            self.send(command);
+        }
+    }
+
+    /// "Dress like...": nothing changes until a choice is picked.
+    fn standin_dress_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        self.world.set_me_word(&self.settings.standin_me_word);
+        let Some(number) = self.standins.dress_like else {
+            return;
+        };
+        let Some(name) = self.world.standin_name(number) else {
+            self.standins.dress_like = None;
+            return;
+        };
+        let me = self.world.standin_me_outfit(number);
+        let (mut worn, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+        let mut word = self.settings.standin_me_word.clone();
+        let (mut typed, mut entered) = (false, false);
+        egui::Area::new(egui::Id::unique("standin_dress_like"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                widgets::overlay(ui, p, egui::Margin::same(14), |ui| {
+                    ui.set_width(320.0);
+                    ui.label(aurora_i18n::tr!("standin-dress-like-title", name = name.as_str()));
+                    match &me {
+                        Ok((_, outfit)) => {
+                            ui.label(aurora_i18n::tr!("standin-dress-keeps", outfit = outfit.as_str()));
+                        }
+                        Err(r) => {
+                            ui.label(refusal(*r));
+                        }
+                    }
+                    ui.add_enabled_ui(me.is_ok(), |ui| {
+                        worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-worn")).clicked();
+                    });
+                    ui.separator();
+                    ui.label(aurora_i18n::tr!("standin-dress-me-word"));
+                    let field = widgets::text_field(ui, true, &mut word, |b, _| {
+                        egui::TextEdit::singleline(b).desired_width(f32::INFINITY).char_limit(32)
+                    });
+                    typed = field.changed();
+                    entered = field.lost_focus();
+                    cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();
+                });
+            });
+        if typed {
+            self.settings.standin_me_word = word;
+        }
+        if entered {
+            self.settings.save();
+            self.standin_read_me_outfits();
+        }
+        if worn {
+            self.standin_load();
+            match self.world.dress_standin_in_worn(number) {
+                Ok(()) => {
+                    self.standin_say(aurora_i18n::tr!("standin-dressed-worn", name = name.as_str()));
+                    self.standin_save();
+                }
+                Err(r) => self.standin_say(refusal(r)),
+            }
+        }
+        if worn || cancel {
+            self.standins.dress_like = None;
+            self.settings.save();
+        }
     }
 
     /// What stand-ins said lately, over the photo mode's full frame.
@@ -1037,8 +1128,11 @@ impl App {
             if menu::item(ui, p, "copy-filled", aurora_i18n::tr!("standin-menu-duplicate")) {
                 chosen = Some(MenuAction::Duplicate);
             }
-            if menu::item(ui, p, "shirt-filled", aurora_i18n::tr!("standin-menu-dress")) {
+            if menu::item(ui, p, "shirt-filled", aurora_i18n::tr!("standin-menu-make-like-me")) {
                 chosen = Some(MenuAction::Dress);
+            }
+            if menu::item(ui, p, "shirt-filled", aurora_i18n::tr!("standin-menu-dress-like")) {
+                chosen = Some(MenuAction::DressLike);
             }
             if menu::item_if(ui, p, "logout", aurora_i18n::tr!("standin-menu-release"), adopted) {
                 chosen = Some(MenuAction::Release);

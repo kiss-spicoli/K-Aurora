@@ -743,13 +743,7 @@ impl Object {
 
     /// Inventory item an attachment was worn from ("AttachItemID" name-value).
     pub fn attachment_item_id(&self) -> Option<Uuid> {
-        self.name_values.lines().find_map(|line| {
-            let mut it = line.splitn(5, ' ');
-            (it.next() == Some("AttachItemID"))
-                .then(|| it.nth(3))
-                .flatten()
-                .and_then(|v| Uuid::parse_str(v.trim()).ok())
-        })
+        attachment_item_of(&self.name_values)
     }
 
     pub fn group_title(&self) -> Option<String> {
@@ -2796,6 +2790,17 @@ impl ObjectStore {
         (hud_points.contains(&o.attachment_point()) || hud_points.contains(&state.rotate_left(4)))
             && self.parent_of(o).and_then(|parent| self.get(parent)).is_some_and(Object::is_avatar)
     }
+}
+
+/// The item an "AttachItemID" name-value names, among an object's.
+pub(super) fn attachment_item_of(name_values: &str) -> Option<Uuid> {
+    name_values.lines().find_map(|line| {
+        let mut it = line.splitn(5, ' ');
+        (it.next() == Some("AttachItemID"))
+            .then(|| it.nth(3))
+            .flatten()
+            .and_then(|v| Uuid::parse_str(v.trim()).ok())
+    })
 }
 
 #[cfg(test)]

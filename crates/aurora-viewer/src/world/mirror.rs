@@ -39,6 +39,55 @@ impl AvatarParts {
     pub(super) fn body_height(&self) -> f32 {
         self.0.first().map_or(0.0, |root| root.update.scale.z)
     }
+
+    #[cfg(test)]
+    pub(super) fn worn_items(&self) -> Vec<Uuid> {
+        self.0
+            .iter()
+            .filter_map(|part| objects::attachment_item_of(&part.update.name_values))
+            .collect()
+    }
+
+    /// This avatar in other clothes: its body, of what it wears only the
+    /// things worn from an item of `keep`, and then `other`'s things, one
+    /// there already not twice. The skin painted on the body is `other`'s.
+    pub(super) fn dressed_with(&self, keep: &std::collections::HashSet<Uuid>, other: &AvatarParts) -> AvatarParts {
+        let mut parts: Vec<Part> = self.0.first().cloned().into_iter().collect();
+        if let (Some(body), Some(theirs)) = (parts.first_mut(), other.0.first()) {
+            body.update.texture_entry = theirs.update.texture_entry.clone();
+            body.still = theirs.still.clone();
+        }
+        let mut items = std::collections::HashSet::new();
+        let mut sources = std::collections::HashSet::new();
+        self.add_worn(&mut parts, |part| {
+            let item = objects::attachment_item_of(&part.update.name_values);
+            item.is_some_and(|item| keep.contains(&item) && items.insert(item)) && sources.insert(part.source)
+        });
+        other.add_worn(&mut parts, |part| {
+            // (one worn from no item has only its own id to be known by)
+            let item = objects::attachment_item_of(&part.update.name_values);
+            item.is_none_or(|item| items.insert(item)) && sources.insert(part.source)
+        });
+        AvatarParts(parts)
+    }
+
+    /// Put onto `parts` the worn things `take` wants, each with all of it.
+    fn add_worn(&self, parts: &mut Vec<Part>, mut take: impl FnMut(&Part) -> bool) {
+        // the place each of ours has in `parts`
+        let mut places = HashMap::from([(0, 0)]);
+        for (i, part) in self.0.iter().enumerate().skip(1) {
+            let Some(parent) = part.parent else { continue };
+            if parent == 0 && !take(part) {
+                continue;
+            }
+            let Some(&place) = places.get(&parent) else { continue };
+            places.insert(i, parts.len());
+            parts.push(Part {
+                parent: Some(place),
+                ..part.clone()
+            });
+        }
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]

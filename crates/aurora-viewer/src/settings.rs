@@ -776,6 +776,8 @@ pub struct Settings {
     /// a notice. Aurora only: the Legacy Viewer checks at launch.
     pub update_check_interval: crate::updater::Interval,
     pub ignored_update: String,
+    /// "Dress like...": what the name of an outfit that is us begins with.
+    pub standin_me_word: String,
     /// When this installation first saw the minimum supported version that
     /// is above it: its grace period to sign in counts from there (#3014).
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -3121,6 +3123,7 @@ impl Default for Settings {
             update_check_interval: crate::updater::Interval::default(),
             update_channel: aurora_updater::feed::Channel::Stable,
             ignored_update: String::new(),
+            standin_me_word: crate::world::standins::dress::ME_WORD.to_owned(),
             update_grace: None,
             area_search: Default::default(),
             crash_reports: CrashReports::Ask,
