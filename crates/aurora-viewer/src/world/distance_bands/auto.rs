@@ -30,6 +30,8 @@ const EASE: f32 = 0.45;
 const EASE_FASTEST: f32 = std::f32::consts::LN_2;
 /// A camera that moved this far in one frame has jumped: nothing to keep calm.
 const JUMP: f32 = 10.0;
+/// Metres within which the camera counts as still where it came to rest.
+const REST: f32 = 0.05;
 /// A subject farther than this is part of a landscape: the scene decides Mid.
 const LANDSCAPE: f32 = 20.0;
 /// From `LANDSCAPE` to this many times it, the subject's distances give way to
@@ -312,6 +314,8 @@ pub struct Finder {
     /// Readings in a row that are of the other kind than the target.
     other_kind: u8,
     camera: Option<Vec3>,
+    /// Where a restored Scene left the camera (`forget`).
+    rest: Option<Vec3>,
     /// Seconds until the next reading is asked for.
     wait: f32,
     snap: bool,
@@ -337,16 +341,32 @@ impl Finder {
         self.subject
     }
 
+    /// Drops what was read before: the readings and what they leave standing.
+    fn clear(&mut self) {
+        self.history.clear();
+        self.middle.clear();
+        (self.kept_scene, self.kept_far) = (None, None);
+        self.snap = true;
+        self.wait = 0.0;
+    }
+
+    /// A restored Scene has the same distances from wherever it was restored:
+    /// `at` is where the camera came to rest, and until it moves on only
+    /// readings made there count.
+    pub fn forget(&mut self, at: Vec3) {
+        self.clear();
+        (self.camera, self.rest) = (Some(at), Some(at));
+    }
+
     /// Once a frame: eases the distances, and says how many points a side to
     /// read this frame (0: none). `held` (a photo, a film, the loading screen)
     /// leaves everything where it is.
     pub fn step(&mut self, camera: Vec3, dt: f32, points: u32, held: bool) -> u32 {
+        if self.rest.is_some_and(|r| r.distance(camera) > REST) {
+            self.rest = None;
+        }
         if self.camera.replace(camera).is_some_and(|c| c.distance(camera) > JUMP) {
-            self.history.clear();
-            self.middle.clear();
-            (self.kept_scene, self.kept_far) = (None, None);
-            self.snap = true;
-            self.wait = 0.0;
+            self.clear();
         }
         if held {
             return 0;
@@ -383,7 +403,7 @@ impl Finder {
         draw_distance: f32,
         rule: (f32, f32),
     ) {
-        if self.camera.is_some_and(|c| c.distance(from) > JUMP) {
+        if self.camera.is_some_and(|c| c.distance(from) > JUMP) || self.rest.is_some_and(|r| r.distance(from) > REST) {
             return;
         }
         if readings.len() != self.history.len() {
@@ -671,6 +691,26 @@ mod tests {
         }
         let now = f.edges().expect("read");
         assert!(holds_the_subject(now, 8.7), "{now:?}");
+    }
+
+    #[test]
+    fn a_forgotten_past_leaves_the_same_edges() {
+        let scene = solid(&[(8, 2.0), (8, 20.0), (9, 60.0)]);
+        let edges_after = |past: Vec<Reading>, from: Vec3| {
+            let mut f = Finder::default();
+            f.step(from, 0.1, 25, false);
+            for _ in 0..8 {
+                f.take(past.clone(), None, None, from, 256.0, RULE);
+            }
+            f.forget(Vec3::ZERO);
+            // (a reading made on the way there is left)
+            f.take(past, None, None, from, 256.0, RULE);
+            f.take(scene.clone(), None, None, Vec3::ZERO, 256.0, RULE);
+            f.edges().expect("read")
+        };
+        let near = edges_after(solid(&[(25, 3.0)]), Vec3::new(3.0, 0.0, 0.0));
+        let far = edges_after(solid(&[(12, 4.0), (13, 30.0)]), Vec3::new(8.0, 0.0, 0.0));
+        assert_eq!(near, far);
     }
 
     #[test]

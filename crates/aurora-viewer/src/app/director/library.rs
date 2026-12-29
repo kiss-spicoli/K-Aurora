@@ -695,9 +695,7 @@ impl App {
     /// ones it read back since, made textures for the timeline (never a
     /// wait on the GPU: they come a few frames later).
     pub(super) fn director_thumbnails(&mut self, renderer: &mut Renderer) {
-        if !self.pictures_wait
-            && let Some(tag) = self.director.library.thumb_request.take()
-        {
+        if let Some(tag) = self.director.library.thumb_request.take() {
             renderer.thumbnail_request = Some(tag);
         }
         if renderer.thumbnails.is_empty() {

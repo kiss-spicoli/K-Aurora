@@ -1367,6 +1367,8 @@ pub struct App {
     band_finder: crate::world::distance_bands::auto::Finder,
     /// The point `bands focus` set in the demo.
     demo_band_focus: Option<Vec3>,
+    /// A Scene was restored: the finder forgets once the camera is there.
+    band_forget: bool,
     map_tiles: ui::map_tiles::MapTiles,
     /// Far terrain while it is on (app/far_terrain.rs).
     far_terrain: Option<Box<crate::far_terrain::FarTerrain>>,
@@ -2980,6 +2982,7 @@ impl App {
             demo_bands: crate::world::distance_bands::demo_bands(),
             band_finder: Default::default(),
             demo_band_focus: None,
+            band_forget: false,
             map_tiles: ui::map_tiles::MapTiles::new(),
             far_terrain: None,
             far_limits: None,
@@ -16106,10 +16109,15 @@ impl App {
         let read_back = gfx.renderer.take_depth_grid();
         // (and while "Personal lighting" tells the distances)
         let tells = self.panels.personal_lighting && bands.from_scene && !bands.manual_edges;
+        if self.band_forget && !self.camera.gliding() {
+            self.band_forget = false;
+            self.band_finder.forget(self.camera.position);
+        }
         let depth_grid = if bands.reads_scene() || tells {
             // (a photo in parts, a 360° snapshot, a film: not "Freeze the
             // world", where the camera flies on and the edges go with it)
-            let held = self.capture_360.capturing()
+            let held = still
+                || self.capture_360.capturing()
                 || photo_job.is_some()
                 || self.director_film_job().is_some()
                 || self.director.recording.is_some()
@@ -16888,18 +16896,25 @@ impl App {
         // it (an item's, an abuse report's, a loading screen's, a thumbnail):
         // while one is asked for the colours are off, and it is taken once
         // the anti-aliasing's history has let go of them
-        let asked = self.want_scene_capture
-            || self.inventory_images.capture.is_some()
-            || self.report_abuse.capture_at.is_some()
-            || self.director.thumbnail_wanted();
+        // (the Director's thumbnails are of a passing moment: no waiting for
+        // those, the colours are off for as long as it is open)
+        let director = self.panels.director || self.director.thumbnail_wanted();
+        let asked = self.inventory_images.capture.is_some() || (self.report_abuse.open && self.report_abuse.capture_at.is_some());
         let colored = fp.bands.as_ref().is_some_and(|b| b.show);
         self.picture_bare_frames = if asked && colored {
             self.picture_bare_frames.saturating_add(1)
         } else {
             0
         };
-        self.pictures_wait = colored && self.picture_bare_frames <= PICTURE_BARE_FRAMES;
-        if asked && let Some(bands) = &mut fp.bands {
+        self.pictures_wait = colored && !director && self.picture_bare_frames <= PICTURE_BARE_FRAMES;
+        // (a loading screen's picture is asked as the world goes: with the
+        // colours on there is none, and the last one stays)
+        if colored && !director {
+            self.want_scene_capture = false;
+        }
+        if (asked || director)
+            && let Some(bands) = &mut fp.bands
+        {
             bands.show = false;
         }
         if !self.pictures_wait {
@@ -17512,7 +17527,6 @@ impl App {
             }
         }
         if self.want_scene_capture
-            && !self.pictures_wait
             && !self.scene_capture_pending
             && self.inventory_images.capturing.is_none()
             && !self.inventory_images.staged

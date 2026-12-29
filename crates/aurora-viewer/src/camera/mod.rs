@@ -2154,6 +2154,11 @@ impl Camera {
     }
 
     /// Back to the default view without animation (login, teleport).
+    /// On the way to a new view (the glide between two).
+    pub fn gliding(&self) -> bool {
+        self.anim.is_some()
+    }
+
     pub fn snap(&mut self) {
         self.initialized = false;
         self.anim = None;
