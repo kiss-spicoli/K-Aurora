@@ -18371,6 +18371,7 @@ distance-bands-rays-help = Their own brightness in stops while the distances are
 distance-bands-about = All is the whole view. Foreground, Midground and Background follow it until one of their sliders is moved; a dot marks a distance that was changed. Only you see it.
 distance-bands-show = Show the distances
 distance-bands-show-help = Colors the bands on screen: Midground amber, Background blue. Foreground stays clear. Never appears in snapshots.
+distance-bands-show-director = Gray while the Director is open: the colors would be in the film.
 distance-bands-edges = Midground starts at { $inner } m, Background at { $outer } m.
 distance-bands-from = Edges from
 distance-bands-from-help = Draw distance: the edges follow how far you draw. Scene: they follow what the camera sees. By hand: you set them.

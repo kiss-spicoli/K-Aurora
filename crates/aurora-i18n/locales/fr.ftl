@@ -18385,6 +18385,7 @@ distance-bands-rays-help = Leur luminosité propre en IL tant que les distances 
 distance-bands-about = Tout vaut pour toute la vue. Premier plan, plan moyen et arrière-plan le suivent jusqu'à ce qu'un de leurs curseurs soit déplacé ; un point marque une distance modifiée. Vous seul le voyez.
 distance-bands-show = Montrer les distances
 distance-bands-show-help = Colore les zones à l'écran : plan moyen en ambre, arrière-plan en bleu. Le premier plan reste clair. N'apparaît jamais sur les photos.
+distance-bands-show-director = Grisé tant que Director est ouvert : les couleurs seraient dans le film.
 distance-bands-edges = Le plan moyen commence à { $inner } m, l'arrière-plan à { $outer } m.
 distance-bands-from = Limites selon
 distance-bands-from-help = Affichage : les limites suivent la distance d'affichage. Scène : elles suivent ce que voit la caméra. À la main : vous les réglez.

@@ -17937,6 +17937,8 @@ impl Backend {
             // the bands' colours are never part of a photo or a rendered film
             let show = snapshot.is_none() && f.photo_job.is_none() && f.film_job.is_none();
             [main.band_edges, main.band_mid, main.band_far, main.band_water, main.band_near] = bands.uniform(show);
+            main.band_near[3] =
+                crate::DistanceBands::lit_ceiling(f.sun_color, f.sky_zenith, f.sky_horizon, f.ambient_gain, f.sky.probe_ambiance);
             main.band_origin = main.camera_pos;
             main.band_light = bands.light_uniform();
         }
@@ -23929,7 +23931,11 @@ impl Backend {
                 steady_dark: self.settings.exposure_steady_dark,
                 glow: self.glow_drawn,
                 scale: post.exposure,
-                bands: traced_bands,
+                bands: {
+                    let mut own = traced_bands;
+                    own[2][3] = main.band_mid[3];
+                    own
+                },
                 view_from_clip: f.proj.inverse(),
                 band_water: fu_band_water,
                 water: f

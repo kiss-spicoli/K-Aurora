@@ -2889,6 +2889,15 @@ impl DistanceBands {
         ]
     }
 
+    /// The luminance the sun and the sky give a white surface at most, with
+    /// All's gains: what `band_lit` (exposure.wgsl) holds a pixel to. A sun
+    /// straight on it (the classic surfaces' third of it, common.wgsl
+    /// `shade_pbr`) and the brighter of the sky's two colours.
+    pub(crate) fn lit_ceiling(sun_color: Vec3, zenith: Vec3, horizon: Vec3, ambient_gain: f32, probe_ambiance: f32) -> f32 {
+        let lum = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        lum(sun_color) / 3.0 + lum(zenith).max(lum(horizon)) * ambient_gain * probe_ambiance.max(1.0)
+    }
+
     /// The frame's `band_light` (common.wgsl): the sun's and the received
     /// indirect light's gains, then the sky's ambient and the objects' sun
     /// colour, Near, Mid, Far each. All zero without `light`; [0].w 1 with it.

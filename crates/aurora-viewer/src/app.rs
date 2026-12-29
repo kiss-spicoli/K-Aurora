@@ -15922,10 +15922,12 @@ impl App {
                 || gfx.renderer.vr_engaged();
             if let Some(grid) = read_back.filter(|_| !held) {
                 let draw_distance = self.settings.own_draw_distance();
-                let readings = crate::world::distance_bands::auto::readings(&grid, Some(self.world.main_water_height()));
+                // (water hidden by the rendering types is no surface)
+                let water = (!self.settings.debug.hidden_types.water).then(|| self.world.main_water_height());
+                let readings = crate::world::distance_bands::auto::readings(&grid, water);
                 let rule = crate::world::distance_bands::DistanceBands::rule_edges(draw_distance);
                 let subject = self.band_subject(&grid);
-                let middle = crate::world::distance_bands::auto::middle_of_picture(&grid, Some(self.world.main_water_height()));
+                let middle = crate::world::distance_bands::auto::middle_of_picture(&grid, water);
                 self.band_finder.take(readings, middle, subject, grid.camera, draw_distance, rule);
             }
             self.band_finder.step(render_eye, dt, bands.points, held)
@@ -16082,13 +16084,13 @@ impl App {
             exposure: self.photo_exposure(),
             exposure_lock: self.viewfinder_on() && self.snapshots.vf.ae_lock,
             bands: bands
-                .frame(self.settings.own_draw_distance(), self.band_finder.edges())
+                .drawn(env_held, self.settings.own_draw_distance(), self.band_finder.edges())
                 // Show bands colours the window, never a film
                 .map(|mut frame| {
-                    // not while @setenv holds the light, nor under the avatar
-                    // studio's own lighting (neither is the sky's)
+                    // not under the avatar studio's own lighting (it is not
+                    // the sky's)
                     let studio = studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio;
-                    if !self.world.rlva.has("setenv") && !studio {
+                    if !studio {
                         frame.light = bands.light(
                             &sky_frame,
                             crate::world::env::colored_ambient_now(self.settings.colored_sky_ambient),

@@ -247,6 +247,16 @@ impl DistanceBands {
         }
     }
 
+    /// `frame`, but nothing while @setenv holds the environment (`held`):
+    /// "Personal lighting", which sets the distances, is closed then. The
+    /// values stay for when it is lifted.
+    pub fn drawn(&self, held: bool, draw_distance: f32, found: Option<(f32, f32)>) -> Option<FrameBands> {
+        if held {
+            return None;
+        }
+        self.frame(draw_distance, found)
+    }
+
     /// What the frame draws: None while nothing differs by distance.
     pub fn frame(&self, draw_distance: f32, found: Option<(f32, f32)>) -> Option<FrameBands> {
         if !self.active() {
@@ -281,7 +291,13 @@ impl DistanceBands {
             let tmp = (s.ambient + (Vec3::ONE - s.ambient) * s.cloud_shadow * 0.5).max(Vec3::ZERO);
             let amblit = if colored { tmp * 0.7 } else { tmp.powf(0.9) * 0.57 };
             let linear = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-            Vec3::new(linear(amblit.x), linear(amblit.y), linear(amblit.z))
+            let linear = Vec3::new(linear(amblit.x), linear(amblit.y), linear(amblit.z));
+            // (without colored sky ambient the sky's is gray: a distance's too)
+            if colored {
+                linear
+            } else {
+                Vec3::splat(linear.dot(Vec3::new(0.2126, 0.7152, 0.0722)))
+            }
         };
         // exactly 1 where nothing differs
         let over = |band: Vec3, all: Vec3, most: f32| {
@@ -402,6 +418,17 @@ mod tests {
     }
 
     #[test]
+    fn a_distances_ambient_is_gray_where_the_skys_is() {
+        let sky = SkyFrame::with_sun(Vec3::new(0.3, 0.2, 0.9).normalize());
+        let mut bands = DistanceBands::default();
+        bands.own[MID].ambient = Some((sky.ambient + Vec3::new(0.6, 0.0, 0.0)).to_array());
+        let gray = bands.light(&sky, false).unwrap().ambient_gain[MID];
+        assert!(gray.x == gray.y && gray.y == gray.z && gray.x > 1.0, "{gray}");
+        let colored = bands.light(&sky, true).unwrap().ambient_gain[MID];
+        assert!(colored.x > colored.y, "{colored}");
+    }
+
+    #[test]
     fn a_moved_edge_pushes_the_other_and_stops_at_its_bound() {
         let edges = |inner, outer, far_moved| {
             let mut b = DistanceBands {
@@ -466,6 +493,19 @@ mod tests {
         );
         bands.reset_values();
         assert!(!bands.active() && bands.manual_edges && bands.inner == 7.0);
+    }
+
+    #[test]
+    fn while_the_environment_is_held_no_distance_is_drawn() {
+        let mut bands = DistanceBands {
+            exposure: -1.0,
+            ..DistanceBands::default()
+        };
+        bands.own[FAR].tint = Some([1.0, 0.5, 1.0]);
+        let kept = bands;
+        assert!(bands.drawn(false, 256.0, None).is_some());
+        assert!(bands.drawn(true, 256.0, None).is_none());
+        assert_eq!(bands, kept, "the values stay");
     }
 
     #[test]

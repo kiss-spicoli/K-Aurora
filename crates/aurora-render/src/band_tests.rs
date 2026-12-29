@@ -13,7 +13,12 @@ fn function(source: &str, name: &str) -> String {
 /// Each of `cases` (WGSL statements setting `frame` and then `out`) run with
 /// the production `functions` of common.wgsl. `None` without a card.
 fn run(functions: &[&str], cases: &[String]) -> Option<Vec<[f32; 4]>> {
-    let common = crate::common_wgsl().replace("\r\n", "\n");
+    run_in(&crate::common_wgsl(), functions, cases)
+}
+
+/// `run` with the functions of another shader's `source`.
+fn run_in(source: &str, functions: &[&str], cases: &[String]) -> Option<Vec<[f32; 4]>> {
+    let common = source.replace("\r\n", "\n");
     let body: String = functions.iter().map(|name| function(&common, name)).collect();
     let arms: String = cases
         .iter()
@@ -227,7 +232,7 @@ fn the_tint_goes_by_the_picture_that_is_read() {
     assert_eq!(mode(0.0, true), 0.0);
     let exposure = include_str!("shaders/exposure.wgsl").replace("\r\n", "\n");
     assert!(
-        exposure.contains("if (p.water.w < 0.0) {\n            return vec3<f32>(1.0);"),
+        exposure.contains("if (p.water.w < 0.0) {\n            return Band(vec3<f32>(1.0), vec2<f32>(0.0), false);"),
         "the void under water"
     );
 }
@@ -250,4 +255,68 @@ fn show_bands_tint_is_taken_out_of_what_is_read_back() {
             "{name}"
         );
     }
+}
+
+// The metering and the two indirect passes take a distance's gain out of a
+// pixel. Lamps never took it, so a pixel is not raised above the brightest
+// the sun and sky light a surface, unless it is seen brighter than that.
+#[test]
+fn taking_the_band_out_of_a_pixel_stops_at_what_sun_and_sky_can_light() {
+    let case = |c: f32, gain: f32, ceiling: f32| format!("out = band_lit(vec3<f32>({c:?}), vec3<f32>({gain:?}), {ceiling:?});");
+    let cases = [
+        // a lamp-lit wall at night in a distance four stops down
+        case(0.5, 0.0625, 0.02),
+        // a sunlit one by day: the plain division
+        case(0.3 / 16.0, 0.0625, 1.2),
+        // bright behind a dim distance by day (a lamp beside the sun)
+        case(1.0, 1.0 / 64.0, 1.2),
+        // a brightened distance
+        case(2.0, 2.0, 1.2),
+        // the lowest brightness of the distance and of the water together
+        case(0.3 / 4096.0, 1.0 / 4096.0, 1.2),
+        // no band
+        case(5.0, 1.0, 1.2),
+    ];
+    let exposure = include_str!("shaders/exposure.wgsl").replace("\r\n", "\n");
+    let Some(got) = run_in(&exposure, &["band_lit"], &cases) else {
+        return;
+    };
+    near(got[0], [0.5; 3], "a lamp stays as it is seen");
+    near(got[1], [0.3; 3], "a sunlit surface is what it was before the band");
+    near(got[2], [1.2; 3], "no more than sun and sky light");
+    near(got[3], [1.0; 3], "a brightened distance is divided");
+    near(got[4], [0.3; 3], "the lowest gain is undone");
+    near(got[5], [5.0; 3], "without a band nothing is cut");
+    // the same function in the two passes that read the picture back
+    let own = function(&exposure, "band_lit");
+    for (name, shader) in [
+        ("rt_gi", include_str!("shaders/rt_gi.wgsl")),
+        ("gtao", include_str!("shaders/gtao.wgsl")),
+    ] {
+        assert_eq!(function(&shader.replace("\r\n", "\n"), "band_lit"), own, "{name}");
+    }
+}
+
+// The metering: Show bands' tint out first, then the gain; the sky and the
+// sea, which write no depth, keep the plain division.
+#[test]
+fn the_metering_takes_out_the_tint_and_holds_surfaces_only() {
+    let exposure = include_str!("shaders/exposure.wgsl").replace("\r\n", "\n");
+    for line in [
+        "mix(vec3<f32>(1.0, 0.32, 0.01), vec3<f32>(0.03, 0.21, 1.0), band.w.y);",
+        "if (band.surface) {\n            c = band_lit(c, band.gain, p.band_near.w);",
+        "c /= max(band.gain, vec3<f32>(1.0 / 4096.0));",
+    ] {
+        assert!(exposure.contains(line), "{line}");
+    }
+}
+
+#[test]
+fn the_brightest_sun_and_sky_light_a_surface() {
+    let v = glam::Vec3::splat;
+    let l = crate::DistanceBands::lit_ceiling(v(3.0), v(0.1), v(0.2), 1.0, 0.0);
+    assert!((l - 1.2).abs() < 1e-5, "{l}");
+    // All's ambient gain and the sky's probe ambiance raise the sky's share
+    let l = crate::DistanceBands::lit_ceiling(v(3.0), v(0.1), v(0.2), 2.0, 3.0);
+    assert!((l - 2.2).abs() < 1e-5, "{l}");
 }

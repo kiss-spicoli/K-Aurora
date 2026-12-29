@@ -2026,7 +2026,9 @@ impl Camera {
     /// smoothing still trails behind its end. On the avatar the smoothing
     /// trails for as long as it walks, which is not counted.
     pub fn still_coming(&self) -> bool {
-        self.gliding() || (!self.focus_on_avatar && self.smoothing_last_global.distance(self.smoothing_goal_global) > SMOOTHING_ARRIVED)
+        !self.own_view
+            && (self.gliding()
+                || (!self.focus_on_avatar && self.smoothing_last_global.distance(self.smoothing_goal_global) > SMOOTHING_ARRIVED))
     }
 
     /// Back to the default view without animation (login, teleport).
@@ -8808,6 +8810,13 @@ mod tests {
             trailing += usize::from(!camera.gliding() && camera.still_coming());
         }
         assert!(trailing > 0);
+        assert!(!camera.still_coming());
+        // under the free camera the view is where the user flies it: nothing
+        // waits for the set view behind it
+        camera.set_view(Vec3::new(120.0, 140.0, 40.0), Vec3::new(132.0, 130.0, 26.0), &mut world.agent, &s);
+        camera.update(&mut world, &s, &frame(1.0 / 60.0));
+        assert!(camera.still_coming());
+        camera.own_view = true;
         assert!(!camera.still_coming());
     }
 

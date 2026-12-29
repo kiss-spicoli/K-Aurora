@@ -625,6 +625,19 @@ fn sectors_between(t0: f32, t1: f32) -> u32 {
     return ones << lo;
 }
 
+// What a pixel `c` was before a distance's `gain`: c / gain. Lamps and glow
+// never took the gain, so no more than the brightest the sun and sky light a
+// surface (`ceiling`), unless the pixel is seen brighter than that.
+fn band_lit(c: vec3<f32>, gain: vec3<f32>, ceiling: f32) -> vec3<f32> {
+    let lit = c / max(gain, vec3<f32>(1.0 / 4096.0));
+    let y = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let most = max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), ceiling);
+    if (y <= most) {
+        return lit;
+    }
+    return lit * (most / y);
+}
+
 // The lit colour of a frame before already has the distance bands
 // (common.wgsl `band_split`), and the surface this light falls on takes its
 // own: what is read is divided by the band of where it was shown, `d` metres
@@ -644,7 +657,7 @@ fn unband(light: vec3<f32>, d: f32) -> vec3<f32> {
         let k = 0.4 * max(w.x, w.y);
         own = max(light - tint * k, vec3<f32>(0.0)) / (1.0 - k);
     }
-    return own / max(gain, vec3<f32>(0.0625));
+    return band_lit(own, gain, g.band_near.w);
 }
 
 // The lit colour of the previous frame where the view-space point `p` was.
