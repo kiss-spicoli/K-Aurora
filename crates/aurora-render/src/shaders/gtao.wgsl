@@ -631,11 +631,14 @@ fn sectors_between(t0: f32, t1: f32) -> u32 {
 fn band_lit(c: vec3<f32>, gain: vec3<f32>, ceiling: f32) -> vec3<f32> {
     let lit = c / max(gain, vec3<f32>(1.0 / 4096.0));
     let y = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let most = max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), ceiling);
+    let seen = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let most = max(seen, ceiling);
     if (y <= most) {
         return lit;
     }
-    return lit * (most / y);
+    // (from the seen colour toward the divided one: a lamp-lit pixel never
+    // took the tint, and keeps its hue)
+    return mix(c, lit, (most - seen) / (y - seen));
 }
 
 // The lit colour of a frame before already has the distance bands
