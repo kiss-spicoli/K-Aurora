@@ -12201,7 +12201,7 @@ Viewer's upload window.
   place) and a second Scene, renames and deletes the second, has a save
   refused in mouselook, and saves "Demo view" again so that the replace
   question shows; the viewer quits at frame 1000. The log gives each saved
-  Scene. Stills: `AURORA_CAPTURE_FRAMES=730,770,880,960` (without
+  Scene. Stills: `AURORA_CAPTURE_FRAMES=730,770,880,960,980` (without
   `AURORA_CAPTURE_EXIT`, so that the quit is the viewer's own).
 - **`AURORA_DEMO_SCENES=restore`** (`app/scenes.rs`), a launch after `=1`
   with the same demo folder: at frame 760 "Demo view", read from its file, is

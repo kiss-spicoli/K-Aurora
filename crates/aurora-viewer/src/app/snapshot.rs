@@ -453,6 +453,9 @@ pub(super) struct Snapshots {
     was_open: bool,
     camera: Option<[f32; 7]>,
     camera_moved: Option<Instant>,
+    /// A preview asked for once the camera has come to rest
+    /// (`preview_at_rest`), whatever `auto_refresh` says.
+    preview_at_rest: bool,
     saving: Option<save::Saving>,
     pub(super) message: Option<(String, bool)>,
     /// Counts the messages said: each one is new, the same text said again
@@ -1038,6 +1041,7 @@ impl Default for Snapshots {
             was_open: false,
             camera: None,
             camera_moved: None,
+            preview_at_rest: false,
             saving: None,
             message: None,
             message_seq: 0,
@@ -2688,6 +2692,12 @@ impl App {
         self.gfx = Some(gfx);
     }
 
+    /// The camera starts for another view: a preview of where it arrives, not
+    /// of the way there.
+    pub(super) fn preview_at_rest(&mut self) {
+        self.snapshots.ask_at_rest(Instant::now());
+    }
+
     /// Every frame: the saves, thumbnails, dialogs and preview to follow.
     pub(super) fn photo_update(&mut self, renderer: &mut Renderer) {
         let (full_frame, facts) = (self.photo_full_frame(), self.photo_inventory_facts());
@@ -2901,13 +2911,7 @@ impl App {
             cam.target.z,
             cam.fov_y,
         ];
-        if s.camera != Some(now) {
-            s.camera = Some(now);
-            s.camera_moved = Some(Instant::now());
-        } else if self.settings.snapshot.auto_refresh && s.camera_moved.is_some_and(|t| t.elapsed() >= SETTLE) {
-            s.camera_moved = None;
-            s.preview_wanted = true;
-        }
+        s.follow_camera(now, self.settings.snapshot.auto_refresh, Instant::now());
         // (a 360° panorama has no preview to draw: its picture is the last panorama)
         if s.preview_wanted && s.job.is_none() && in_world && !self.capture_360.capturing() && !s.ui.pano {
             s.preview_wanted = false;
@@ -4772,6 +4776,26 @@ fn freeze_world_kept(window_open: bool, in_world: bool, teleport: bool) -> bool 
     window_open && in_world && !teleport
 }
 
+impl Snapshots {
+    fn ask_at_rest(&mut self, time: Instant) {
+        self.preview_at_rest = true;
+        self.camera_moved = Some(time);
+    }
+
+    /// Where the camera is this frame: at rest for `SETTLE`, it is drawn when
+    /// the preview follows it (`auto`) or was asked for its rest.
+    fn follow_camera(&mut self, now: [f32; 7], auto: bool, time: Instant) {
+        if self.camera != Some(now) {
+            self.camera = Some(now);
+            self.camera_moved = Some(time);
+        } else if (auto || self.preview_at_rest) && self.camera_moved.is_some_and(|t| time.duration_since(t) >= SETTLE) {
+            self.camera_moved = None;
+            self.preview_at_rest = false;
+            self.preview_wanted = true;
+        }
+    }
+}
+
 /// `open` rose since the last frame; `was` follows it.
 fn just_opened(was: &mut bool, open: bool) -> bool {
     let opened = open && !*was;
@@ -5173,6 +5197,35 @@ mod tests {
         assert!(!freeze_world_kept(true, true, true), "teleport");
         assert!(!freeze_world_kept(false, true, false), "windows closed");
         assert!(!freeze_world_kept(true, false, false), "not in-world");
+    }
+
+    /// A preview asked for the camera's rest shows where it arrives: none
+    /// while it glides, one once it stands, and no more after that.
+    #[test]
+    fn a_preview_at_rest_waits_for_the_camera() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let place = |x: f32| [x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0];
+        let mut s = Snapshots::default();
+        s.follow_camera(place(0.0), false, at(0));
+        s.follow_camera(place(0.0), false, at(1000));
+        assert!(!s.preview_wanted, "nobody asked");
+        s.ask_at_rest(at(1000));
+        for step in 1..=5 {
+            s.follow_camera(place(step as f32), false, at(1000 + step * 300));
+            assert!(!s.preview_wanted, "still on its way");
+        }
+        s.follow_camera(place(5.0), false, at(2600));
+        assert!(!s.preview_wanted, "not yet at rest");
+        s.follow_camera(place(5.0), false, at(2800));
+        assert!(std::mem::take(&mut s.preview_wanted), "at rest");
+        s.follow_camera(place(6.0), false, at(3000));
+        s.follow_camera(place(6.0), false, at(4000));
+        assert!(!s.preview_wanted, "asked once");
+        // a jump the camera has made already
+        s.ask_at_rest(at(5000));
+        s.follow_camera(place(6.0), false, at(5300));
+        assert!(s.preview_wanted, "it stands there");
     }
 
     /// Only the frame the window opens asks a preview (#4625: the toolbar's

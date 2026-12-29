@@ -155,7 +155,7 @@ impl App {
         if mouselook {
             self.set_mouselook_grab(false);
         }
-        self.snapshots.preview_wanted = true;
+        self.preview_at_rest();
         if !self.demo {
             self.settings.save();
         }
@@ -484,6 +484,13 @@ impl App {
             // the same name again: the window asks before replacing
             900 => save(self, KEPT),
             940 => self.log_demo_scenes("at the end"),
+            // a refusal with the interface in view: its notice unrolls
+            970 => self.scenes_action(
+                Action::Restore {
+                    file: "gone.json".to_owned(),
+                },
+                size,
+            ),
             1000 => {
                 log::info!("demo scenes: quitting");
                 self.confirm_exit(crate::ui::exit::Action::Quit);
