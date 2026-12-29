@@ -224,6 +224,9 @@ impl App {
                 real_time: self.settings.night_sky_hour == crate::world::night_sky::StarHour::RealTime,
                 changed: false,
             });
+        let s = &self.settings;
+        let balance = [s.sun_gain, s.ambient_gain, s.reflection_gain];
+        self.env_ui.balance = balance;
         // (the sky is captured as the local one at the first change of it,
         // not on opening: the distances' values alone stay with the shared
         // environment)
@@ -236,6 +239,11 @@ impl App {
             .env_ui
             .show_lighting(ctx, p, &mut self.world.eep, bands, draw_distance, found, &mut open);
         self.lighting_unsaved |= !demo && *bands != before;
+        if self.env_ui.balance != balance {
+            let s = &mut self.settings;
+            [s.sun_gain, s.ambient_gain, s.reflection_gain] = self.env_ui.balance;
+            self.lighting_unsaved = true;
+        }
         if open {
             self.set_env_beacons(self.env_ui.beacons);
         }

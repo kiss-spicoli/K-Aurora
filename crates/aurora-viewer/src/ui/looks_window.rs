@@ -1,5 +1,5 @@
-//! The Looks window: the Calibration Reference on or off, the balance of
-//! sunlight against ambient light, and the user's saved looks (looks.rs).
+//! The Looks window: the Calibration Reference on or off and the user's saved
+//! looks (looks.rs). The light balance is in "Personal lighting".
 
 use super::widgets;
 use crate::settings::Settings;
@@ -50,29 +50,6 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, state: &mut State) -> 
         changed = true;
     }
     ui.weak(aurora_i18n::tr!("looks-reference-hint"));
-    ui.add_space(8.0);
-    widgets::divider(ui, p);
-
-    ui.strong(aurora_i18n::tr!("looks-balance"));
-    for (label, value) in [
-        (aurora_i18n::tr!("looks-sun-gain"), &mut s.sun_gain),
-        (aurora_i18n::tr!("looks-ambient-gain"), &mut s.ambient_gain),
-        (aurora_i18n::tr!("looks-reflection-gain"), &mut s.reflection_gain),
-    ] {
-        ui.label(label);
-        changed |= ui
-            .add(egui::Slider::new(value, crate::looks::GAIN_RANGE).step_by(0.05).fixed_decimals(2))
-            .changed();
-    }
-    ui.horizontal(|ui| {
-        if let Some(stops) = crate::looks::contrast_stops(s.sun_gain, s.ambient_gain) {
-            ui.weak(aurora_i18n::tr!("looks-contrast", stops = format!("{stops:+.1}")));
-        }
-        if ui.button(aurora_i18n::tr!("looks-reset")).clicked() {
-            (s.sun_gain, s.ambient_gain, s.reflection_gain) = (1.0, 1.0, 1.0);
-            changed = true;
-        }
-    });
     ui.add_space(8.0);
     widgets::divider(ui, p);
 

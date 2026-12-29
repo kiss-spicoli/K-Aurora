@@ -158,6 +158,9 @@ pub struct EnvironmentUi {
     confirm_reset: bool,
     /// Personal Lighting's distance tab (`ui::distance_bands::section`).
     distance_tab: usize,
+    /// "Personal lighting"'s "Light balance": the gains of sunlight, ambient
+    /// light and reflections (kept by the app).
+    pub balance: [f32; 3],
     /// The sun and moon beacons of "Personal lighting" (kept by the app).
     pub beacons: [bool; 2],
     /// Where the real night sky is seen from (kept by the app in the
@@ -570,6 +573,10 @@ impl EnvironmentUi {
             crate::ui::scroll_area::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
+                    // first and outside the distances' choice: it acts on the
+                    // whole view, whatever is chosen there
+                    light_balance(ui, p, &mut self.balance);
+                    widgets::divider(ui, p);
                     crate::ui::distance_bands::section(
                         ui,
                         p,
@@ -814,6 +821,31 @@ fn night_sky_rows(ui: &mut egui::Ui, p: &Palette, night: &mut NightSkyPick) {
 fn section(ui: &mut egui::Ui, p: &Palette, title: &str) {
     ui.add_space(2.0);
     ui.label(RichText::new(title).size(13.0).strong().color(p.ink));
+}
+
+/// The balance of sunlight, ambient light and reflections (`gains`, in that
+/// order). The values are settings and part of a saved look, not of the sky.
+fn light_balance(ui: &mut egui::Ui, p: &Palette, gains: &mut [f32; 3]) {
+    section(ui, p, aurora_i18n::tr!("looks-balance"));
+    let [sun, ambient, reflection] = gains;
+    let range = crate::looks::GAIN_RANGE;
+    slider(ui, p, aurora_i18n::tr!("looks-sun-gain"), sun, range.clone());
+    // (the sky has an "Ambient" of its own further down)
+    slider(ui, p, aurora_i18n::tr!("looks-ambient-gain"), ambient, range.clone())
+        .on_hover_text(aurora_i18n::tr!("looks-ambient-gain-help"));
+    slider(ui, p, aurora_i18n::tr!("looks-reflection-gain"), reflection, range);
+    ui.horizontal(|ui| {
+        if let Some(stops) = crate::looks::contrast_stops(*sun, *ambient) {
+            ui.label(
+                RichText::new(aurora_i18n::tr!("looks-contrast", stops = format!("{stops:+.1}")))
+                    .size(11.0)
+                    .color(p.muted_dim),
+            );
+        }
+        if widgets::flat_button(ui, p, aurora_i18n::tr!("looks-reset")).clicked() {
+            (*sun, *ambient, *reflection) = (1.0, 1.0, 1.0);
+        }
+    });
 }
 
 pub(super) fn slider(ui: &mut egui::Ui, p: &Palette, label: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>) -> egui::Response {
@@ -1289,6 +1321,20 @@ pub(crate) fn colour_names() -> [&'static str; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Drawing the sliders alone changes no value, so the settings are not
+    /// written again every frame.
+    #[test]
+    fn light_balance_drawn_changes_nothing() {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut gains = [1.234, 0.0, 2.999];
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| light_balance(ui, &p, &mut gains));
+            output.textures_delta.clear();
+        }
+        assert_eq!(gains, [1.234, 0.0, 2.999]);
+    }
 
     #[test]
     fn the_distances_colour_the_view_only_while_their_window_is_up() {
