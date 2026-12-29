@@ -51,7 +51,7 @@ pub fn section(
     found: Option<(f32, f32)>,
 ) {
     let mut names = [
-        aurora_i18n::tr!("common-all").to_string(),
+        aurora_i18n::tr!("distance-bands-all").to_string(),
         aurora_i18n::tr!("distance-bands-near").to_string(),
         aurora_i18n::tr!("distance-bands-mid").to_string(),
         aurora_i18n::tr!("distance-bands-far").to_string(),

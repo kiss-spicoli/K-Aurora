@@ -17603,6 +17603,7 @@ impl Backend {
             if let Some(bands) = &f.bands {
                 [air.band_edges, air.band_mid, air.band_far, air.band_water, air.band_near] = bands.uniform(false);
                 air.band_origin = main.band_origin;
+                air.band_light = bands.light_uniform();
             }
             paths |= paths_used(&air);
             self.queue.write_buffer(&self.refl_buffers[7], 0, bytemuck::bytes_of(&air));
