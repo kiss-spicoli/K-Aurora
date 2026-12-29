@@ -104,6 +104,7 @@ fn copy_folder(from: &Path, to: &Path) -> io::Result<()> {
 /// another time. One without the mark is removed only when empty.
 fn remove_marked(folder: &Path) -> io::Result<()> {
     if folder.join(MADE).is_file() {
+        let folder = &set_aside(folder)?;
         for entry in std::fs::read_dir(folder)? {
             let entry = entry?;
             if entry.file_name() == MADE {
@@ -116,8 +117,25 @@ fn remove_marked(folder: &Path) -> io::Result<()> {
             }
         }
         std::fs::remove_file(folder.join(MADE))?;
+        return std::fs::remove_dir(folder);
     }
     std::fs::remove_dir(folder)
+}
+
+/// A whole copy takes a cut one's name before anything of it is removed, so
+/// that half of one is never taken for a way back. Failing that, it stays as
+/// it is.
+fn set_aside(folder: &Path) -> io::Result<PathBuf> {
+    let name = folder.file_name().and_then(|n| n.to_str()).unwrap_or_default();
+    if name.ends_with(PARTIAL) {
+        return Ok(folder.to_owned());
+    }
+    let partial = folder.with_file_name(format!("{name}{PARTIAL}"));
+    if partial.exists() {
+        remove_marked(&partial)?;
+    }
+    std::fs::rename(folder, &partial)?;
+    Ok(partial)
 }
 
 fn is_copy(name: &str) -> bool {
@@ -207,17 +225,19 @@ pub fn expire(account: &Path, now: SystemTime, opens: impl Fn(&Path) -> bool) {
     };
     let all = copies(account);
     let due: Vec<_> = all.iter().filter(|c| seen_long_ago(c) && all_open(c)).collect();
-    if due.is_empty() {
+    // (what a cut left, of a copy or of its removal, goes here too)
+    let partials = partials(account);
+    if due.is_empty() && partials.is_empty() {
         return;
     }
     // (first, so that a failure is tried again while a copy is still there)
-    if due.len() == all.len()
+    if !due.is_empty()
+        && due.len() == all.len()
         && let Err(e) = remove_kept_lists(account)
     {
         log::warn!("the older stand-in lists not removed: {e}");
         return;
     }
-    let partials = partials(account);
     for folder in due.into_iter().chain(&partials) {
         if let Err(e) = remove_marked(folder) {
             log::warn!("the old copy of the stand-ins not removed: {e}");

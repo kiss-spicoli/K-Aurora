@@ -195,6 +195,8 @@ pub struct Arrival {
 pub enum Refusal {
     /// Not arrived in the world, or our avatar is not drawn yet.
     NotReady,
+    /// The kept ones are still being read.
+    Loading,
     /// What we wear is still coming, so it cannot be copied yet.
     OutfitLoading,
     Full,
@@ -672,8 +674,11 @@ impl World {
     /// A new stand-in in front of whoever is driven, dressed as whoever is
     /// driven is.
     pub fn new_standin(&mut self, follows_teleport: bool) -> Result<u32, Refusal> {
-        if !self.arrived() || self.standins.loading {
+        if !self.arrived() {
             return Err(Refusal::NotReady);
+        }
+        if self.standins.loading {
+            return Err(Refusal::Loading);
         }
         let slot = self.free_slot()?;
         let facing = self.agent.body_rotation();
@@ -691,8 +696,11 @@ impl World {
     /// Another beside `number`, facing the same way, flying if it flies and
     /// following if it follows. (Stage 1: dressed as we are now.)
     pub fn duplicate_standin(&mut self, number: u32) -> Result<u32, Refusal> {
-        if !self.arrived() || self.standins.loading {
+        if !self.arrived() {
             return Err(Refusal::NotReady);
+        }
+        if self.standins.loading {
+            return Err(Refusal::Loading);
         }
         let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
         let adopted = self.standins.adopted == Some(number);
@@ -1986,6 +1994,7 @@ mod tests {
             key: key(n),
             kept: true,
             other: None,
+            other_open: || false,
         }
     }
 
@@ -2642,7 +2651,7 @@ mod tests {
     fn none_is_made_while_the_kept_ones_are_read() {
         let mut w = world();
         w.standins_loading();
-        assert_eq!(w.new_standin(false), Err(Refusal::NotReady));
+        assert_eq!(w.new_standin(false), Err(Refusal::Loading));
         w.restore_standins(Saved::default(), |_| Err(outfits::Unread::Lost));
         assert!(w.new_standin(false).is_ok());
     }

@@ -232,6 +232,12 @@ impl Keeper {
             key: key.clone(),
             kept,
             other: bake_other.clone(),
+            // (a test never looks at the programs of this computer)
+            other_open: if cfg!(test) {
+                || false
+            } else {
+                crate::logging::another_viewer_open
+            },
         };
         let may_seal = || kept && super::store::make_current(&folder.with_extension("json"), &seals);
         let outfit = serde_json::from_slice::<Outfit>(&plain)

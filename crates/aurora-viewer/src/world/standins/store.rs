@@ -77,6 +77,9 @@ pub struct Seals {
     pub kept: bool,
     /// Another key that may open a file.
     pub other: Option<Key>,
+    /// Whether another viewer is open: asked again right before an earlier
+    /// version's list is written over.
+    pub other_open: fn() -> bool,
 }
 
 impl Seals {
@@ -86,6 +89,7 @@ impl Seals {
             key: crate::cache::key().clone(),
             kept: crate::cache::key_kept(),
             other: crate::cache_key::other(),
+            other_open: crate::logging::another_viewer_open,
         }
     }
 }
@@ -238,9 +242,15 @@ pub fn make_current(path: &Path, seals: &Seals) -> bool {
         // one that does not parse is followed by no build
         Found::Sealed(_) | Found::Unparsed(_) => true,
         Found::Shut => false,
-        Found::Plain(saved) => save(path, &saved, seals)
-            .map_err(|e| log::warn!("stand-ins file not brought up to date: {e}"))
-            .is_ok(),
+        Found::Plain(saved) => {
+            // the copy takes a while, and an older viewer may have been
+            // opened meanwhile: asked between it and the writing
+            let warn = |e: std::io::Error| log::warn!("stand-ins file not brought up to date: {e}");
+            seals.kept
+                && keep_older(path, saved.version).map_err(warn).is_ok()
+                && !(seals.other_open)()
+                && save(path, &saved, seals).map_err(warn).is_ok()
+        }
     }
 }
 
@@ -268,6 +278,8 @@ pub fn open_account(accounts: &Path, account: &Path, grid: &str, seals: &Seals, 
             }
         }
     }
+    // (asked anew: one may have been opened while the folders were copied)
+    let other_open = other_open || (seals.other_open)();
     if must_wait(&current, other_open) {
         return (Loaded::LeaveAlone, true);
     }
@@ -380,6 +392,7 @@ mod tests {
             key: Key::from_bytes([n; 32]),
             kept: true,
             other: None,
+            other_open: || false,
         }
     }
 
@@ -668,5 +681,66 @@ mod tests {
         assert!(save(&file, &Saved::default(), &seals(1)).is_err());
         assert!(others(&folder, "aditi", &seals(1)).is_empty());
         let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// A folder of the account's holding an earlier version's list.
+    fn older_account(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let accounts = std::env::temp_dir().join(format!("aurora-standins-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&accounts);
+        let folder = accounts.join("someone");
+        let file = path(&folder, "agni");
+        std::fs::create_dir_all(file.parent().expect("folder")).expect("folder");
+        std::fs::write(&file, br#"{"version":4,"grid":"agni","standins":[]}"#).expect("written");
+        (accounts, folder, file)
+    }
+
+    #[test]
+    fn an_older_viewer_opened_while_the_folder_is_copied_stops_the_conversion() {
+        use crate::world::standins::backup;
+        let (accounts, folder, file) = older_account("late");
+        let before = std::fs::read(&file).expect("there");
+        let late = Seals {
+            other_open: || true,
+            ..seals(1)
+        };
+        assert!(matches!(
+            open_account(&accounts, &folder, "agni", &late, false),
+            (Loaded::LeaveAlone, true)
+        ));
+        assert_eq!(std::fs::read(&file).expect("there"), before);
+        assert_eq!(backup::copies(&folder).len(), 1);
+        let _ = std::fs::remove_dir_all(accounts);
+    }
+
+    #[test]
+    fn what_a_cut_removal_left_is_no_copy_and_goes_with_the_next_expiry() {
+        use crate::world::standins::backup;
+        let (accounts, folder, file) = older_account("cut-removal");
+        backup::back_up(file.parent().expect("folder")).expect("copied");
+        let copy = backup::copies(&folder).pop().expect("a copy");
+        let left = folder.join(format!("{}.partial", backup::NAME));
+        std::fs::rename(&copy, &left).expect("renamed");
+        assert!(backup::copies(&folder).is_empty());
+        backup::expire(&folder, std::time::SystemTime::now(), |_| true);
+        assert!(!left.exists());
+        let _ = std::fs::remove_dir_all(accounts);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_copy_that_cannot_be_renamed_is_left_whole() {
+        use crate::world::standins::backup;
+        use std::os::windows::fs::OpenOptionsExt;
+        let (accounts, folder, file) = older_account("held");
+        backup::back_up(file.parent().expect("folder")).expect("copied");
+        let copy = backup::copies(&folder).pop().expect("a copy");
+        let list = copy.join(file.file_name().expect("name"));
+        // (shared for reading only: not for removing or renaming)
+        let held = std::fs::OpenOptions::new().read(true).share_mode(1).open(&list).expect("opened");
+        assert!(backup::remove(&folder).is_err());
+        drop(held);
+        assert_eq!(backup::copies(&folder), vec![copy]);
+        assert!(list.is_file());
+        let _ = std::fs::remove_dir_all(accounts);
     }
 }

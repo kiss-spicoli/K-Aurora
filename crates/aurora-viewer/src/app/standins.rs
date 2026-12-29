@@ -218,6 +218,7 @@ struct Demo {
 fn refusal(r: Refusal) -> &'static str {
     match r {
         Refusal::NotReady => aurora_i18n::tr!("standin-not-ready"),
+        Refusal::Loading => aurora_i18n::tr!("standin-loading"),
         Refusal::OutfitLoading => aurora_i18n::tr!("standin-outfit-loading"),
         Refusal::Full => aurora_i18n::tr!("standin-full"),
         Refusal::NoSuchStandIn => aurora_i18n::tr!("standin-unknown"),
@@ -313,6 +314,7 @@ impl App {
         let said = |r: Refusal, n: u32| match r {
             Refusal::NoSuchStandIn => format!("no stand-in n={n}"),
             Refusal::NotReady => "not ready: our avatar is not drawn yet".to_owned(),
+            Refusal::Loading => "not ready: the kept stand-ins are being read".to_owned(),
             Refusal::OutfitLoading => "not ready: our outfit is still loading".to_owned(),
             Refusal::Full => "no room for another stand-in".to_owned(),
             Refusal::NotHere => format!("stand-in n={n} is in another region"),
