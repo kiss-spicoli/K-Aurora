@@ -15894,7 +15894,9 @@ impl App {
         // (and while "Personal lighting" tells the distances)
         let tells = self.panels.personal_lighting && bands.from_scene && !bands.manual_edges;
         let depth_grid = if bands.reads_scene() || tells {
-            let held = hold.is_some()
+            // (a photo in parts, a 360° snapshot, a film: not "Freeze the
+            // world", where the camera flies on and the edges go with it)
+            let held = self.capture_360.capturing()
                 || photo_job.is_some()
                 || self.director_film_job().is_some()
                 || self.director.recording.is_some()
