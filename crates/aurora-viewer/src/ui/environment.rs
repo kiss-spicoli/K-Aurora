@@ -29,7 +29,7 @@
 //! the same controls, ranges and scales, on the local sky. Both originally
 //! LGPL 2.1.
 
-use super::widgets::{self, Floater};
+use super::widgets::{self, ChoiceList as _, Floater};
 use crate::theme::Palette;
 use crate::world::eep::SkyFrame;
 use crate::world::eep_env::{EnvSelector, LocalView};
@@ -511,13 +511,17 @@ impl EnvironmentUi {
         })
     }
 
+    /// Drops "Reset"'s open question: the window that asked it is closed.
+    pub fn forget_reset_question(&mut self) {
+        self.confirm_reset = false;
+    }
+
     /// "Personal lighting": edits the local sky at once. Returns
     /// [`EnvAction::Shared`] when "Reset" is confirmed.
     pub fn show_lighting(&mut self, ctx: &egui::Context, p: &Palette, eep: &mut EnvSelector, open: &mut bool) -> Option<EnvAction> {
         let mut out = None;
         let screen = ctx.content_rect();
         let pos = egui::pos2(screen.right() - 1150.0, screen.top() + 90.0);
-        let was_open = *open;
         Floater::new(
             "personal_lighting",
             aurora_i18n::tr!("ui-environment-personal-lighting"),
@@ -691,8 +695,8 @@ impl EnvironmentUi {
         if out.is_some() {
             *open = false;
         }
-        if was_open && !*open {
-            self.confirm_reset = false;
+        if !*open {
+            self.forget_reset_question();
         }
         out
     }
@@ -728,9 +732,9 @@ fn night_sky_rows(ui: &mut egui::Ui, p: &Palette, night: &mut NightSkyPick) {
         egui::ComboBox::from_id_salt("personal_lighting_sky_place")
             .width(160.0)
             .selected_text(night.place.label())
-            .show_ui(ui, |ui| {
+            .show_choices(ui, |ui| {
                 for place in SkyPlace::ALL {
-                    night.changed |= ui.selectable_value(&mut night.place, place, place.label()).changed();
+                    night.changed |= widgets::choice_value(ui, &mut night.place, place, place.label()).changed();
                 }
             });
     })
@@ -1040,9 +1044,9 @@ pub fn settings_list(
                                 .on_hover_text(aurora_i18n::tr!("ui-environment-shared-environment-pick-tip"))
                                 .clicked()
                             {
-                                if !on {
-                                    picked = Some(ListPick::Shared);
-                                }
+                                // also when this row is the selected one:
+                                // another layer may still be the user's own
+                                picked = Some(ListPick::Shared);
                                 ui.close();
                             }
                         } else {
@@ -1404,8 +1408,8 @@ mod tests {
         assert_eq!(click_in_open_list(picked_sky, true, shared), Some(ListPick::Shared));
         assert_eq!(click_in_open_list(Shown::Preset(2), true, shared), Some(ListPick::Shared));
         assert_eq!(click_in_open_list(Shown::Personal, true, shared), Some(ListPick::Shared));
-        // already shared: nothing to do
-        assert_eq!(click_in_open_list(Shown::Shared, true, shared), None);
+        // this list already shared: another one may not be
+        assert_eq!(click_in_open_list(Shown::Shared, true, shared), Some(ListPick::Shared));
         // the photo's lists keep it a state label
         assert_eq!(click_in_open_list(picked_sky, false, shared), None);
         // the second entry stays a state label everywhere

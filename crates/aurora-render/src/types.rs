@@ -39,7 +39,7 @@ use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
 
 // Both the geometry workers and the renderer use this exact GPU representation.
-pub use aurora_mesh::vertex::{SkinVertex, Vertex, pack_skin_weight, pack_snorm, pack_tangent, unpack_tangent};
+pub use aurora_mesh::vertex::{SkinVertex, Vertex, own_normals, pack_skin_weight, pack_snorm, pack_tangent, unpack_tangent};
 
 /// Pack the four influences of a vertex in parallel. Keep the same
 /// half-step rule as [`pack_skin_weight`], including tiny weights.
@@ -327,7 +327,7 @@ pub struct DrawRecord {
     /// same on every launch; the stochastic masks are seeded by it and the
     /// triangle, oit_stochastic.rs). y: the prim's scene index plus one,
     /// shared by all its faces in the selection outline (zero is background).
-    /// z: [`DrawRecord::FOLIAGE`] and a rigged face's product range
+    /// z: [`DrawRecord::MARKS`] and a rigged face's product range
     /// (skin_products.rs). w: its part in a change of its
     /// object's level of detail ([`lod_fade_value`], 0: none).
     pub identity: [u32; 4],
@@ -403,6 +403,14 @@ impl DrawRecord {
     /// (Aurora Weather's canopy map, object.wgsl `fs_canopy`; worn objects
     /// never count).
     pub const FOLIAGE: u32 = 1;
+    /// Bit of `identity[2]`: the vertices' normals are those of the face's
+    /// own triangles (`own_normals`), so they tell under which angle it is
+    /// seen (object.wgsl `sheet_lead`). Never on a rigged face, whose product
+    /// range is beside it (skin_products.rs).
+    pub const OWN_NORMALS: u32 = 1 << 19;
+    /// What the scene writes in `identity[2]`; the rest is the record
+    /// store's.
+    pub const MARKS: u32 = Self::FOLIAGE | Self::OWN_NORMALS;
 
     pub fn foliage(&self) -> bool {
         self.identity[2] & Self::FOLIAGE != 0
@@ -410,6 +418,10 @@ impl DrawRecord {
 
     pub fn set_foliage(&mut self, on: bool) {
         self.identity[2] = (self.identity[2] & !Self::FOLIAGE) | if on { Self::FOLIAGE } else { 0 };
+    }
+
+    pub fn set_own_normals(&mut self, on: bool) {
+        self.identity[2] = (self.identity[2] & !Self::OWN_NORMALS) | if on { Self::OWN_NORMALS } else { 0 };
     }
 
     /// [`lod_fade_value`] mode of the faces of an object's new level: shown
@@ -860,6 +872,9 @@ pub struct DrawLists {
     /// `reflection` without avatars, their attachments and animesh: what a
     /// static reflection probe captures (LLViewerWindow::cubeSnapshot).
     pub probe: Vec<ShadowCaster>,
+    /// The blended faces of those objects: a capture does not draw them, its
+    /// shadow map does.
+    pub probe_blend: Vec<ShadowCaster>,
     pub reflection_terrain: Vec<DrawCmd>,
     /// `reflection_terrain` of the PBR regions (their own shader).
     pub reflection_terrain_pbr: Vec<DrawCmd>,
@@ -1052,6 +1067,7 @@ impl DrawLists {
         self.reflection_blend.clone_from(&src.reflection_blend);
         self.reflection_blend_rigged = src.reflection_blend_rigged;
         self.probe.clone_from(&src.probe);
+        self.probe_blend.clone_from(&src.probe_blend);
         self.reflection_terrain.clone_from(&src.reflection_terrain);
         self.reflection_terrain_pbr.clone_from(&src.reflection_terrain_pbr);
         self.particles.clone_from(&src.particles);
@@ -1126,6 +1142,7 @@ impl DrawLists {
         self.reflection_blend.clear();
         self.reflection_blend_rigged = 0;
         self.probe.clear();
+        self.probe_blend.clear();
         self.reflection_terrain.clear();
         self.reflection_terrain_pbr.clear();
         self.particles.clear();
@@ -1226,6 +1243,11 @@ pub mod particle_flags {
     /// LLVOPartGroup::getGeometry draws it: it does not turn to the camera,
     /// and does not fade where it lies on a surface.
     pub const RIBBON: u32 = 32;
+    /// A light pillar (Aurora Weather's), with `AXIS`: a bright core in a
+    /// soft halo across its width, brightest where it starts and fading
+    /// toward its top. The colour's alpha is where it starts on its height:
+    /// 0 at its foot (the lamp, the axis's start), 255 at its top.
+    pub const PILLAR: u32 = 64;
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -1269,6 +1291,9 @@ pub struct Projector {
     pub origin: Vec3,
     /// Direction the projector points to (the prim's -Z).
     pub direction: Vec3,
+    /// The top of its image (the prim's +Y): it turns with the prim about
+    /// `direction`, which stays.
+    pub up: Vec3,
     /// Distance from the apex to the face of the prim the light leaves.
     pub near: f32,
     /// Depth of the frustum, from that face to its far plane.
@@ -1282,6 +1307,29 @@ pub struct Projector {
     /// its near plane, 1 at its reach), as LLPipeline::generateSunShadow
     /// draws the shadow of a projector.
     pub shadow_matrix: Mat4,
+    /// Radius of the light (m): its shadows soften with the distance from
+    /// what casts them, those of its map (softbox_shadow.wgsl) and those of
+    /// its traced rays, which go to a disc of this radius (rt_lights.wgsl
+    /// `light_size`). 0: a lamp without a size.
+    pub light_radius: f32,
+}
+
+/// The radius of a light whose size, in metres from edge to edge, is `value`
+/// (`AURORA_PROJECTOR_SIZE`): 0.3 to 2 m; 0, no size, for anything that is
+/// not a positive number.
+fn radius_of_size(value: Option<&str>) -> f32 {
+    match value.and_then(|v| v.trim().parse::<f32>().ok()) {
+        Some(size) if size.is_finite() && size > 0.0 => size.clamp(0.3, 2.0) * 0.5,
+        _ => 0.0,
+    }
+}
+
+/// The radius every projector is made with, read once: `AURORA_PROJECTOR_SIZE`,
+/// to see and measure the softbox's shadows on any projector. A studio softbox
+/// then takes its own size (the viewer's snapshot/placed_lights.rs).
+fn radius_from_env() -> f32 {
+    static RADIUS: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
+    *RADIUS.get_or_init(|| radius_of_size(std::env::var("AURORA_PROJECTOR_SIZE").ok().as_deref()))
 }
 
 /// A projector of the frame's light list that casts shadows: Firestorm draws
@@ -1336,11 +1384,13 @@ impl Projector {
             matrix: bias * perspective * light_to_world.inverse(),
             origin,
             direction,
+            up: (rotation * Vec3::Y).normalize_or(Vec3::Y),
             near,
             range: far - near,
             focus: params.y,
             ambiance: params.z,
             texture,
+            light_radius: radius_from_env(),
         }
     }
 }
@@ -1520,9 +1570,20 @@ pub struct RtTuning {
     /// Projectors" shadow detail, Aurora's projector shadows option).
     pub projectors: bool,
     /// The traced indirect light's global illumination probes (gi.rs):
-    /// more bounces, and the sky's light shut out of closed rooms.
-    /// `AURORA_GI=0` leaves them out whatever this says.
+    /// more bounces, and the sky's light kept out of closed rooms as far as
+    /// `sky_kept` asks for it. `AURORA_GI=0` leaves them out whatever this
+    /// says.
     pub probes: bool,
+    /// How much of the sky's ambient the places the probes find closed keep
+    /// (gi.rs `ambient_share`), 0 to 1. 1 by default: a place keeps the
+    /// ambient it has without ray tracing, as it was built for; at 0 its
+    /// lamps, its glow and the light that comes in light it alone. The
+    /// probes' alone: the viewer leaves it at 1 without them.
+    pub sky_kept: f32,
+    /// Where the reflection probes hold the light of a place's lamps and
+    /// the traced light bounces it too, a face takes the larger of the two
+    /// (common.wgsl `ambient_with_bounce`), not their sum.
+    pub larger_bounce: bool,
     // The traced indirect light's cost, set by the ray tracing quality
     // (High is the default, as before the qualities: Medium 3, 1024, 2;
     // Low 4, 512, 1). Each lowers its cost and keeps it on.
@@ -1551,6 +1612,8 @@ impl Default for RtTuning {
             sun_more: 64,
             projectors: true,
             probes: true,
+            sky_kept: 1.0,
+            larger_bounce: true,
             gi_step: 2,
             gi_probe_updates: crate::gi::BUDGET,
             gi_neighbours: 2,
@@ -1593,6 +1656,80 @@ impl RtTuning {
     /// tester's setting without writing the shared settings.
     pub fn sun_softness_from_env() -> Option<f32> {
         softness_named(std::env::var("AURORA_RT_SUN_SOFTNESS").ok()?.as_str())
+    }
+
+    /// `AURORA_GI=0` (docs/TESTING.md): the launch leaves the probes out
+    /// whatever Preferences say.
+    pub fn probes_off_from_env() -> bool {
+        std::env::var("AURORA_GI").is_ok_and(|v| v.trim() == "0")
+    }
+
+    /// `AURORA_RT_SKY_KEPT=<0 to 100>` (docs/TESTING.md): `sky_kept` for
+    /// this launch in percent, in place of Preferences'.
+    pub fn sky_kept_from_env() -> Option<f32> {
+        percent_named(std::env::var("AURORA_RT_SKY_KEPT").ok()?.as_str())
+    }
+
+    /// `AURORA_RT_LARGER_BOUNCE=0|1` (docs/TESTING.md): `larger_bounce` for
+    /// this launch; `0` compares the rule with the sum it replaced.
+    pub fn larger_bounce_from_env() -> Option<bool> {
+        switch_named(std::env::var("AURORA_RT_LARGER_BOUNCE").ok()?.as_str())
+    }
+}
+
+/// `AURORA_PROBE_CLOUD_AMBIENT=0|1` (docs/TESTING.md):
+/// [`RenderSettings::probe_cloud_ambient`] for this launch.
+pub fn probe_cloud_ambient_from_env() -> Option<bool> {
+    switch_named(std::env::var("AURORA_PROBE_CLOUD_AMBIENT").ok()?.as_str())
+}
+
+/// The local exposure's settings (local_exposure.rs).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LocalExposureSettings {
+    pub on: bool,
+    /// 0 to 1: how much of it, and of what it gives the shadows back (0:
+    /// the bright parts alone are held back).
+    pub strength: f32,
+    pub shadows: f32,
+}
+
+impl Default for LocalExposureSettings {
+    fn default() -> Self {
+        LocalExposureSettings {
+            on: true,
+            strength: 1.0,
+            shadows: 1.0,
+        }
+    }
+}
+
+impl LocalExposureSettings {
+    /// With `AURORA_LOCAL_EXPOSURE=0|1` and `AURORA_LOCAL_EXPOSURE_STRENGTH`
+    /// (0 to 100) in place of Preferences' for this launch, and
+    /// `AURORA_LOCAL_EXPOSURE_SHADOWS` (0 to 100), which has no setting
+    /// (docs/TESTING.md).
+    pub fn for_launch(self) -> Self {
+        let read = |name: &str| std::env::var(name).ok();
+        let share = |name: &str, or: f32| read(name).and_then(|v| percent_named(&v)).unwrap_or(or);
+        LocalExposureSettings {
+            on: read("AURORA_LOCAL_EXPOSURE").and_then(|v| switch_named(&v)).unwrap_or(self.on),
+            strength: share("AURORA_LOCAL_EXPOSURE_STRENGTH", self.strength),
+            shadows: share("AURORA_LOCAL_EXPOSURE_SHADOWS", self.shadows),
+        }
+    }
+}
+
+/// A percentage, 0 to 100, as a share of 1.
+fn percent_named(value: &str) -> Option<f32> {
+    let percent: f32 = value.trim().parse().ok()?;
+    (0.0..=100.0).contains(&percent).then_some(percent / 100.0)
+}
+
+fn switch_named(value: &str) -> Option<bool> {
+    match value.trim() {
+        "1" => Some(true),
+        "0" => Some(false),
+        _ => None,
     }
 }
 
@@ -1923,6 +2060,16 @@ pub struct RenderSettings {
     pub ray_tracing: RayTracing,
     /// The traced shadows' softness and lamps.
     pub rt_tuning: RtTuning,
+    /// The reflection probes' irradiance captures keep the cloud cover's
+    /// share of the sky's ambient (probes.rs `cloud_ambient`), as the Second
+    /// Life viewer's do: always, but for `AURORA_PROBE_CLOUD_AMBIENT=0`.
+    pub probe_cloud_ambient: bool,
+    /// Whether a scene is dark, for the automatic exposure, is told by its
+    /// log-average luminance, which stays put as lamps enter and leave the
+    /// view (exposure.wgsl `dark_factor`), not by its average.
+    pub exposure_steady_dark: bool,
+    /// The local exposure (local_exposure.rs).
+    pub local_exposure: LocalExposureSettings,
     /// Rain prototype: the G-buffer of the screen-space reflections is drawn
     /// while it rains, even with them off, for the wet surfaces' smooth
     /// facings and materials (the reflections themselves only with `ssr`).
@@ -1949,6 +2096,12 @@ pub struct RenderSettings {
 }
 
 impl RenderSettings {
+    /// `other` asks for the same shadow atlas (`Backend::make_shadows`).
+    pub(crate) fn asks_same_atlas(&self, other: &RenderSettings) -> bool {
+        (self.shadow_resolution, self.shelter_resolution, self.projector_shadow_limit)
+            == (other.shadow_resolution, other.shelter_resolution, other.projector_shadow_limit)
+    }
+
     /// The frame draws the G-buffer (normal, roughness, metallic) for SSR
     /// or the rain; the renderer draws it for Ray Reconstruction's guides
     /// too (renderer.rs, `rr_wanted`).
@@ -2023,6 +2176,9 @@ impl Default for RenderSettings {
             normal_precision: NormalPrecision::default(),
             ray_tracing: RayTracing::default(),
             rt_tuning: RtTuning::default(),
+            probe_cloud_ambient: true,
+            exposure_steady_dark: true,
+            local_exposure: LocalExposureSettings::default(),
             rain_surfaces: false,
             anisotropy: 8,
             probe_slots: 32,
@@ -2076,6 +2232,10 @@ pub struct SkyParams {
     pub classic: bool,
     /// Reflection probe ambiance is 0: no tone mapping (Firestorm no_post).
     pub no_post: bool,
+    /// The sky's reflection probe ambiance, the least every probe has: how
+    /// much of a face's ambient the Second Life viewer takes from the probes
+    /// around it, the rest staying the sky's own (gi.rs `ambient_share`).
+    pub probe_ambiance: f32,
     /// The sky ambient keeps its colour at full strength, as the first PBR
     /// release lit it (an experimental setting): the classic and linear
     /// shading paths read it (common.wgsl
@@ -2137,6 +2297,7 @@ impl Default for SkyParams {
             hdr_scale: 1.0,
             classic: true,
             no_post: true,
+            probe_ambiance: 0.0,
             colored_ambient: false,
             sun_dir: sun,
             moon_dir: -sun,
@@ -2715,6 +2876,11 @@ pub struct FrameParams {
     /// the viewfinder's in a photo. The screen-space effects measured in
     /// pixels (the contact shadows) keep their size in the image with it.
     pub photo_scale: f32,
+    /// How many times its size the photo is drawn, to be reduced once
+    /// complete (the photo quality's supersampling); 1 otherwise. The
+    /// sharpening reads the neighbours of the reduced photo's pixels: one
+    /// pixel apart, the reduction averaged most of it away.
+    pub photo_reduced: u32,
     /// The whole photo's depth around the tiles (`PhotoContext`).
     pub photo_context: PhotoContext,
     /// A photo is being drawn in parts (the viewer's photo job, from its
@@ -2727,6 +2893,13 @@ pub struct FrameParams {
     /// for the captures' Ray Reconstruction (`dlss::snapshot_begins`). Its
     /// number, another for each film.
     pub film_job: Option<u64>,
+    /// This frame is one of that film's: the film's time since the one
+    /// before it, which the exposure eases by. Set from its request
+    /// (`FilmRequest::dt`).
+    pub film_dt: Option<f32>,
+    /// The view is of another place than the last frame's (a teleport's
+    /// arrival): the local exposure takes its level at once.
+    pub exposure_cut: bool,
     pub camera_pos: Vec3,
     pub near: f32,
     pub far: f32,
@@ -2779,6 +2952,11 @@ pub struct FrameParams {
     /// None: `water_height` everywhere, as LLVOVoidWater.
     pub void_water: Option<([f32; 4], f32)>,
     pub shadows: bool,
+    /// With `shadows`, the projectors' maps alone: the sun casts none (its
+    /// cascades stay empty), and there are no contact shadows nor anything
+    /// traced. The Avatar Studio's, where only the user's studio lights cast
+    /// shadows and most of the world the ray tracer holds is not drawn.
+    pub projector_shadows_only: bool,
     /// Distance covered by the shadow cascades.
     pub shadow_distance: f32,
     /// With soft shadows: the size of the light, 1 = 2.3 degrees across (the
@@ -2876,6 +3054,9 @@ pub struct FrameParams {
     pub fog: Option<FogLook>,
     /// Aurora Weather's debris (debris.rs); None: none, at no cost.
     pub debris: Option<DebrisLook>,
+    /// The light of gifts around who receives them (gift_light.rs), the
+    /// latest first; empty: none, at no cost.
+    pub gift_lights: Vec<crate::gift_light::GiftLight>,
     /// Planet curvature (curvature.rs, Aurora's own): the planet's radius
     /// in metres; None: the flat regions, as the Legacy Viewer draws them.
     pub curvature: Option<f32>,
@@ -2925,6 +3106,11 @@ pub struct DepthOfField {
     /// Largest circle (pixels of the image; CameraMaxCoF at the window's
     /// height).
     pub max_coc: f32,
+    /// Pixels of the image for each of the window's its rows cover: 1 in
+    /// the window, more in a photo, never less. The circles too small to
+    /// be drawn are told in the window's pixels: told in the image's, a
+    /// photo blurred what its viewfinder had shown sharp.
+    pub pixel: f32,
     /// Samples of the blur's gather.
     pub samples: u32,
     /// Debug: near field red, far field blue, sharp grey.
@@ -3073,6 +3259,10 @@ pub struct ProbeFrame {
     /// Index 0 is the default (sky) probe.
     pub probes: Vec<ProbeGpu>,
     pub capture: Option<ProbeCapture>,
+    /// The local lights of the probe being captured, chosen from its place
+    /// and held for its whole cube: `FrameParams::lights` are the camera's,
+    /// and would light the capture as the view happens to be turned.
+    pub lights: Vec<PointLight>,
     /// The captures draw one pass a frame (`CapturePass`), as by default,
     /// or both together (`AURORA_PROBE_SPLIT`): what the profile counts
     /// this frame's GPU time with.
@@ -3115,12 +3305,14 @@ impl CapturePass {
 /// The shadow pass of a frame, by cascade (near to far).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ShadowStats {
-    /// Casters drawn in each cascade.
+    /// Casters drawn in each cascade, without those left out for being
+    /// hidden from the light (shadow_occlusion.rs).
     pub draws: [u32; 3],
     /// Of which those of the CPU lists (with the GPU lists: the terrain).
     pub cpu_draws: [u32; 3],
     /// With AURORA_PROFILE and the GPU lists: triangles of the GPU casters,
-    /// then the rigged ones (avatars, rigged meshes) and their triangles.
+    /// then the rigged ones (avatars, rigged meshes) and their triangles,
+    /// these two before any is left out.
     pub triangles: [u32; 3],
     pub rigged_draws: [u32; 3],
     pub rigged_triangles: [u32; 3],
@@ -3154,16 +3346,46 @@ impl ShaderWork {
     }
 }
 
+/// The video memory of the render targets that follow the image's size, as
+/// last made (`RenderStats::target_memory`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct TargetMemory {
+    /// The world's targets, and the pixels the world is drawn at: fewer than
+    /// the image's when it is upscaled.
+    pub world: u64,
+    pub world_pixels: u64,
+    /// The anti-aliasing's (TAA, FSR, DLSS), and the pixels it draws.
+    pub taa: u64,
+    pub taa_pixels: u64,
+    /// The lists of the exact blend order (`blend_exact.rs`) for the world's
+    /// pixels while that order is on, whether this view has made them or not:
+    /// a view makes them with its first blended face, and one too large for a
+    /// binding of the device has none (`Renderer::blend_lists_fit`).
+    pub blend_lists: u64,
+}
+
 /// Per-frame statistics reported by the renderer.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct RenderStats {
+    /// The reflection probe slots the backend holds (`Probes::slots`): fewer
+    /// than the settings ask for while the video memory refuses the larger
+    /// set. In a headset session, those both eyes hold. 0 until the backend
+    /// has answered a frame.
+    pub probe_slots: u32,
+    /// Which reflection probe set the frame was drawn with, a later made one
+    /// having the higher number: a new set holds no capture, also when it
+    /// has as many slots as the viewer already placed probes in. In a headset
+    /// session, once its eyes draw, the later made of theirs, also for the
+    /// frames the headset skips and the window draws. 0 until the backend has answered a
+    /// frame.
+    pub probe_set: u32,
     /// A swapchain image was presented, including the egui frame.
     pub presented: bool,
     /// The window's image is kept, not presented: the compositor has not
     /// shown the last frame it was given (present_gate.rs, Wayland).
     pub unshown: bool,
-    /// Presentation mode the swapchain is configured with (present.rs);
-    /// None until the backend has answered a frame.
+    /// Presentation mode of the swapchain the window is shown by (present.rs
+    /// `presented`); None until the backend has answered a frame.
     pub present_mode: Option<wgpu::PresentMode>,
     /// The settings the frame was drawn with: the MSAA samples and SSR of
     /// the previous ones while the pipelines for new ones compile (#1746).
@@ -3200,9 +3422,9 @@ pub struct RenderStats {
     /// Texture pages (textures.rs) and their allocated memory.
     pub texture_pages: u32,
     pub texture_page_bytes: u64,
+    /// The geometry arena's memory, and what the meshes take of it.
     pub geometry_bytes: u64,
-    pub vertex_used: u64,
-    pub index_used: u64,
+    pub geometry_used: u64,
     pub records: u32,
     pub gpu_ms: Option<f32>,
     /// The world pixels of the frame `gpu_ms` measures (a photo frame's are
@@ -3221,6 +3443,8 @@ pub struct RenderStats {
     /// when they were last made. A photo pass needs as much for each of its
     /// pixels, besides its output and readback.
     pub target_bytes_per_pixel: Option<f32>,
+    /// The same video memory in its two parts, measured then.
+    pub target_memory: Option<TargetMemory>,
     /// CPU time the main thread spent on the frame's rendering (ms): the
     /// whole encoding when the renderer runs on it, only the frame packet
     /// with a render thread.
@@ -3285,6 +3509,9 @@ pub struct RenderStats {
     /// GPU time of the bloom levels alone (ms), part of
     /// [`GpuElement::Post`] (0 while off).
     pub gpu_bloom: Option<f32>,
+    /// GPU time of the automatic exposure's dispatch, then of the local
+    /// exposure's (ms), part of [`GpuElement::Post`] (0 while off).
+    pub gpu_exposure: Option<[f32; 2]>,
     /// GPU time of DLSS frame generation's work (ms): its copies, the
     /// generation, the interface mix and the copies for sl-ngx's
     /// presenter, after the frame's own GPU time and not in it (None in a
@@ -3527,6 +3754,18 @@ impl GpuElement {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_projector_size_is_read_in_metres_edge_to_edge() {
+        use super::radius_of_size;
+        assert_eq!(radius_of_size(None), 0.0);
+        assert_eq!(radius_of_size(Some("1")), 0.5);
+        assert_eq!(radius_of_size(Some(" 0.1 ")), 0.15); // 0.3 m at least
+        assert_eq!(radius_of_size(Some("9")), 1.0); // 2 m at most
+        for none in ["wide", "0", "-1", "NaN", "inf"] {
+            assert_eq!(radius_of_size(Some(none)), 0.0, "{none}");
+        }
+    }
+
+    #[test]
     fn a_wind_frame_turns_about_the_camera_and_stays_put_as_it_moves() {
         use super::WindFrame;
         use glam::Vec2;
@@ -3680,6 +3919,9 @@ mod tests {
         assert_eq!(super::softness_named("-1"), None);
         assert_eq!(super::softness_named("soft"), None);
         assert_eq!(super::softness_named("NaN"), None);
+        assert_eq!(super::switch_named(" 1 "), Some(true));
+        assert_eq!(super::switch_named("0"), Some(false));
+        assert_eq!(super::switch_named("on"), None);
     }
 
     use super::*;
@@ -3859,6 +4101,15 @@ mod tests {
         scene.hud_select_outline_child.push(cmd(35));
         scene.select_outline_prims.push(true, [1.0; 4], [cmd(36)]);
         scene.hud_select_outline_prims.push(false, [2.0; 4], [cmd(37)]);
+        let caster = |record| ShadowCaster {
+            cmd: cmd(record),
+            center: Vec3::ONE,
+            radius: 2.0,
+            alpha: true,
+            two_sided: false,
+        };
+        scene.probe.push(caster(40));
+        scene.probe_blend.push(caster(41));
         scene.select_faces.push(cmd(6));
         scene.hud_select_faces.push(cmd(22));
         scene.select_pattern.push(cmd(30));
@@ -3918,6 +4169,7 @@ mod tests {
         assert_eq!((packet.hud_select_root[0].record, packet.hud_select_child[0].record), (38, 39));
         assert_eq!(packet.terrain_mask[0].record, 27);
         assert_eq!(packet.terrain_pbr[0].record, 28);
+        assert_eq!((packet.probe[0].cmd.record, packet.probe_blend[0].cmd.record), (40, 41));
         assert_eq!(packet.select_faces[0].record, 6);
         assert_eq!(packet.select_outline_root[0].record, 32);
         assert_eq!(packet.select_outline_child[0].record, 33);
@@ -4227,6 +4479,21 @@ mod tests {
         }
     }
 
+    /// The two marks stand apart, and the shader reads the same bit.
+    #[test]
+    fn a_records_marks_are_kept_apart() {
+        let wgsl = crate::common_wgsl();
+        assert!(wgsl.contains(&format!("const OWN_NORMALS_MARK: u32 = {}u;", DrawRecord::OWN_NORMALS)));
+        let mut record = DrawRecord::default();
+        for (foliage, own) in [(true, false), (true, true), (false, true), (false, false)] {
+            record.set_foliage(foliage);
+            record.set_own_normals(own);
+            assert_eq!(record.foliage(), foliage);
+            assert_eq!(record.identity[2] & DrawRecord::OWN_NORMALS != 0, own);
+            assert_eq!(record.identity[2] & !DrawRecord::MARKS, 0);
+        }
+    }
+
     #[test]
     fn draw_record_control_flags_do_not_overlap() {
         assert_eq!(flags::STUDIO_STAGE & flags::OBJECT_MASK_PICK, 0);
@@ -4374,7 +4641,7 @@ mod tests {
         }
         assert_eq!(sharing_a_bit(&flags), []);
         // the traced lights' count, a number in the word's top bits, takes
-        // none of theirs either (common.wgsl `light_traced`)
+        // none of theirs either (common.wgsl `light_cast`)
         let common = crate::common_wgsl();
         let number = |name: &str| -> u32 {
             let declared = format!("const {name}: u32 = ");
