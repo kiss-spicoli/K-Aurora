@@ -1109,11 +1109,12 @@ impl<'a> Floater<'a> {
     /// tears it off when `Settings::windows_tear_off` is on. Not in
     /// Firestorm. Every window may, but those
     /// of `STAYS_INSIDE` and one whose sizing the window outside does not
-    /// follow (`show_outside`): a height the user sets at a held width. A
+    /// follow (`show_outside`): a height the user sets at a held width,
+    /// unless its body scrolls at any size (`height_rule`). A
     /// window drawn over an overlay of the viewer's (`order`) is a window
     /// of its own outside, over nothing.
     fn goes_outside(&self) -> bool {
-        !STAYS_INSIDE.contains(&self.id) && !self.height_only && !self.width_only
+        !STAYS_INSIDE.contains(&self.id) && (!self.height_only || self.height_rule != 0) && !self.width_only
     }
 
     /// Save the floater's position before egui moves it. A press on the
