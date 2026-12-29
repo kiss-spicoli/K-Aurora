@@ -276,6 +276,8 @@ fn taking_the_band_out_of_a_pixel_stops_at_what_sun_and_sky_can_light() {
         case(0.3 / 4096.0, 1.0 / 4096.0, 1.2),
         // no band
         case(5.0, 1.0, 1.2),
+        // a lamp-lit wall in a tinted distance keeps its hue
+        "out = band_lit(vec3<f32>(0.5), vec3<f32>(0.0625, 0.03125, 0.0625), 0.02);".to_string(),
     ];
     let exposure = include_str!("shaders/exposure.wgsl").replace("\r\n", "\n");
     let Some(got) = run_in(&exposure, &["band_lit"], &cases) else {
@@ -287,6 +289,7 @@ fn taking_the_band_out_of_a_pixel_stops_at_what_sun_and_sky_can_light() {
     near(got[3], [1.0; 3], "a brightened distance is divided");
     near(got[4], [0.3; 3], "the lowest gain is undone");
     near(got[5], [5.0; 3], "without a band nothing is cut");
+    near(got[6], [0.5; 3], "a lamp takes no tint");
     // the same function in the two passes that read the picture back
     let own = function(&exposure, "band_lit");
     for (name, shader) in [
@@ -314,9 +317,29 @@ fn the_metering_takes_out_the_tint_and_holds_surfaces_only() {
 #[test]
 fn the_brightest_sun_and_sky_light_a_surface() {
     let v = glam::Vec3::splat;
-    let l = crate::DistanceBands::lit_ceiling(v(3.0), v(0.1), v(0.2), 1.0, 0.0);
+    let mut bands = crate::DistanceBands {
+        inner: 16.0,
+        outer: 64.0,
+        near_gain: v(1.0),
+        mid_gain: v(1.0),
+        far_gain: v(1.0),
+        water_gain: v(1.0),
+        rays_gain: 1.0,
+        show: false,
+        light: None,
+    };
+    let l = bands.lit_ceiling(v(3.0), v(0.1), v(0.2), 1.0, 0.0);
     assert!((l - 1.2).abs() < 1e-5, "{l}");
     // All's ambient gain and the sky's probe ambiance raise the sky's share
-    let l = crate::DistanceBands::lit_ceiling(v(3.0), v(0.1), v(0.2), 2.0, 3.0);
+    let l = bands.lit_ceiling(v(3.0), v(0.1), v(0.2), 2.0, 3.0);
     assert!((l - 2.2).abs() < 1e-5, "{l}");
+    // and so do a distance's own, the most of the three
+    bands.light = Some(crate::BandLight {
+        sun_gain: [v(1.0), v(2.0), v(0.5)],
+        ambient_gain: [v(0.5), v(1.0), v(8.0)],
+        ambient_more: [v(0.0); 3],
+        sun_more: [v(0.0); 3],
+    });
+    let l = bands.lit_ceiling(v(3.0), v(0.1), v(0.2), 1.0, 0.0);
+    assert!((l - 3.6).abs() < 1e-5, "{l}");
 }

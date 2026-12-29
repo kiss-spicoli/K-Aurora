@@ -502,22 +502,20 @@ struct Seen {
     seen: bool,
 };
 
-// Last frame's lit colour where the view sees `p` (the view's depth this
-// frame finds it in front), met along `dir`; `seen` false where it does
-// not. Its normal is the depth's there: the hit's own (rt_common.wgsl
-// `surface_at`) reads its face's vertices, a quarter of the pass's time
-// when every hit asked for it.
 // What a pixel `c` was before a distance's `gain`: c / gain. Lamps and glow
 // never took the gain, so no more than the brightest the sun and sky light a
 // surface (`ceiling`), unless the pixel is seen brighter than that.
 fn band_lit(c: vec3<f32>, gain: vec3<f32>, ceiling: f32) -> vec3<f32> {
     let lit = c / max(gain, vec3<f32>(1.0 / 4096.0));
     let y = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
-    let most = max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), ceiling);
+    let seen = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let most = max(seen, ceiling);
     if (y <= most) {
         return lit;
     }
-    return lit * (most / y);
+    // (from the seen colour toward the divided one: a lamp-lit pixel never
+    // took the tint, and keeps its hue)
+    return mix(c, lit, (most - seen) / (y - seen));
 }
 
 // The lit colour of a frame before already has the distance bands
@@ -542,6 +540,11 @@ fn unband(light: vec3<f32>, d: f32) -> vec3<f32> {
     return band_lit(own, gain, params.band_near.w);
 }
 
+// Last frame's lit colour where the view sees `p` (the view's depth this
+// frame finds it in front), met along `dir`; `seen` false where it does
+// not. Its normal is the depth's there: the hit's own (rt_common.wgsl
+// `surface_at`) reads its face's vertices, a quarter of the pass's time
+// when every hit asked for it.
 fn seen_before(p: vec3<f32>, dir: vec3<f32>) -> Seen {
     var out = Seen(vec3<f32>(0.0), vec3<f32>(0.0, 0.0, 1.0), false);
     if (params.scene.w > 0.5) {

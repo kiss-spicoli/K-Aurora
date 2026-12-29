@@ -292,8 +292,10 @@ impl DistanceBands {
             let amblit = if colored { tmp * 0.7 } else { tmp.powf(0.9) * 0.57 };
             let linear = |c: f32| if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
             let linear = Vec3::new(linear(amblit.x), linear(amblit.y), linear(amblit.z));
-            // (without colored sky ambient the sky's is gray: a distance's too)
-            if colored {
+            // (without colored sky ambient a tone-mapped sky's is gray: a
+            // distance's too; a classic sky keeps its colour, common.wgsl
+            // `colored_sky_ambient`)
+            if colored || !crate::world::env::tone_mapped(s.probe_ambiance) {
                 linear
             } else {
                 Vec3::splat(linear.dot(Vec3::new(0.2126, 0.7152, 0.0722)))
@@ -419,9 +421,16 @@ mod tests {
 
     #[test]
     fn a_distances_ambient_is_gray_where_the_skys_is() {
-        let sky = SkyFrame::with_sun(Vec3::new(0.3, 0.2, 0.9).normalize());
+        let mut sky = SkyFrame::with_sun(Vec3::new(0.3, 0.2, 0.9).normalize());
+        sky.probe_ambiance = 1.0;
         let mut bands = DistanceBands::default();
         bands.own[MID].ambient = Some((sky.ambient + Vec3::new(0.6, 0.0, 0.0)).to_array());
+        let classic = SkyFrame {
+            probe_ambiance: 0.0,
+            ..sky
+        };
+        let kept = bands.light(&classic, false).unwrap().ambient_gain[MID];
+        assert!(kept.x > kept.y, "{kept}");
         let gray = bands.light(&sky, false).unwrap().ambient_gain[MID];
         assert!(gray.x == gray.y && gray.y == gray.z && gray.x > 1.0, "{gray}");
         let colored = bands.light(&sky, true).unwrap().ambient_gain[MID];
