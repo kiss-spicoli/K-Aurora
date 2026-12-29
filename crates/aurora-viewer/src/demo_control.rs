@@ -962,4 +962,18 @@ mod tests {
         assert!((orientation["yaw_deg"].as_f64().expect("number") - 90.0).abs() < 1e-3);
         assert_eq!(orientation["roll_deg"], 0);
     }
+
+    #[test]
+    fn a_test_run_is_started_with_named_scenes_or_all() {
+        assert_eq!(parse("testrun start all"), Ok(Command::TestRun(TestRunVerb::All)));
+        assert_eq!(
+            parse("testrun start Harbour; Night sky"),
+            Ok(Command::TestRun(TestRunVerb::Named(vec![
+                "Harbour".to_owned(),
+                "Night sky".to_owned()
+            ])))
+        );
+        assert_eq!(parse("testrun stop"), Ok(Command::TestRun(TestRunVerb::Stop)));
+        assert!(parse("testrun start").is_err(), "nothing is taken unsaid");
+    }
 }

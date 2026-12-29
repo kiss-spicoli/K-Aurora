@@ -253,4 +253,17 @@ mod tests {
         });
         assert!(!world.tp_cancel.rlva_locked);
     }
+
+    #[test]
+    fn a_test_runs_stop_gives_up_a_teleport_no_button_offers_yet() {
+        let mut world = world();
+        world.begin_teleport(true);
+        assert_eq!(world.cancel_teleport(false), None, "no answer from the simulator yet");
+        assert_eq!(world.give_up_teleport(), Some(Cancelled::Sent));
+        assert!(!world.teleporting && world.tp_failed);
+        assert_eq!(world.give_up_teleport(), None);
+        world.tp_cancel.lock_for_rlva();
+        world.begin_teleport(true);
+        assert_eq!(world.give_up_teleport(), None, "never past RLVa");
+    }
 }

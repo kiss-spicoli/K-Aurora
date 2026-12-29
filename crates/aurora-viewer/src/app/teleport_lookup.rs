@@ -115,4 +115,15 @@ mod tests {
         pending.observe(&NetCommand::TeleportHome, Uuid::nil());
         assert!(pending.resolve(a, Ok(256)).is_none());
     }
+
+    #[test]
+    fn a_forgotten_lookup_sends_nothing_when_its_answer_comes() {
+        let mut pending = NamedTeleport::default();
+        assert!(!pending.forget());
+        let a = Uuid::from_u128(1);
+        pending.observe(&lookup(a), Uuid::nil());
+        assert!(pending.forget());
+        assert!(pending.resolve(a, Ok(256)).is_none());
+        assert!(!pending.forget());
+    }
 }

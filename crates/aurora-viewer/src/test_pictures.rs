@@ -577,4 +577,26 @@ mod tests {
             assert_eq!(world.done.len(), before);
         }
     }
+
+    #[test]
+    fn the_users_stop_cancels_only_the_runs_own_teleport_under_way() {
+        let going = || {
+            let mut run = Run::new(items(&["Away"]));
+            let mut world = World::new();
+            world.teleport = Teleport::Under;
+            world.frame(&mut run);
+            (run, world)
+        };
+        let (mut run, _) = going();
+        assert_eq!(run.user_stop(), vec![Do::CancelTeleport, Do::Finish(End::Stopped)]);
+        assert!(run.user_stop().is_empty());
+        // what only counts as Stop leaves the user's own teleport alone
+        let (mut run, _) = going();
+        assert_eq!(run.stop(), vec![Do::Finish(End::Stopped)]);
+        // arrived: nothing to cancel
+        let (mut run, mut world) = going();
+        world.teleport = Teleport::None;
+        world.frame(&mut run);
+        assert_eq!(run.user_stop(), vec![Do::Finish(End::Stopped)]);
+    }
 }

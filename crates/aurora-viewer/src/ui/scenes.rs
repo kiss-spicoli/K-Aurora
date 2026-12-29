@@ -299,4 +299,36 @@ mod tests {
         assert_eq!(other_draw_distance(&scene, 128.0), None);
         assert_eq!(other_draw_distance(&scene, 200.0), Some((128, 200)));
     }
+
+    #[test]
+    fn a_test_run_takes_only_the_ticked_scenes_in_the_lists_order() {
+        let entry = |file: &str| Entry {
+            file: file.to_owned(),
+            scene: crate::scenes::tests::scene(file),
+        };
+        let entries = [entry("a"), entry("b"), entry("c")];
+        let mut ask = TestAsk::new("Home".to_owned(), "folder".to_owned());
+        assert!(picked(&entries, &ask.ticked).is_empty(), "none ticked at first");
+        ask.ticked.extend(["c".to_owned(), "a".to_owned(), "gone".to_owned()]);
+        let files: Vec<&str> = picked(&entries, &ask.ticked).iter().map(|e| e.file.as_str()).collect();
+        assert_eq!(files, ["a", "c"]);
+    }
+
+    #[test]
+    fn a_scene_without_an_avatar_place_in_its_region_is_told_apart() {
+        let mut scene = crate::scenes::tests::scene("One");
+        scene.local_only_content.me_avatar = None;
+        assert_eq!(scene.avatar_place(), None);
+        let mut avatar = crate::scenes::AvatarLocation {
+            sim: scene.camera_specification.camera_location.sim.to_uppercase(),
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        };
+        scene.local_only_content.me_avatar = Some(avatar.clone());
+        assert_eq!(scene.avatar_place(), Some([1.0, 2.0, 3.0]));
+        avatar.sim = "Elsewhere else".to_owned();
+        scene.local_only_content.me_avatar = Some(avatar);
+        assert_eq!(scene.avatar_place(), None);
+    }
 }

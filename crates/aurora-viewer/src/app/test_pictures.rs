@@ -568,4 +568,109 @@ mod tests {
             assert_eq!(serde_json::to_value(&s).unwrap(), before);
         }
     }
+
+    #[test]
+    fn the_view_angle_given_back_is_the_users_whether_the_photo_mode_is_open() {
+        const OWN: f32 = 1.0;
+        const PHOTO: f32 = 0.6;
+        const SCENE: f32 = 0.3;
+        for (open_at_start, open_at_end) in [(false, false), (false, true), (true, false), (true, true)] {
+            let mut s = Settings::default();
+            s.camera.fov = if open_at_start { PHOTO } else { OWN };
+            s.photo_fov_before = open_at_start.then_some(OWN);
+            let kept = Kept::take(&mut s);
+            // a Scene was shown, and the photo mode opened or closed
+            s.camera.fov = SCENE;
+            s.photo_fov_before = open_at_end.then_some(SCENE);
+            kept.give_back(&mut s);
+            let shown = if open_at_start && open_at_end { PHOTO } else { OWN };
+            assert_eq!(s.camera.fov, shown, "{open_at_start} {open_at_end}");
+            assert_eq!(s.photo_fov_before, open_at_end.then_some(OWN), "{open_at_start} {open_at_end}");
+        }
+    }
+
+    #[test]
+    fn the_never_draw_list_and_the_surface_protection_stay_the_users() {
+        let mut own = Settings {
+            render_exceptions: vec![("someone".to_owned(), 1)],
+            large_surface_protection: true,
+            large_surface_prim_threshold: 33.0,
+            ..Default::default()
+        };
+        for on_at_start in [false, true] {
+            crate::looks::set_reference(&mut own, on_at_start);
+            let mut s = own.clone();
+            let protections = crate::looks::own_protections(&s);
+            for shot in [false, true, false] {
+                crate::looks::set_reference(&mut s, shot);
+                crate::looks::keep_protections(&mut s, &protections);
+                assert_eq!(s.render_exceptions, vec![("someone".to_owned(), 1)], "{on_at_start} {shot}");
+                assert!(s.large_surface_protection, "{on_at_start} {shot}");
+                assert_eq!(s.large_surface_prim_threshold, 33.0, "{on_at_start} {shot}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_stop_of_the_sign_stays_above_the_teleport_screen() {
+        use egui::{Pos2, Rect, Shape, Vec2};
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let label = aurora_i18n::tr!("scenes-test-stop");
+        let frame = |events: Vec<egui::Event>| {
+            let mut stopped = false;
+            let mut output = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    crate::ui::loading::teleport_overlay(
+                        ui.ctx(),
+                        &p,
+                        None,
+                        None,
+                        "Teleport",
+                        "Lagune",
+                        "Scene",
+                        Some(0.2),
+                        1.0,
+                        &crate::ui::loading::Place::default(),
+                        true,
+                    );
+                    stopped = run_sign(ui.ctx(), &p, "Running".to_owned());
+                },
+            );
+            output.textures_delta.clear();
+            let at = output.shapes.iter().find_map(|clipped| match &clipped.shape {
+                Shape::Text(text) if text.galley.text() == label => Some(text.visual_bounding_rect().center()),
+                _ => None,
+            });
+            (stopped, at)
+        };
+        let click = |at: Pos2| {
+            let button = |pressed| egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            [
+                vec![egui::Event::PointerMoved(at)],
+                vec![button(true)],
+                vec![button(false)],
+                Vec::new(),
+            ]
+        };
+        frame(Vec::new());
+        let at = frame(Vec::new()).1.expect("the Stop button is painted");
+        for events in click(Pos2::new(600.0, 700.0)) {
+            assert!(!frame(events).0);
+        }
+        assert!(
+            click(at).into_iter().any(|events| frame(events).0),
+            "the teleport screen took the click"
+        );
+    }
 }

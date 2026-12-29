@@ -3394,4 +3394,41 @@ pub(super) mod tests {
         assert!(sel.has_local());
         assert_eq!(sel.local_view().sky, ListShown::Item(SKY));
     }
+
+    #[test]
+    fn a_test_run_gives_the_users_environment_back_and_saves_nothing_meanwhile() {
+        let mut sel = arrived(1.1);
+        sel.take_local_dirty();
+        let own = sel.own_environment();
+        let before = sel.saved_session();
+        sel.hold_saves_for_run(true);
+        sel.set_time_of_day(1);
+        assert!(!sel.take_to_save(true), "held while the run goes");
+        sel.give_back_own(&own);
+        sel.hold_saves_for_run(false);
+        assert_eq!(sel.parcel_form().1, 0);
+        assert_eq!(sel.saved_session(), before);
+        assert_eq!(sel.local_view().sky, ListShown::Item(SKY));
+        assert!(!sel.take_to_save(true), "nothing changed for the file");
+    }
+
+    #[test]
+    fn a_test_run_started_on_a_parcel_with_its_own_gives_back_what_was_set_aside() {
+        let mut sel = arrived(1.1);
+        sel.hold_parcel(Some(&llsd_map! {"water_id" => WATER}), 2);
+        sel.take_local_dirty();
+        let own = sel.own_environment();
+        // gone elsewhere, under the Reference's time of day, and arrived again
+        sel.settle_parcel();
+        sel.set_time_of_day(1);
+        sel.settle_parcel();
+        sel.give_back_own(&own);
+        assert_eq!(sel.parcel_form().1, 0, "not the parcel's preset");
+        assert_eq!(sel.local_view().sky, ListShown::Item(SKY));
+        // a save for a parcel here keeps the user's own as what was before
+        sel.request_local(WATER, SettingsKind::Water);
+        sel.on_settings(WATER, Some(water_asset(8.0)));
+        sel.capture_parcel().expect("something to save");
+        assert_eq!(sel.saved_session().expect("own")["sky_id"].as_uuid(), SKY);
+    }
 }
