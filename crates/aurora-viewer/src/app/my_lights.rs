@@ -129,7 +129,12 @@ impl App {
             let mut room = ctx.content_rect();
             if self.viewfinder_on() {
                 // (the dock folds in two columns on a short window)
-                let dock = ui::viewfinder::windows_room(room, self.photo_inventory_facts().button());
+                let dock = ui::viewfinder::windows_room(
+                    room,
+                    &self.settings.snapshot.viewfinder,
+                    self.photo_inventory_facts().button(),
+                    self.photo_edit_button(),
+                );
                 room.max.x = (room.max.x - ui::viewfinder::DOCK_ROOM).min(dock.max.x);
             }
             ui::layout::set_work_area(ctx, room);
