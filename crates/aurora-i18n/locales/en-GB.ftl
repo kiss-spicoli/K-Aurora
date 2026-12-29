@@ -975,3 +975,4 @@ prefs-keywords-ui-options-clear-cache = delete cache, reset cache, textures not 
 distance-bands-show-help = Colours the bands on screen: Midground amber, Background blue. Foreground stays clear. Never appears in snapshots.
 distance-bands-tint-help = Tint of the band. White leaves the colour alone.
 distance-bands-sun-color = Sun colour
+ui-environment-return-to-shared-environment-2-distances = Return to shared environment? Your sky changes go, and everything set for the distances' light and colour (brightness, tint, water, rays, ambient and sun colour). Light balance and where the distances start stay.
