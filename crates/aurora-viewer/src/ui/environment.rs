@@ -705,13 +705,14 @@ impl EnvironmentUi {
                         night_sky_rows(ui, p, night);
                     }
                     ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        if self.confirm_reset {
-                            ui.label(
-                                RichText::new(aurora_i18n::tr!("ui-environment-return-to-shared-environment-2"))
-                                    .size(12.0)
-                                    .color(p.ink),
-                            );
+                    if self.confirm_reset {
+                        // (on lines of its own: it says all that goes)
+                        ui.label(
+                            RichText::new(aurora_i18n::tr!("ui-environment-return-to-shared-environment-2"))
+                                .size(12.0)
+                                .color(p.ink),
+                        );
+                        ui.horizontal(|ui| {
                             if widgets::flat_button(ui, p, aurora_i18n::tr!("common-yes")).clicked() {
                                 self.confirm_reset = false;
                                 bands.reset_values();
@@ -720,13 +721,13 @@ impl EnvironmentUi {
                             if widgets::flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
                                 self.confirm_reset = false;
                             }
-                        } else if widgets::flat_button(ui, p, aurora_i18n::tr!("common-reset"))
-                            .on_hover_text(aurora_i18n::tr!("ui-environment-close-and-return-to-shared-environment"))
-                            .clicked()
-                        {
-                            self.confirm_reset = true;
-                        }
-                    });
+                        });
+                    } else if widgets::flat_button(ui, p, aurora_i18n::tr!("common-reset"))
+                        .on_hover_text(aurora_i18n::tr!("ui-environment-close-and-return-to-shared-environment"))
+                        .clicked()
+                    {
+                        self.confirm_reset = true;
+                    }
                 });
             if !same_sky(&before, &s) {
                 if local.is_none() {
