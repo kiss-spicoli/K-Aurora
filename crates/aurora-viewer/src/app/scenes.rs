@@ -130,8 +130,8 @@ fn give_up_landed(waiting: &mut Option<Journey>) {
 
 /// "Teleport" was pressed. While a teleport is under way the press is refused,
 /// and that one keeps its view. Else it is the newer wish here too: a landed
-/// view that still waits is given up, also when nothing then starts. (One that
-/// does start gives up every earlier view, `App::begin_teleport`.)
+/// view that still waits is given up, also when this teleport is then refused.
+/// (One that does start gives up every earlier view, `App::begin_teleport`.)
 fn newer_teleport(waiting: &mut Option<Journey>, under_way: bool, sim: &str) -> Result<(), Refusal> {
     if under_way {
         return Err(Refusal::busy(sim));
