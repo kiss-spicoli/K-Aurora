@@ -71,6 +71,44 @@ impl AvatarParts {
         AvatarParts(parts)
     }
 
+    /// Each worn thing by itself, with all of it: those that come from an
+    /// inventory item.
+    pub(super) fn pieces(&self) -> Vec<Piece> {
+        let mut pieces: Vec<Piece> = Vec::new();
+        // the piece and the place in it of each of ours
+        let mut places: HashMap<usize, (usize, usize)> = HashMap::new();
+        for (i, part) in self.0.iter().enumerate().skip(1) {
+            let (piece, parent) = match part.parent {
+                Some(0) => (pieces.len(), None),
+                Some(p) => match places.get(&p) {
+                    Some(&(piece, place)) => (piece, Some(place)),
+                    None => continue,
+                },
+                None => continue,
+            };
+            if parent.is_none() {
+                pieces.push(Piece(Vec::new()));
+            }
+            places.insert(i, (piece, pieces[piece].0.len()));
+            pieces[piece].0.push(Part { parent, ..part.clone() });
+        }
+        pieces.retain(Piece::is_sound);
+        pieces
+    }
+
+    /// This avatar's body wearing `pieces` and nothing else.
+    pub(super) fn of_pieces(&self, pieces: &[Piece]) -> AvatarParts {
+        let mut parts: Vec<Part> = self.0.first().cloned().into_iter().collect();
+        for piece in pieces {
+            let first = parts.len();
+            parts.extend(piece.0.iter().map(|part| Part {
+                parent: Some(part.parent.map_or(0, |p| first + p)),
+                ..part.clone()
+            }));
+        }
+        AvatarParts(parts)
+    }
+
     /// Put onto `parts` the worn things `take` wants, each with all of it.
     fn add_worn(&self, parts: &mut Vec<Part>, mut take: impl FnMut(&Part) -> bool) {
         // the place each of ours has in `parts`
@@ -87,6 +125,32 @@ impl AvatarParts {
                 ..part.clone()
             });
         }
+    }
+}
+
+/// One worn thing with all of it, its root first: what is kept of it so
+/// that a stand-in can be dressed in it while we do not wear it.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct Piece(Vec<Part>);
+
+impl Piece {
+    /// The inventory item it is worn from.
+    pub(super) fn item(&self) -> Option<Uuid> {
+        let root = self.0.first()?;
+        objects::attachment_item_of(&root.update.name_values).filter(|item| !item.is_nil())
+    }
+
+    /// A thing worn on the body (not a HUD) from an item, each part after
+    /// its parent, and no avatar (a piece read from disk is checked).
+    pub(super) fn is_sound(&self) -> bool {
+        // (the state holds the attachment point with its nibbles swapped)
+        let on_body = self.0.first().is_some_and(|root| !(31..=38).contains(&root.update.state.rotate_left(4)));
+        on_body
+            && self.item().is_some()
+            && self.0.len() < super::standins::LOCALS_EACH as usize
+            && self.0.iter().enumerate().all(|(i, part)| {
+                !part.update.is_avatar() && if i == 0 { part.parent.is_none() } else { part.parent.is_some_and(|p| p < i) }
+            })
     }
 }
 

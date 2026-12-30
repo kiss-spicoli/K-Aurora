@@ -33,6 +33,7 @@ pub mod backup;
 pub mod dress;
 pub mod held;
 pub mod outfits;
+pub mod pieces;
 pub mod store;
 use store::{Saved, SavedStandIn};
 
@@ -1499,6 +1500,34 @@ mod tests {
 
     pub(super) const HAT: u32 = 70_001;
     const MANY: usize = 8;
+
+    /// A hat of one prim, worn from `item`, as it is kept by itself.
+    pub(super) fn piece(item: Uuid) -> crate::world::mirror::Piece {
+        world_wearing(item).worn_pieces().expect("us").pop().expect("a piece")
+    }
+
+    /// The world with its hat worn from `item` of the inventory.
+    pub(super) fn world_wearing(item: Uuid) -> World {
+        let mut w = world();
+        let me = w.objects.index_of_uuid(&w.agent_id).expect("us");
+        let avatar = w.objects.get(me).expect("us").key.local_id;
+        let hat = w.objects.index_of_uuid(&Uuid::from_u128(u128::from(HAT))).expect("hat");
+        let hat = w.objects.get(hat).expect("hat");
+        let mut update = crate::world::mirror::copy_of(hat, hat.full_id, HAT, avatar);
+        update.name_values = format!("AttachItemID STRING RW SV {item}");
+        let handle = w.main_region.expect("region");
+        w.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![update],
+        });
+        let entry = aurora_net::inventory::InvItem {
+            id: item,
+            asset_type: 6,
+            ..Default::default()
+        };
+        w.inventory.items.insert(item, entry);
+        w
+    }
 
     /// The demo's avatar with a hat, arrived.
     pub(super) fn world() -> World {

@@ -283,7 +283,7 @@ fn write(dir: &Path, outfit: &Outfit, key: &Key) -> std::io::Result<()> {
 
 /// Sealed, read back, then published over the old file, on the disk before
 /// it replaces it.
-fn write_sealed(path: &Path, plain: &[u8], key: &Key) -> std::io::Result<()> {
+pub(super) fn write_sealed(path: &Path, plain: &[u8], key: &Key) -> std::io::Result<()> {
     let sealed = key.seal(plain)?;
     if key.open(sealed.clone())? != plain {
         return Err(std::io::Error::other("what was sealed does not read back"));
