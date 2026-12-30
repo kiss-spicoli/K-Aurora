@@ -14,8 +14,7 @@ const GESTURE: Duration = Duration::from_secs(1);
 
 /// Whether a refusal at `now` begins a new gesture.
 fn again(last: &mut Option<Instant>, now: Instant) -> bool {
-    last.replace(now)
-        .is_none_or(|before| now.duration_since(before) > GESTURE)
+    last.replace(now).is_none_or(|before| now.duration_since(before) > GESTURE)
 }
 
 impl App {
@@ -41,10 +40,7 @@ impl App {
     }
 
     fn withdraw_reference_notice(&mut self) {
-        self.world
-            .notifications
-            .list
-            .retain(|n| !matches!(n.data, Data::ReferenceHolds));
+        self.world.notifications.list.retain(|n| !matches!(n.data, Data::ReferenceHolds));
     }
 
     /// The press that switches the Reference off, on the notice and beside

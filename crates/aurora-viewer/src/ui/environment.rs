@@ -613,11 +613,7 @@ impl EnvironmentUi {
                     // its controls are gray, with the reason beside them
                     let held = self.reference;
                     if held {
-                        ui.label(
-                            RichText::new(aurora_i18n::tr!("reference-holds-lighting"))
-                                .size(12.0)
-                                .color(p.ink),
-                        );
+                        ui.label(RichText::new(aurora_i18n::tr!("reference-holds-lighting")).size(12.0).color(p.ink));
                         if widgets::flat_button(ui, p, aurora_i18n::tr!("reference-holds-off")).clicked() {
                             self.reference_off_asked = true;
                         }

@@ -2699,7 +2699,10 @@ pub(super) mod tests {
     }
 
     fn own_sky() -> SkyFrame {
-        SkyFrame { gamma: 1.9, ..SkyFrame::default() }
+        SkyFrame {
+            gamma: 1.9,
+            ..SkyFrame::default()
+        }
     }
 
     #[test]
@@ -2755,13 +2758,18 @@ pub(super) mod tests {
     #[test]
     fn each_way_of_the_users_is_refused_under_the_reference() {
         let day = || DayCycle::fixed(SkyFrame::default(), WaterFrame::default());
-        let choice = crate::world::eep_photo::PhotoChoice { sun: Some(glam::Quat::IDENTITY), ..Default::default() };
+        let choice = crate::world::eep_photo::PhotoChoice {
+            sun: Some(glam::Quat::IDENTITY),
+            ..Default::default()
+        };
         let ways: [(&str, &dyn Fn(&mut EnvSelector)); 13] = [
             ("shared", &|e| e.user_clear_local()),
             ("pick", &|e| e.request_local(SKY, SettingsKind::Sky)),
             ("inventory", &|e| e.request_local_item(SKY, SettingsKind::Sky)),
             ("editor sky", &|e| e.apply_local_sky(SkyFrame::default(), SourceRights::Flags(0))),
-            ("editor water", &|e| e.apply_local_water(WaterFrame::default(), SourceRights::Flags(0))),
+            ("editor water", &|e| {
+                e.apply_local_water(WaterFrame::default(), SourceRights::Flags(0))
+            }),
             ("editor day", &|e| e.apply_local_day(day())),
             ("look", &|e| assert!(!e.apply_look_sky(SkyFrame::default()))),
             ("preset", &|e| e.set_time_of_day(4)),
@@ -2789,7 +2797,10 @@ pub(super) mod tests {
     fn a_held_photo_light_says_so_once() {
         let mut sel = region_selector();
         sel.reference_held = true;
-        let choice = crate::world::eep_photo::PhotoChoice { sun: Some(glam::Quat::IDENTITY), ..Default::default() };
+        let choice = crate::world::eep_photo::PhotoChoice {
+            sun: Some(glam::Quat::IDENTITY),
+            ..Default::default()
+        };
         sel.set_photo(choice);
         assert!(sel.take_reference_refused());
         sel.set_photo(choice);
