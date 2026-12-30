@@ -3012,6 +3012,7 @@ impl App {
                 crate::ui::widgets::open_floater(&self.egui_ctx, "personal_lighting", &mut self.panels.personal_lighting)
             }
             Action::KeepLight => self.keep_photo_light(),
+            Action::ReferenceOff => self.switch_reference_off(),
             Action::Controls => {
                 if !self.panels.camera_controls && !self.panels.movement_controls {
                     self.panels.camera_controls = true;
@@ -4791,6 +4792,7 @@ pub(super) fn env_view<'a>(
         own: eep.local_view(),
         sun: crate::ui::environment::azimuth_elevation(sun),
         locked: eep.rlva_locked,
+        held: eep.reference_held,
         loading: eep.photo_loading(),
     }
 }

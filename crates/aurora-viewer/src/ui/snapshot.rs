@@ -222,8 +222,24 @@ pub struct EnvView<'a> {
     pub sun: (f32, f32),
     /// RLVa holds the environment (@setenv): nothing to change.
     pub locked: bool,
+    /// The Calibration Reference is on: the sky, water and time of day stay
+    /// as they are (`looks`).
+    pub held: bool,
     /// An item the photo picked is still loading.
     pub loading: bool,
+}
+
+impl EnvView<'_> {
+    /// Why the sky, water and time controls are off, if they are.
+    pub(crate) fn blocked(&self) -> Option<&'static str> {
+        if self.locked {
+            Some(aurora_i18n::tr!("rlva-blocked"))
+        } else if self.held {
+            Some(aurora_i18n::tr!("reference-holds-lighting"))
+        } else {
+            None
+        }
+    }
 }
 
 /// A photo for the inventory: the texture it becomes and its price.
@@ -353,6 +369,8 @@ pub enum Action {
     PersonalLighting,
     /// "Keep this light": the photo's environment becomes the user's.
     KeepLight,
+    /// Switch the Calibration Reference off: the sky is the user's to change.
+    ReferenceOff,
     /// Open the Controls window (it drives the free camera).
     Controls,
     /// The upload's price was confirmed (true) or not.
@@ -1706,9 +1724,15 @@ fn light_rows(
     out: &mut Vec<Action>,
 ) {
     use crate::snapshot::light::{EXPOSURE, SHADOW_INTENSITY, SHADOW_SOFTNESS};
-    ui.add_enabled_ui(!env.locked, |ui| env_rows(ui, p, l, env, true))
-        .response
-        .on_disabled_hover_text(aurora_i18n::tr!("rlva-blocked"));
+    if reference_holds_rows(ui, p, env) {
+        out.push(Action::ReferenceOff);
+    }
+    let rows = ui
+        .add_enabled_ui(env.blocked().is_none(), |ui| env_rows(ui, p, l, env, true))
+        .response;
+    if let Some(why) = env.blocked() {
+        rows.on_disabled_hover_text(why);
+    }
     light_group(ui, p, aurora_i18n::tr!("photo-light-group-shadows"), |ui| {
         if let Some(view) = quality {
             use aurora_i18n::tr;
@@ -1814,7 +1838,7 @@ fn light_rows(
         );
     });
     ui.horizontal(|ui| {
-        let keep = !l.env.is_empty() && !env.loading && !env.locked;
+        let keep = !l.env.is_empty() && !env.loading && env.blocked().is_none();
         if ui
             .add_enabled_ui(keep, |ui| widgets::flat_button(ui, p, aurora_i18n::tr!("photo-light-keep")))
             .inner
@@ -1852,6 +1876,20 @@ fn light_group(ui: &mut egui::Ui, p: &Palette, title: &str, body: impl FnOnce(&m
 
 /// Width of a list's label in the Light section.
 const ENV_LABEL_W: f32 = 86.0;
+
+/// Above the sky and time rows while the Calibration Reference holds them:
+/// the reason, and the press that switches it off (true: pressed). The photo
+/// mode's full frame shows no notice, so the reason has to stand here. Under
+/// @setenv the rows say that instead.
+pub(crate) fn reference_holds_rows(ui: &mut egui::Ui, p: &Palette, env: &EnvView) -> bool {
+    if !env.held || env.locked {
+        return false;
+    }
+    ui.label(RichText::new(aurora_i18n::tr!("reference-holds-lighting")).size(12.0).color(p.ink));
+    let pressed = widgets::flat_button(ui, p, aurora_i18n::tr!("reference-holds-off")).clicked();
+    ui.add_space(4.0);
+    pressed
+}
 
 /// The photo's time of day, sky, water, day cycle and sun over the
 /// environment shown (`world::eep_photo`); each row's restore button gives
@@ -2724,6 +2762,7 @@ mod tests {
                 own: crate::world::eep_env::LocalView::SHARED,
                 sun: (0.0, 45.0),
                 locked: false,
+                held: false,
                 loading: false,
             },
             back_key: None,
@@ -3122,6 +3161,7 @@ mod tests {
             own: crate::world::eep_env::LocalView::SHARED,
             sun: (123.456, 21.7),
             locked: false,
+            held: false,
             loading: false,
         };
         for _ in 0..2 {
@@ -3249,6 +3289,46 @@ mod tests {
         ];
         for text in rows.into_iter().chain(sky_titles()) {
             assert!(drawn.iter().any(|t| t == text), "{text} is missing: {drawn:?}");
+        }
+    }
+
+    /// While the Calibration Reference is on, the photo's light says why
+    /// its sky and time rows are off, takes no press on them, and offers to
+    /// switch the Reference off.
+    #[test]
+    fn the_light_says_why_the_reference_holds_it() {
+        use crate::ui::widgets::elide_tests::Frames;
+        use aurora_i18n::tr;
+        let catalog = crate::world::env_select::SettingsCatalog::default();
+        let p = crate::theme::Theme::default().palette();
+        for held in [true, false] {
+            let mut view = test_view(&catalog);
+            view.env.held = held;
+            // the time chosen by a press on "Midday", and what the panel asked
+            let press = |label: &str| {
+                let mut panel = SnapshotUi::default();
+                let mut out = Vec::new();
+                let mut frames = Frames::new();
+                let mut draw = |ui: &mut egui::Ui| {
+                    ui.set_width(360.0);
+                    panel.light_only(ui, &p, &view, &mut out);
+                };
+                frames.run(Vec::new(), &mut draw);
+                let texts = frames.run(Vec::new(), &mut draw);
+                let said = texts.iter().any(|t| t.source == tr!("reference-holds-lighting"));
+                if let Some(at) = texts.iter().find(|t| t.source == label).map(|t| t.rect.center()) {
+                    frames.click(at, &mut draw);
+                }
+                let asked = out.iter().any(|a| matches!(a, Action::ReferenceOff));
+                (said, asked, panel.light.env.time)
+            };
+            let (said, asked, time) = press(tr!("common-midday"));
+            assert_eq!(said, held);
+            assert!(!asked);
+            assert_eq!(time, (!held).then_some(2), "held {held}");
+            let (_, asked, time) = press(tr!("reference-holds-off"));
+            assert_eq!(asked, held);
+            assert_eq!(time, None);
         }
     }
 

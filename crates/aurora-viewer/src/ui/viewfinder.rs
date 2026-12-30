@@ -794,7 +794,7 @@ impl Viewfinder {
         let ctl = shows && !self.menu && self.controls_shown(ctx, s, screen, f.now);
         let pad = ctl && s.viewfinder.pad;
         if full {
-            self.top_bar(ctx, p, &back, screen, s, panel, f, &mut out);
+            self.top_bar(ctx, p, &back, screen, s, panel, view.env.held, f, &mut out);
         }
         if !panel.pano {
             self.af_point(ctx, p, &front, s, f);
@@ -886,6 +886,7 @@ impl Viewfinder {
                 first_person_allowed: f.first_person_allowed,
                 camera_held: view.free_refused,
                 sky_held: view.env.locked,
+                reference_held: view.env.held,
             };
             let right = dock_left(screen, self.columns);
             quick_menu::show(ctx, p, screen, right, s, panel, &given, f.keys.menu, &mut out);
@@ -956,6 +957,9 @@ impl Viewfinder {
         screen: Rect,
         s: &mut Settings,
         panel: &mut SnapshotUi,
+        // (the Calibration Reference holds the sky: the time is not for
+        // changing)
+        held: bool,
         f: &Frame,
         out: &mut Vec<Out>,
     ) {
@@ -1149,15 +1153,20 @@ impl Viewfinder {
             .pivot(Align2::LEFT_CENTER)
             .fixed_pos(Pos2::new(screen.left() + GAP, y))
             .show(ctx, |ui| {
-                if icon_text_button(
-                    ui,
-                    p,
-                    "sun-filled",
-                    time_label(panel.light.env.time),
-                    p.ink,
-                    aurora_i18n::tr!("photo-vf-time-tip"),
-                )
-                .clicked()
+                let button = ui.add_enabled_ui(!held, |ui| {
+                    icon_text_button(
+                        ui,
+                        p,
+                        "sun-filled",
+                        time_label(panel.light.env.time),
+                        p.ink,
+                        aurora_i18n::tr!("photo-vf-time-tip"),
+                    )
+                });
+                if button
+                    .inner
+                    .on_disabled_hover_text(aurora_i18n::tr!("reference-holds-lighting"))
+                    .clicked()
                 {
                     panel.light.env.set_time(next_time(panel.light.env.time));
                 }

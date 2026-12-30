@@ -92,6 +92,8 @@ pub(super) struct Given {
     /// RLVa holds the camera, or the environment.
     pub camera_held: bool,
     pub sky_held: bool,
+    /// The Calibration Reference holds the time of day.
+    pub reference_held: bool,
 }
 
 fn choice(label: impl Into<String>, on: bool, pick: Pick) -> Choice {
@@ -285,7 +287,10 @@ pub(super) fn time_row(panel: &SnapshotUi, given: &Given) -> Row {
     let times = [None, Some(1), Some(2), Some(3), Some(4)]
         .into_iter()
         .map(|t| Choice {
-            off: given.sky_held.then(|| tr!("rlva-blocked")),
+            off: given
+                .sky_held
+                .then(|| tr!("rlva-blocked"))
+                .or_else(|| given.reference_held.then(|| tr!("reference-holds-lighting"))),
             ..choice(
                 t.map_or(tr!("photo-light-time-current"), |t| time_label(Some(t))),
                 panel.light.env.time == t,

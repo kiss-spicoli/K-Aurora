@@ -36,6 +36,17 @@ impl App {
                 aurora_i18n::tr!("reference-holds-body"),
                 Data::ReferenceHolds,
             );
+            // the photo mode's full frame shows no notice (a camera preset's
+            // light is refused there too): its own line says why
+            if self.photo_full_frame() {
+                let why = aurora_i18n::tr!("reference-holds-lighting");
+                if self.viewfinder_on() {
+                    let now = self.egui_ctx.input(|i| i.time);
+                    self.snapshots.vf.say(why, false, now);
+                } else {
+                    self.snapshots.say(why.into(), false);
+                }
+            }
         }
     }
 

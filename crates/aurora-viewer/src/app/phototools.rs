@@ -49,6 +49,7 @@ impl App {
                 ui: &mut self.env_ui,
                 view: self.world.eep.local_view(),
                 loading: self.world.eep.local_loading(),
+                held: self.world.eep.reference_held,
                 time_of_day: self.panels.time_of_day,
                 lighting,
                 light: &mut self.snapshots.ui.light,
@@ -72,6 +73,9 @@ impl App {
         // "Keep this light" of the banner, as the photo window's button
         if out.keep_light {
             self.keep_photo_light();
+        }
+        if out.reference_off {
+            self.switch_reference_off();
         }
         // a photo's value changed, or a saved setting that the photo shows:
         // the preview follows

@@ -7,6 +7,7 @@ const GIVEN: Given = Given {
     first_person_allowed: true,
     camera_held: false,
     sky_held: false,
+    reference_held: false,
 };
 
 const PLACES: [Destination; 4] = [Destination::Disk, Destination::Inventory, Destination::Profile, Destination::Email];
@@ -214,6 +215,18 @@ fn rlva_greys_the_camera_and_the_sky() {
     assert!(time_row(&panel, &camera).choices.iter().all(|c| c.off.is_none()));
     let sky = Given { sky_held: true, ..GIVEN };
     assert!(time_row(&panel, &sky).choices.iter().all(|c| c.off == Some(tr!("rlva-blocked"))));
+    // the Calibration Reference says its own reason, and @setenv's stands over it
+    let reference = Given {
+        reference_held: true,
+        ..GIVEN
+    };
+    let why = |given: &Given| time_row(&panel, given).choices.iter().map(|c| c.off).collect::<Vec<_>>();
+    assert!(why(&reference).iter().all(|off| *off == Some(tr!("reference-holds-lighting"))));
+    let both = Given {
+        sky_held: true,
+        ..reference
+    };
+    assert!(why(&both).iter().all(|off| *off == Some(tr!("rlva-blocked"))));
 }
 
 #[test]

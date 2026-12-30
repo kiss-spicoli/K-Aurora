@@ -116,6 +116,9 @@ pub struct Env<'a> {
     pub ui: &'a mut EnvironmentUi,
     pub view: LocalView,
     pub loading: bool,
+    /// The Calibration Reference is on (`looks`): the photo's sky and time
+    /// rows are off.
+    pub held: bool,
     /// The shown time of day preset (0: none).
     pub time_of_day: u8,
     /// "Personal lighting" is asked.
@@ -143,6 +146,8 @@ pub struct Out {
     pub toggle_flycam: bool,
     /// "Keep this light" of the banner.
     pub keep_light: bool,
+    /// Switch the Calibration Reference off.
+    pub reference_off: bool,
     /// A value of the photo changed: its preview follows.
     pub photo_changed: bool,
 }
@@ -305,12 +310,17 @@ impl PhototoolsUi {
                             own: env.view,
                             sun: state.sun,
                             locked: env.ui.rlva_locked,
+                            held: env.held,
                             loading: state.loading,
                         };
                         let before = env.light.env;
-                        ui.add_enabled_ui(!view.locked, |ui| snapshot::env_rows(ui, p, env.light, &view, false))
-                            .response
-                            .on_disabled_hover_text(tr!("rlva-blocked"));
+                        out.reference_off |= snapshot::reference_holds_rows(ui, p, &view);
+                        let rows = ui
+                            .add_enabled_ui(view.blocked().is_none(), |ui| snapshot::env_rows(ui, p, env.light, &view, false))
+                            .response;
+                        if let Some(why) = view.blocked() {
+                            rows.on_disabled_hover_text(why);
+                        }
                         out.photo_changed |= env.light.env != before;
                         ui.add_space(4.0);
                         if widgets::flat_button(ui, p, tr!("common-personal-lighting")).clicked() {
@@ -487,7 +497,7 @@ fn banner(ui: &mut egui::Ui, p: &Palette, env: &mut Env<'_>, state: PhotoState, 
     });
     // on a line of its own: the text takes the width
     ui.add_space(2.0);
-    let keep = !env.light.env.is_empty() && !state.loading && !env.ui.rlva_locked;
+    let keep = !env.light.env.is_empty() && !state.loading && !env.ui.rlva_locked && !env.held;
     let button = ui
         .add_enabled_ui(keep, |ui| widgets::flat_button(ui, p, tr!("photo-light-keep")))
         .inner
