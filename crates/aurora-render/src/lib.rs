@@ -171,6 +171,7 @@ pub mod gpu_alloc;
 pub mod gpu_cull;
 pub mod gpu_diagnostics;
 pub mod gpu_outside;
+pub mod gpu_times;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod gpu_validation;
 mod gtao;
@@ -222,6 +223,7 @@ mod render_thread;
 pub use render_thread::{ON_HANDED, ON_PRESENTED};
 mod renderer;
 mod rlva;
+mod rt_aside;
 #[cfg(test)]
 mod rt_flags_tests;
 mod rt_gi_counts;
@@ -1690,7 +1692,11 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             (Fragment, "fs_blend_glow"),
             (Fragment, "fs_blend_both"),
         ] {
-            let constants = [("DEPTH_FACE_CULL", 1.0), ("FOLD_AVATAR_DRY", 1.0)];
+            let constants = [
+                ("DEPTH_FACE_CULL", 1.0),
+                ("FOLD_AVATAR_NO_WATER", 1.0),
+                ("FOLD_AVATAR_NO_SNOW", 1.0),
+            ];
             crate::shader_prune::staged(&module, &info, stage, entry, &constants);
         }
     }
