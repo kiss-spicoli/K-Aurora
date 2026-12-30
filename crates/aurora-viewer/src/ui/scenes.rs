@@ -224,14 +224,11 @@ impl ScenesUi {
 
     fn row(&mut self, ui: &mut egui::Ui, p: &Palette, entry: &Entry, own: f32, hidden: &dyn Fn(&str) -> bool, way: Way) -> Option<Action> {
         let mut action = None;
-        let at = &entry.scene.camera_specification.camera_location;
-        let sim = if hidden(&at.sim) {
-            tr!("rlva-hidden-region")
-        } else {
-            at.sim.as_str()
-        };
+        let grid = &entry.scene.camera_specification.camera_location.grid;
+        let place = entry.scene.place().sim;
+        let sim = if hidden(place) { tr!("rlva-hidden-region") } else { place };
         ui.label(RichText::new(&entry.scene.name).strong());
-        ui.label(RichText::new(format!("{sim} · {}", at.grid)).size(11.5).color(p.muted));
+        ui.label(RichText::new(format!("{sim} · {grid}")).size(11.5).color(p.muted));
         if let Some((saved, own)) = other_draw_distance(&entry.scene, own) {
             ui.label(
                 RichText::new(tr!("scenes-draw-distance", saved = saved, own = own))
@@ -368,11 +365,11 @@ impl ScenesUi {
 }
 
 /// Where a teleport to the Scene lands, and why there.
-fn landing(scene: &Scene) -> String {
-    match &scene.local_only_content.me_avatar {
-        Some(_) if scene.avatar_place().is_some() => tr!("scenes-teleport-to-avatar").to_owned(),
-        Some(avatar) => tr!("scenes-teleport-avatar-elsewhere", region = avatar.sim.as_str()),
-        None => tr!("scenes-teleport-to-camera").to_owned(),
+fn landing(scene: &Scene) -> &'static str {
+    if scene.local_only_content.me_avatar.is_some() {
+        tr!("scenes-teleport-to-avatar")
+    } else {
+        tr!("scenes-teleport-to-camera")
     }
 }
 
@@ -397,22 +394,18 @@ mod tests {
     }
 
     #[test]
-    fn the_question_says_why_one_lands_there() {
+    fn the_question_says_where_one_lands() {
         let mut scene = crate::scenes::tests::scene("One");
         assert_eq!(landing(&scene), tr!("scenes-teleport-to-camera"));
-        let sim = scene.camera_specification.camera_location.sim.clone();
-        let mut place = crate::scenes::AvatarLocation {
-            sim,
+        // also when the camera was over another region
+        scene.local_only_content.me_avatar = Some(crate::scenes::AvatarLocation {
+            sim: "East Region".to_owned(),
             x: 1.0,
             y: 2.0,
             z: 3.0,
-        };
-        scene.local_only_content.me_avatar = Some(place.clone());
+            camera_sim_offset: None,
+        });
         assert_eq!(landing(&scene), tr!("scenes-teleport-to-avatar"));
-        // saved, but in another region than the camera
-        place.sim = "East Region".to_owned();
-        scene.local_only_content.me_avatar = Some(place);
-        assert_eq!(landing(&scene), tr!("scenes-teleport-avatar-elsewhere", region = "East Region"));
     }
 
     /// The question goes when the avatar has come there by another way.

@@ -35,7 +35,7 @@ fn grid_here(world: &World, settings: &Settings) -> Option<String> {
     scenes::grid_id(&settings.grid, &settings.custom_login_uri, grid.as_deref())
 }
 
-/// Where a Scene's sim is, seen from where the avatar is.
+/// Where a Scene's place (`Scene::place`) is, seen from where the avatar is.
 #[derive(Debug, PartialEq)]
 enum Whereabouts {
     /// The avatar is in it.
@@ -45,7 +45,7 @@ enum Whereabouts {
 }
 
 /// Err: the notice that says why the Scene cannot be shown from here at all.
-fn whereabouts(world: &World, settings: &Settings, at: &CameraLocation) -> Result<Whereabouts, String> {
+fn whereabouts(world: &World, settings: &Settings, scene: &Scene) -> Result<Whereabouts, String> {
     // before anything that would name the region
     if world.rlva.has("showloc") {
         return Err(tr!("scenes-restore-hidden").to_owned());
@@ -53,25 +53,48 @@ fn whereabouts(world: &World, settings: &Settings, at: &CameraLocation) -> Resul
     let Some(grid) = grid_here(world, settings) else {
         return Err(tr!("scenes-refused-grid").to_owned());
     };
-    if grid != at.grid {
-        return Err(tr!("scenes-restore-other-grid", grid = at.grid.as_str()));
+    let recorded = scene.camera_specification.camera_location.grid.as_str();
+    if grid != recorded {
+        return Err(tr!("scenes-restore-other-grid", grid = recorded));
     }
+    let sim = scene.place().sim;
     // as in KStorm, only the avatar's own region counts: a region left by a
     // teleport stays connected for a while, a near one like a neighbour
-    if world.region_name().to_lowercase() == at.sim.to_lowercase() {
+    if world.region_name().to_lowercase() == sim.to_lowercase() {
         return Ok(Whereabouts::Here);
     }
     // the name comes from a file and is where a teleport would go: an
     // address there (hop://…, host:port:Region) leads to another grid,
     // whatever grid the file names
-    let address = at.sim.contains("://") || crate::grids::link_grid(&at.sim).is_some();
+    let address = sim.contains("://") || crate::grids::link_grid(sim).is_some();
     if address {
-        return Err(tr!("scenes-restore-other-grid", grid = at.sim.as_str()));
+        return Err(tr!("scenes-restore-other-grid", grid = sim));
     }
     Ok(Whereabouts::Away)
 }
 
-/// After landing, how long the region's name and grid may take to be known.
+/// The camera's point in render space, the avatar being in the Scene's
+/// place. The camera may have been over another region: an older file does
+/// not tell where that one lies, and it counts only while it is connected.
+fn camera_point(world: &World, scene: &Scene) -> Option<Vec3> {
+    let at = &scene.camera_specification.camera_location;
+    let corner = match scene.camera_sim_offset() {
+        Some([x, y]) => Vec3::new(x as f32, y as f32, 0.0),
+        None => {
+            let (sim, grid) = (at.sim.to_lowercase(), world.grid_of(world.main_region?));
+            world
+                .regions
+                .values()
+                .filter(|r| r.name.to_lowercase() == sim && world.grid_of(r.handle) == grid)
+                .find_map(|r| world.region_offset(r.handle))
+                .filter(|corner| corner.abs().max_element() <= scenes::SIM_OFFSET_LIMIT as f32)?
+        }
+    };
+    Some(corner + Vec3::new(at.x as f32, at.y as f32, at.z as f32))
+}
+
+/// After landing, how long the region's name and grid may take to be known,
+/// and the camera's region to be connected for a Scene that needs it.
 const ARRIVAL_WAIT: Duration = Duration::from_secs(15);
 
 /// How long the question about a region's rating may stay unanswered.
@@ -100,7 +123,8 @@ struct Travel {
     undecided: bool,
     /// The avatar has arrived somewhere since this teleport was asked for.
     arrived: bool,
-    /// The region the avatar is in has told its name and its grid.
+    /// The region the avatar is in has told its name and its grid, and the
+    /// camera's point is known if it is the Scene's.
     known: bool,
 }
 
@@ -178,7 +202,7 @@ impl App {
         let mut open = self.panels.scenes && self.in_world();
         let (world, settings) = (&self.world, &self.settings);
         let own = self.own_draw_distance();
-        let way = |scene: &Scene| match whereabouts(world, settings, &scene.camera_specification.camera_location) {
+        let way = |scene: &Scene| match whereabouts(world, settings, scene) {
             Ok(Whereabouts::Here) => Way::Restore,
             Ok(Whereabouts::Away) => Way::Teleport,
             Err(why) => Way::Closed(why),
@@ -285,29 +309,28 @@ impl App {
         Ok(())
     }
 
-    /// Teleport to a Scene's sim: to the avatar's saved place, else to the
-    /// camera's point. Where the landing was asked; Err: why nothing started.
+    /// Teleport to a Scene's place: where the avatar stood, else the camera's
+    /// point. Where the landing was asked; Err: why nothing started.
     pub(super) fn scene_teleport(&mut self, scene: &Scene) -> Result<Vec3, String> {
         if let Some(why) = restore_refused(self.world.rlva.camera_view_held(), self.vr_mode) {
             return Err(why);
         }
+        whereabouts(&self.world, &self.settings, scene)?;
+        let scenes::Place { sim, at: [x, y, z] } = scene.place();
         // the one under way goes on, with the view that waits for it
         if self.world.teleporting || self.demo_tp_start.is_some() {
-            return Err(tr!("scenes-teleport-busy").to_owned());
+            return Err(tr!("scenes-teleport-busy", region = sim));
         }
-        let at = &scene.camera_specification.camera_location;
-        whereabouts(&self.world, &self.settings, at)?;
-        let [x, y, z] = scene.avatar_place().unwrap_or([at.x, at.y, at.z]);
         let landing = Vec3::new(x as f32, y as f32, z as f32);
         let asking = self.suitcase_ask.is_some();
-        if self.teleport_to_location(at.sim.clone(), landing) {
+        if self.teleport_to_location(sim.to_owned(), landing) {
             return Ok(landing);
         }
         // no question stays behind for a teleport that brings no view
         if !asking {
             self.suitcase_ask = None;
         }
-        Err(tr!("scenes-teleport-refused").to_owned())
+        Err(tr!("scenes-teleport-refused", region = sim))
     }
 
     /// Every frame, with the interface hidden too: the view of a Scene
@@ -316,12 +339,14 @@ impl App {
         let Some(mut journey) = self.scene_journey.take() else {
             return;
         };
+        let here = whereabouts(&self.world, &self.settings, &journey.scene);
+        let lacks_camera = here == Ok(Whereabouts::Here) && camera_point(&self.world, &journey.scene).is_none();
         let seen = Travel {
             under_way: self.world.teleporting || self.demo_tp_start.is_some(),
             failed: self.world.tp_failed,
             undecided: self.world.teleport_undecided(),
             arrived: self.move_complete_at.is_some_and(|at| at >= journey.begun),
-            known: !self.world.region_name().is_empty() && grid_here(&self.world, &self.settings).is_some(),
+            known: !self.world.region_name().is_empty() && grid_here(&self.world, &self.settings).is_some() && !lacks_camera,
         };
         let next = journey.next(&seen, Instant::now());
         if next == Next::Wait {
@@ -330,11 +355,16 @@ impl App {
         }
         let scene = journey.scene;
         let name = scene.name.as_str();
-        let at = &scene.camera_specification.camera_location;
+        // (the location may have been hidden meanwhile)
+        let sim = if self.world.rlva.has("showloc") {
+            tr!("rlva-hidden-region")
+        } else {
+            scene.place().sim
+        };
         let shown = if next == Next::GiveUp {
-            Err(tr!("scenes-teleport-failed", name = name))
-        } else if whereabouts(&self.world, &self.settings, at) == Ok(Whereabouts::Away) {
-            Err(tr!("scenes-teleport-elsewhere", name = name))
+            Err(tr!("scenes-teleport-failed", name = name, region = sim))
+        } else if here == Ok(Whereabouts::Away) {
+            Err(tr!("scenes-teleport-elsewhere", name = name, region = sim))
         } else {
             self.show_scene(&scene)
         };
@@ -358,13 +388,13 @@ impl App {
             return Err(why);
         }
         let spec = &scene.camera_specification;
-        let at = &spec.camera_location;
-        if whereabouts(&self.world, &self.settings, at)? == Whereabouts::Away {
-            return Err(tr!("scenes-restore-elsewhere", region = at.sim.as_str()));
+        if whereabouts(&self.world, &self.settings, scene)? == Whereabouts::Away {
+            return Err(tr!("scenes-restore-elsewhere", region = scene.place().sim));
         }
+        let Some(eye) = camera_point(&self.world, scene) else {
+            return Err(tr!("scenes-camera-region-unseen", region = spec.camera_location.sim.as_str()));
+        };
         let o = spec.camera_orientation;
-        // render space begins at the corner of the avatar's region
-        let eye = Vec3::new(at.x as f32, at.y as f32, at.z as f32);
         let aspect = self.view_aspect();
         let limits = self.world.rlva.camera_fov_limits(aspect);
         self.world.rlva.user_chose_camera_view();
@@ -551,17 +581,25 @@ impl App {
             return Err(tr!("scenes-refused-hidden").to_owned());
         }
         let me_avatar = if with_avatar {
-            let (sim, at, _) = self
+            let (sim, at, avatars) = self
                 .scene_region_at(self.world.agent.position)
                 .ok_or_else(|| tr!("scenes-refused-no-region").to_owned())?;
             if self.world.rlva_hides_region(&sim) {
                 return Err(tr!("scenes-refused-hidden").to_owned());
             }
+            // both are connected now, and need not be when it is restored
+            let corner = |h| self.world.region_offset(h);
+            let apart = avatars != handle && self.world.grid_of(avatars) == self.world.grid_of(handle);
+            let camera_sim_offset = corner(handle)
+                .zip(corner(avatars))
+                .filter(|_| apart)
+                .map(|(camera, avatar)| [f64::from(camera.x - avatar.x), f64::from(camera.y - avatar.y)]);
             Some(AvatarLocation {
                 sim,
                 x: at.x.into(),
                 y: at.y.into(),
                 z: at.z.into(),
+                camera_sim_offset,
             })
         } else {
             None
@@ -951,13 +989,16 @@ impl App {
     /// of another name. Called with the update, not the interface.
     pub(super) fn scenes_teleport_demo(&mut self, size: (u32, u32)) {
         const ELSEWHERE: &str = "Demo Elsewhere";
+        if self.demo && std::env::var("AURORA_DEMO_SCENES").as_deref() == Ok("neighbour") {
+            return self.scenes_neighbour_demo(size);
+        }
         if !self.demo || std::env::var("AURORA_DEMO_SCENES").as_deref() != Ok("teleport") {
             return;
         }
         // as in `scenes_demo`
         self.settings.save_blocked = true;
         let found = self.scene_store.entries().iter().find(|e| e.scene.name == "Demo view");
-        let Some((file, sim)) = found.map(|e| (e.file.clone(), e.scene.camera_specification.camera_location.sim.clone())) else {
+        let Some((file, sim)) = found.map(|e| (e.file.clone(), e.scene.place().sim.to_owned())) else {
             match self.frame_count {
                 600 => self.panels.scenes = true,
                 700 => {
@@ -1038,6 +1079,103 @@ impl App {
         }
     }
 
+    /// AURORA_DEMO_SCENES=neighbour: a region appears east of the demo's, the
+    /// camera looks back from over it, and that view is saved with the
+    /// avatar's place. It is restored where the avatar stands; again once the
+    /// neighbour is gone from the list; and after a teleport from "Demo
+    /// Elsewhere" (the offline one lands in the same region, which gets its
+    /// name back meanwhile), the neighbour still gone.
+    fn scenes_neighbour_demo(&mut self, size: (u32, u32)) {
+        const NAME: &str = "Over the neighbour";
+        const NEIGHBOUR: &str = "Demo Neighbour";
+        // as in `scenes_demo`
+        self.settings.save_blocked = true;
+        let found = self.scene_store.entries().iter().find(|e| e.scene.name == NAME);
+        let (file, home) = found.map_or_else(Default::default, |e| (e.file.clone(), e.scene.place().sim.to_owned()));
+        let name_region = |app: &mut App, name: &str| {
+            if let Some(region) = app.world.main_region.and_then(|h| app.world.regions.get_mut(&h)) {
+                region.name = name.to_owned();
+            }
+        };
+        let front = |app: &mut App, when: &str| {
+            app.log_demo_view(when, size);
+            app.switch_camera_view(crate::camera::CameraPreset::Front);
+        };
+        let on_the_way = self.demo_tp_start.is_some_and(|since| since.elapsed() > Duration::from_secs(1));
+        match self.frame_count {
+            600 => {
+                crate::ui::widgets::place_floater(
+                    &self.egui_ctx,
+                    crate::ui::scenes::WINDOW,
+                    egui::pos2(340.0, 60.0),
+                    egui::vec2(crate::ui::scenes::WIDTH, 200.0),
+                );
+                self.panels.scenes = true;
+            }
+            620 => {
+                if let Some(info) = self.world.main().and_then(|r| r.info.clone()) {
+                    let mut beside = (*info).clone();
+                    let (x, y) = aurora_net::handle_to_origin(beside.handle);
+                    beside.handle = aurora_net::origin_to_handle(x + 256, y);
+                    beside.name = NEIGHBOUR.to_owned();
+                    self.world.apply(aurora_net::NetEvent::RegionHandshake(std::sync::Arc::new(beside)));
+                }
+            }
+            640 => {
+                self.settings.camera.fov = 0.2;
+                let avatar = self.world.agent.position;
+                let eye = Vec3::new(264.0, avatar.y, avatar.z + 20.0);
+                let forward = (avatar + Vec3::Z - eye).normalize();
+                let tilt = 10f32.to_radians();
+                self.camera
+                    .go_to_view(eye, forward, tilt, &mut self.world.agent, &self.settings.camera);
+            }
+            700 => {
+                self.log_demo_view("over the neighbour", size);
+                self.scenes_ui.with_avatar = true;
+                self.scenes_action(Action::Save { name: NAME.to_owned() }, size);
+            }
+            740 => {
+                self.log_demo_scenes("over the neighbour");
+                front(self, "saved");
+            }
+            800 => {
+                self.log_demo_view("before", size);
+                self.scenes_action(Action::Restore { file }, size);
+            }
+            880 => {
+                front(self, "restored where the avatar stood");
+                self.world.regions.retain(|_, r| r.name != NEIGHBOUR);
+            }
+            960 => {
+                let listed = self.world.regions.values().filter(|r| r.name == NEIGHBOUR).count();
+                log::info!("demo scenes: the neighbour is listed {listed} times");
+                self.scenes_action(Action::Restore { file }, size);
+            }
+            1040 => {
+                front(self, "restored without the neighbour");
+                name_region(self, "Demo Elsewhere");
+                self.scenes_ui.travelling = Some(file);
+            }
+            1130 => {
+                self.log_demo_view("before the teleport", size);
+                self.scenes_ui.travelling = None;
+                self.scenes_action(Action::Teleport { file }, size);
+                log::info!("demo scenes: landing asked at {:?}", self.demo_tp_dest);
+            }
+            1131..1500 if on_the_way => name_region(self, &home),
+            1500 => {
+                self.log_demo_view("teleport arrived without the neighbour", size);
+                log::info!("demo scenes: the avatar landed at {:?}", self.world.agent.position);
+            }
+            1510 => {
+                log::info!("demo scenes: quitting");
+                self.confirm_exit(crate::ui::exit::Action::Quit);
+            }
+            _ => {}
+        }
+    }
+
     fn log_demo_view(&self, when: &str, size: (u32, u32)) {
         let view = self.camera.view().inverse();
         let eye = view.transform_point3(Vec3::ZERO);
@@ -1093,6 +1231,13 @@ mod tests {
         (world, Settings::default(), home)
     }
 
+    /// The way to a Scene saved at `at`, without the avatar's place.
+    fn way_to(world: &World, settings: &Settings, at: &CameraLocation) -> Result<Whereabouts, String> {
+        let mut scene = scenes::tests::scene("One");
+        scene.camera_specification.camera_location = at.clone();
+        whereabouts(world, settings, &scene)
+    }
+
     fn example() -> CameraLocation {
         scenes::tests::scene("One").camera_specification.camera_location
     }
@@ -1101,7 +1246,7 @@ mod tests {
     fn a_region_left_by_a_teleport_is_not_around_the_avatar() {
         let (mut world, settings, home) = at_home();
         let at = example();
-        assert_eq!(whereabouts(&world, &settings, &at), Ok(Whereabouts::Here));
+        assert_eq!(way_to(&world, &settings, &at), Ok(Whereabouts::Here));
         let far = origin_to_handle(300_032, 256_000);
         world.apply(NetEvent::TeleportStarted { flags: 0 });
         world.apply(NetEvent::TeleportFinished {
@@ -1111,10 +1256,10 @@ mod tests {
         world.apply(NetEvent::MainRegionChanged { handle: far });
         arrive(&mut world, "Far Region", far);
         assert!(world.regions.contains_key(&home), "its simulator has not closed it yet");
-        assert_eq!(whereabouts(&world, &settings, &at), Ok(Whereabouts::Away));
+        assert_eq!(way_to(&world, &settings, &at), Ok(Whereabouts::Away));
         // some time later it has: the same answer
         world.apply(NetEvent::RegionRemoved { handle: home });
-        assert_eq!(whereabouts(&world, &settings, &at), Ok(Whereabouts::Away));
+        assert_eq!(way_to(&world, &settings, &at), Ok(Whereabouts::Away));
         // and home again, the other region still in the list
         world.apply(NetEvent::TeleportStarted { flags: 0 });
         world.apply(NetEvent::TeleportFinished {
@@ -1124,10 +1269,10 @@ mod tests {
         world.apply(NetEvent::MainRegionChanged { handle: home });
         arrive(&mut world, "Example Region", home);
         assert!(world.regions.contains_key(&far), "nor has the other's");
-        assert_eq!(whereabouts(&world, &settings, &at), Ok(Whereabouts::Here));
+        assert_eq!(way_to(&world, &settings, &at), Ok(Whereabouts::Here));
         let mut there = example();
         there.sim = "Far Region".to_owned();
-        assert_eq!(whereabouts(&world, &settings, &there), Ok(Whereabouts::Away));
+        assert_eq!(way_to(&world, &settings, &there), Ok(Whereabouts::Away));
     }
 
     #[test]
@@ -1210,7 +1355,7 @@ mod tests {
         let mut at = example();
         at.grid = "opensim:one.example:8002".to_owned();
         at.sim = "Harbor Plaza".to_owned();
-        assert_eq!(whereabouts(&world, &settings, &at), Ok(Whereabouts::Away));
+        assert_eq!(way_to(&world, &settings, &at), Ok(Whereabouts::Away));
         for sim in [
             "hop://two.example:8002/Plaza",
             "HOP://two.example:8002/Plaza",
@@ -1221,7 +1366,7 @@ mod tests {
         ] {
             at.sim = sim.to_owned();
             let refused = Err(tr!("scenes-restore-other-grid", grid = sim));
-            assert_eq!(whereabouts(&world, &settings, &at), refused, "{sim}");
+            assert_eq!(way_to(&world, &settings, &at), refused, "{sim}");
         }
     }
 
@@ -1231,9 +1376,9 @@ mod tests {
         let (settings, mut at) = (Settings::default(), example());
         // a region the viewer is not connected to: the landing would tell it
         at.sim = "Never Seen".to_owned();
-        assert_eq!(whereabouts(&world, &settings, &at), Err(tr!("scenes-restore-hidden").to_owned()));
+        assert_eq!(way_to(&world, &settings, &at), Err(tr!("scenes-restore-hidden").to_owned()));
         world.rlva_console_input("@showloc=y");
-        assert_eq!(whereabouts(&world, &settings, &at), Ok(Whereabouts::Away));
+        assert_eq!(way_to(&world, &settings, &at), Ok(Whereabouts::Away));
     }
 
     fn named(name: &str) -> CameraLocation {
@@ -1248,7 +1393,7 @@ mod tests {
         let (mut world, settings, _) = at_home();
         arrive(&mut world, "East Region", origin_to_handle(256_256, 256_000));
         let at = named("east region");
-        assert_eq!(whereabouts(&world, &settings, &at), Ok(Whereabouts::Away));
+        assert_eq!(way_to(&world, &settings, &at), Ok(Whereabouts::Away));
     }
 
     /// By teleport to a region `east` metres from home, whose simulator has
@@ -1264,7 +1409,7 @@ mod tests {
         world.apply(NetEvent::MainRegionChanged { handle: there });
         arrive(&mut world, "Next Region", there);
         assert!(world.regions.contains_key(&home), "not closed yet");
-        [example(), named("Next Region")].map(|at| whereabouts(&world, &settings, &at))
+        [example(), named("Next Region")].map(|at| way_to(&world, &settings, &at))
     }
 
     #[test]
@@ -1277,21 +1422,105 @@ mod tests {
         assert_eq!(just_left(768), [Ok(Whereabouts::Away), Ok(Whereabouts::Here)]);
     }
 
+    /// The avatar in "Example Region", the camera over the one east of it.
+    fn over_the_neighbour() -> Scene {
+        let mut scene = scenes::tests::scene("One");
+        let at = &mut scene.camera_specification.camera_location;
+        (at.sim, at.x) = ("East Region".to_owned(), 14.0);
+        scene.local_only_content.me_avatar = Some(AvatarLocation {
+            sim: "Example Region".to_owned(),
+            x: 250.0,
+            y: 64.0,
+            z: 25.0,
+            camera_sim_offset: None,
+        });
+        scene
+    }
+
+    /// In the region of that name, the one at home or one beside or far.
+    fn standing_in(name: &str) -> (World, Settings) {
+        let (mut world, settings, _) = at_home();
+        for (region, x) in [("East Region", 256_256), ("Far Region", 300_032)] {
+            arrive(&mut world, region, origin_to_handle(x, 256_000));
+        }
+        let handle = world.regions.values().find(|r| r.name == name).expect(name).handle;
+        world.apply(NetEvent::MainRegionChanged { handle });
+        assert_eq!(world.region_name(), name);
+        (world, settings)
+    }
+
+    #[test]
+    fn where_the_avatar_stood_a_view_over_the_neighbour_is_restored() {
+        let (world, settings) = standing_in("Example Region");
+        assert_eq!(whereabouts(&world, &settings, &over_the_neighbour()), Ok(Whereabouts::Here));
+    }
+
+    #[test]
+    fn a_view_over_the_neighbour_comes_back_without_it_in_view() {
+        let (world, _) = standing_in("Example Region");
+        let (alone, _, _) = at_home();
+        let mut scene = over_the_neighbour();
+        let point = Some(Vec3::new(256.0 + 14.0, 64.25, 27.1));
+        // an older file: only while that region is connected
+        assert_eq!(camera_point(&world, &scene), point);
+        assert_eq!(camera_point(&alone, &scene), None);
+        let mut offset = |offset| {
+            scene.local_only_content.me_avatar.as_mut().expect("saved").camera_sim_offset = Some(offset);
+            camera_point(&alone, &scene)
+        };
+        assert_eq!(offset([256.0, 0.0]), point);
+        assert_eq!(offset([1.0e9, 0.0]), None, "not believed");
+        // without the avatar's place the camera's region is the place
+        scene.local_only_content.me_avatar = None;
+        assert_eq!(camera_point(&alone, &scene), Some(Vec3::new(14.0, 64.25, 27.1)));
+    }
+
+    #[test]
+    fn from_under_the_camera_one_goes_to_where_the_avatar_stood() {
+        let (world, settings) = standing_in("East Region");
+        assert_eq!(whereabouts(&world, &settings, &over_the_neighbour()), Ok(Whereabouts::Away));
+    }
+
+    #[test]
+    fn a_teleport_lands_where_the_avatar_stood_wherever_the_camera_was() {
+        let (world, settings) = standing_in("Far Region");
+        let scene = over_the_neighbour();
+        assert_eq!(whereabouts(&world, &settings, &scene), Ok(Whereabouts::Away));
+        let (sim, at) = ("Example Region", [250.0, 64.0, 25.0]);
+        assert_eq!(scene.place(), scenes::Place { sim, at });
+    }
+
+    #[test]
+    fn without_the_avatars_place_the_cameras_counts() {
+        let mut scene = over_the_neighbour();
+        scene.local_only_content.me_avatar = None;
+        let (sim, at) = ("East Region", [14.0, 64.25, 27.1]);
+        assert_eq!(scene.place(), scenes::Place { sim, at });
+        for (region, wanted) in [
+            ("Example Region", Whereabouts::Away),
+            ("East Region", Whereabouts::Here),
+            ("Far Region", Whereabouts::Away),
+        ] {
+            let (world, settings) = standing_in(region);
+            assert_eq!(whereabouts(&world, &settings, &scene), Ok(wanted), "{region}");
+        }
+    }
+
     #[test]
     fn a_scene_of_another_grid_or_an_unknown_one_is_refused() {
         let (mut world, mut settings, home) = at_home();
         let mut at = example();
         at.grid = "second-life:aditi".to_owned();
         let other = Err(tr!("scenes-restore-other-grid", grid = "second-life:aditi"));
-        assert_eq!(whereabouts(&world, &settings, &at), other);
+        assert_eq!(way_to(&world, &settings, &at), other);
         // OpenSim: the region of that name, on the grid it says it is on
         settings.grid = GridChoice::Custom;
         settings.custom_login_uri = "http://one.example:8002/".to_owned();
         world.home_grid = Some("one.example:8002".to_owned());
         at.grid = "opensim:one.example:8002".to_owned();
-        assert_eq!(whereabouts(&world, &settings, &at), Err(tr!("scenes-refused-grid").to_owned()));
+        assert_eq!(way_to(&world, &settings, &at), Err(tr!("scenes-refused-grid").to_owned()));
         world.regions.get_mut(&home).expect("home").lsl_syntax_id = Some(uuid::Uuid::from_u128(1));
-        assert_eq!(whereabouts(&world, &settings, &at), Ok(Whereabouts::Here));
+        assert_eq!(way_to(&world, &settings, &at), Ok(Whereabouts::Here));
         // left for a grid whose map has a region right beside that place
         let there = origin_to_handle(256_256, 256_000);
         world.apply(NetEvent::MainRegionChanged { handle: there });
@@ -1300,9 +1529,9 @@ mod tests {
         region.lsl_syntax_id = Some(uuid::Uuid::from_u128(1));
         region.opensim.grid_url = "http://two.example:8002/".to_owned();
         let other = Err(tr!("scenes-restore-other-grid", grid = at.grid.as_str()));
-        assert_eq!(whereabouts(&world, &settings, &at), other);
+        assert_eq!(way_to(&world, &settings, &at), other);
         at.grid = "opensim:two.example:8002".to_owned();
-        assert_eq!(whereabouts(&world, &settings, &at), Ok(Whereabouts::Here));
+        assert_eq!(way_to(&world, &settings, &at), Ok(Whereabouts::Here));
     }
 
     #[test]
