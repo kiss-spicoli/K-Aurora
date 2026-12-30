@@ -16,17 +16,109 @@ use glam::Vec3;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use std::time::{Duration, Instant};
 
+/// Why a Scene moves nothing. The user reads the notice, which names the sim
+/// where that helps; the log gets the fixed word only, for logs are handed on
+/// with bug reports.
+#[derive(Debug, PartialEq)]
+pub(super) struct Refusal {
+    pub(super) notice: String,
+    word: &'static str,
+}
+
+impl Refusal {
+    fn new(word: &'static str, notice: impl Into<String>) -> Self {
+        Self {
+            notice: notice.into(),
+            word,
+        }
+    }
+
+    /// What the log gets.
+    pub(super) fn logged(&self) -> &str {
+        self.word
+    }
+
+    fn held() -> Self {
+        Self::new("the camera is restricted", tr!("scenes-restore-held"))
+    }
+
+    fn headset() -> Self {
+        Self::new("in the headset", tr!("scenes-restore-headset"))
+    }
+
+    fn hidden() -> Self {
+        Self::new("the location is hidden", tr!("scenes-restore-hidden"))
+    }
+
+    fn grid_unknown() -> Self {
+        Self::new("the grid is not known yet", tr!("scenes-refused-grid"))
+    }
+
+    /// `grid`: the one the file names, or the address its sim's name is.
+    fn other_grid(grid: &str) -> Self {
+        Self::new("another grid", tr!("scenes-restore-other-grid", grid = grid))
+    }
+
+    fn gone() -> Self {
+        Self::new("the Scene is gone", tr!("scenes-gone"))
+    }
+
+    fn not_here(sim: &str) -> Self {
+        Self::new("the Scene is elsewhere", tr!("scenes-restore-elsewhere", region = sim))
+    }
+
+    fn camera_unseen(sim: &str) -> Self {
+        Self::new("the camera's sim is not in view", tr!("scenes-camera-region-unseen", region = sim))
+    }
+
+    fn busy(sim: &str) -> Self {
+        Self::new("another one is under way", tr!("scenes-teleport-busy", region = sim))
+    }
+
+    fn refused(sim: &str) -> Self {
+        Self::new("the teleport was refused", tr!("scenes-teleport-refused", region = sim))
+    }
+
+    fn failed(name: &str, sim: &str) -> Self {
+        let notice = tr!("scenes-teleport-failed", name = name, region = sim);
+        Self::new("the teleport failed or was cancelled", notice)
+    }
+
+    fn elsewhere(name: &str, sim: &str) -> Self {
+        let notice = tr!("scenes-teleport-elsewhere", name = name, region = sim);
+        Self::new("the teleport did not end in its sim", notice)
+    }
+}
+
 /// Why no Scene moves the camera now, whichever it is: RLVa holds the view,
 /// or a headset has it. Its views have a rig of their own (`apply_vr_mode`),
 /// and one that jumps or tilts by itself is bad for whoever wears it.
-fn restore_refused(held: bool, headset: Option<crate::camera::VrView>) -> Option<String> {
+fn restore_refused(held: bool, headset: Option<crate::camera::VrView>) -> Option<Refusal> {
     if held {
-        Some(tr!("scenes-restore-held").to_owned())
+        Some(Refusal::held())
     } else if headset.is_some() {
-        Some(tr!("scenes-restore-headset").to_owned())
+        Some(Refusal::headset())
     } else {
         None
     }
+}
+
+/// RLVa holds the avatar where it is: @tploc, or @unsit on one who sits.
+/// Asked before a Scene's teleport starts anything, as the place windows do:
+/// by name, a sim the map does not know passes the command's rule and is asked
+/// about again only once the avatar is off its seat
+/// (`App::send_deferred_teleport`), where @unsit finds nobody sitting.
+fn held_in_place(world: &World, sim: &str) -> Option<Refusal> {
+    (!world.rlva_can_teleport_location()).then(|| Refusal::refused(sim))
+}
+
+/// The Scene "Restore" was pressed for, as found in the list. The press is the
+/// newer wish: a view that still waits, for its teleport's landing or for its
+/// camera's sim, is given up, or it would move the camera later.
+fn to_restore(waiting: &mut Option<Journey>, found: Result<Scene, Refusal>) -> Result<Scene, Refusal> {
+    let scene = found?;
+    *waiting = None;
+    Ok(scene)
 }
 
 /// The grid the avatar is on, as a Scene records it; None until it is known.
@@ -44,18 +136,18 @@ enum Whereabouts {
     Away,
 }
 
-/// Err: the notice that says why the Scene cannot be shown from here at all.
-fn whereabouts(world: &World, settings: &Settings, scene: &Scene) -> Result<Whereabouts, String> {
+/// Err: why the Scene cannot be shown from here at all.
+fn whereabouts(world: &World, settings: &Settings, scene: &Scene) -> Result<Whereabouts, Refusal> {
     // before anything that would name the region
     if world.rlva.has("showloc") {
-        return Err(tr!("scenes-restore-hidden").to_owned());
+        return Err(Refusal::hidden());
     }
     let Some(grid) = grid_here(world, settings) else {
-        return Err(tr!("scenes-refused-grid").to_owned());
+        return Err(Refusal::grid_unknown());
     };
     let recorded = scene.camera_specification.camera_location.grid.as_str();
     if grid != recorded {
-        return Err(tr!("scenes-restore-other-grid", grid = recorded));
+        return Err(Refusal::other_grid(recorded));
     }
     let sim = scene.place().sim;
     // as in KStorm, only the avatar's own region counts: a region left by a
@@ -68,7 +160,7 @@ fn whereabouts(world: &World, settings: &Settings, scene: &Scene) -> Result<Wher
     // whatever grid the file names
     let address = sim.contains("://") || crate::grids::link_grid(sim).is_some();
     if address {
-        return Err(tr!("scenes-restore-other-grid", grid = sim));
+        return Err(Refusal::other_grid(sim));
     }
     Ok(Whereabouts::Away)
 }
@@ -205,7 +297,7 @@ impl App {
         let way = |scene: &Scene| match whereabouts(world, settings, scene) {
             Ok(Whereabouts::Here) => Way::Restore,
             Ok(Whereabouts::Away) => Way::Teleport,
-            Err(why) => Way::Closed(why),
+            Err(why) => Way::Closed(why.notice),
         };
         let hidden = |sim: &str| world.rlva_hides_region(sim);
         let entries = self.scene_store.entries();
@@ -242,17 +334,13 @@ impl App {
             Action::Replace(scene) => Request::Save { scene, replace: true },
             Action::Restore { file } => {
                 if let Err(why) = self.restore_scene(&file) {
-                    log::info!("scenes: not restored: {why}");
-                    self.scenes_ui.refusal = Some(why.clone());
-                    self.scene_message(why);
+                    self.scene_refused("not restored", why);
                 }
                 return;
             }
             Action::Teleport { file } => {
                 if let Err(why) = self.travel_to_scene(&file) {
-                    log::info!("scenes: no teleport: {why}");
-                    self.scenes_ui.refusal = Some(why.clone());
-                    self.scene_message(why);
+                    self.scene_refused("no teleport", why);
                 }
                 return;
             }
@@ -281,26 +369,37 @@ impl App {
     /// The camera goes to a saved Scene, with its lens, as if moved there by
     /// hand; the draw distance stays the user's (the window names one that
     /// differs). Only in the region the avatar is in: the others go by
-    /// `travel_to_scene`. Err: the notice that says why not.
-    fn restore_scene(&mut self, file: &str) -> Result<(), String> {
-        let scene = self.scene_saved(file)?;
+    /// `travel_to_scene`.
+    fn restore_scene(&mut self, file: &str) -> Result<(), Refusal> {
+        let found = self.scene_saved(file);
+        // (before it is shown: one that cannot be shown gives the waiting view
+        // up too)
+        let scene = to_restore(&mut self.scene_journey, found)?;
         self.show_scene(&scene)?;
         log::info!("scenes: restored {file}");
         Ok(())
     }
 
-    fn scene_saved(&self, file: &str) -> Result<Scene, String> {
+    fn scene_saved(&self, file: &str) -> Result<Scene, Refusal> {
         self.scene_store
             .entries()
             .iter()
             .find(|e| e.file == file)
             .map(|e| e.scene.clone())
-            .ok_or_else(|| tr!("scenes-gone").to_owned())
+            .ok_or_else(Refusal::gone)
+    }
+
+    /// Why a Scene moved nothing: in the window, as a notice and, by its word,
+    /// in the log.
+    fn scene_refused(&mut self, what: &str, why: Refusal) {
+        log::info!("scenes: {what}: {}", why.logged());
+        self.scenes_ui.refusal = Some(why.notice.clone());
+        self.scene_message(why.notice);
     }
 
     /// Teleport to the sim of a saved Scene; its view follows after the
-    /// landing. Err: the notice that says why not.
-    fn travel_to_scene(&mut self, file: &str) -> Result<(), String> {
+    /// landing.
+    fn travel_to_scene(&mut self, file: &str) -> Result<(), Refusal> {
         let scene = self.scene_saved(file)?;
         self.scene_teleport(&scene)?;
         // (after it: starting a teleport gives up the view of the last one)
@@ -311,7 +410,7 @@ impl App {
 
     /// Teleport to a Scene's place: where the avatar stood, else the camera's
     /// point. Where the landing was asked; Err: why nothing started.
-    pub(super) fn scene_teleport(&mut self, scene: &Scene) -> Result<Vec3, String> {
+    pub(super) fn scene_teleport(&mut self, scene: &Scene) -> Result<Vec3, Refusal> {
         if let Some(why) = restore_refused(self.world.rlva.camera_view_held(), self.vr_mode) {
             return Err(why);
         }
@@ -319,7 +418,12 @@ impl App {
         let scenes::Place { sim, at: [x, y, z] } = scene.place();
         // the one under way goes on, with the view that waits for it
         if self.world.teleporting || self.demo_tp_start.is_some() {
-            return Err(tr!("scenes-teleport-busy", region = sim));
+            return Err(Refusal::busy(sim));
+        }
+        // (a change in Preferences first, as `user_teleport_allowed` does)
+        self.rlva_sync_settings();
+        if let Some(why) = held_in_place(&self.world, sim) {
+            return Err(why);
         }
         let landing = Vec3::new(x as f32, y as f32, z as f32);
         let asking = self.suitcase_ask.is_some();
@@ -330,7 +434,7 @@ impl App {
         if !asking {
             self.suitcase_ask = None;
         }
-        Err(tr!("scenes-teleport-refused", region = sim))
+        Err(Refusal::refused(sim))
     }
 
     /// Every frame, with the interface hidden too: the view of a Scene
@@ -362,9 +466,9 @@ impl App {
             scene.place().sim
         };
         let shown = if next == Next::GiveUp {
-            Err(tr!("scenes-teleport-failed", name = name, region = sim))
+            Err(Refusal::failed(name, sim))
         } else if here == Ok(Whereabouts::Away) {
-            Err(tr!("scenes-teleport-elsewhere", name = name, region = sim))
+            Err(Refusal::elsewhere(name, sim))
         } else {
             self.show_scene(&scene)
         };
@@ -374,25 +478,21 @@ impl App {
                 // such as that of a second teleport pressed on the way
                 self.scenes_ui.refusal = None;
             }
-            Err(why) => {
-                log::info!("scenes: not restored after the teleport: {why}");
-                self.scenes_ui.refusal = Some(why.clone());
-                self.scene_message(why);
-            }
+            Err(why) => self.scene_refused("not restored after the teleport", why),
         }
     }
 
     /// The view of `restore_scene`.
-    fn show_scene(&mut self, scene: &Scene) -> Result<(), String> {
+    fn show_scene(&mut self, scene: &Scene) -> Result<(), Refusal> {
         if let Some(why) = restore_refused(self.world.rlva.camera_view_held(), self.vr_mode) {
             return Err(why);
         }
         let spec = &scene.camera_specification;
         if whereabouts(&self.world, &self.settings, scene)? == Whereabouts::Away {
-            return Err(tr!("scenes-restore-elsewhere", region = scene.place().sim));
+            return Err(Refusal::not_here(scene.place().sim));
         }
         let Some(eye) = camera_point(&self.world, scene) else {
-            return Err(tr!("scenes-camera-region-unseen", region = spec.camera_location.sim.as_str()));
+            return Err(Refusal::camera_unseen(&spec.camera_location.sim));
         };
         let o = spec.camera_orientation;
         let aspect = self.view_aspect();
@@ -1235,7 +1335,7 @@ mod tests {
     fn way_to(world: &World, settings: &Settings, at: &CameraLocation) -> Result<Whereabouts, String> {
         let mut scene = scenes::tests::scene("One");
         scene.camera_specification.camera_location = at.clone();
-        whereabouts(world, settings, &scene)
+        whereabouts(world, settings, &scene).map_err(|why| why.notice)
     }
 
     fn example() -> CameraLocation {
@@ -1548,10 +1648,67 @@ mod tests {
 
     #[test]
     fn a_scene_is_not_restored_in_a_headset_nor_under_a_held_view() {
-        assert_eq!(restore_refused(false, None), None);
+        let refused = |held, view| restore_refused(held, view).map(|why| why.notice);
+        assert_eq!(refused(false, None), None);
         for view in [VrView::Avatar, VrView::FirstPerson, VrView::Flycam] {
-            assert_eq!(restore_refused(false, Some(view)).as_deref(), Some(tr!("scenes-restore-headset")));
+            assert_eq!(refused(false, Some(view)).as_deref(), Some(tr!("scenes-restore-headset")));
         }
-        assert_eq!(restore_refused(true, None).as_deref(), Some(tr!("scenes-restore-held")));
+        assert_eq!(refused(true, None).as_deref(), Some(tr!("scenes-restore-held")));
+    }
+
+    #[test]
+    fn a_seated_avatar_is_held_from_a_scenes_teleport() {
+        let (mut world, _, _) = at_home();
+        // (the console's commands are the avatar's own: it needs a name)
+        world.agent_id = uuid::Uuid::from_u128(1);
+        world.rlva_configure(true);
+        world.agent.seated = true;
+        // neither connected nor on the map: RLVa's rule for the command itself
+        // lets such a name through
+        let sim = "Never Seen";
+        let held = |world: &World| held_in_place(world, sim);
+        assert_eq!(held(&world), None, "nothing forbids it");
+        world.rlva_console_input("@unsit=n");
+        assert!(world.rlva.has("unsit"), "the restriction holds");
+        assert_eq!(held(&world), Some(Refusal::refused(sim)));
+        world.agent.seated = false;
+        assert_eq!(held(&world), None, "standing");
+        world.agent.seated = true;
+        world.rlva_console_input("@unsit=y");
+        assert_eq!(held(&world), None, "allowed again");
+        world.rlva_console_input("@tploc=n");
+        assert_eq!(held(&world), Some(Refusal::refused(sim)));
+    }
+
+    #[test]
+    fn restore_gives_up_the_view_that_waits() {
+        let waiting = || Some(Journey::new(scenes::tests::scene("First")));
+        // another Scene, found in the list: whether it can be shown or not,
+        // the first one's view must not follow later
+        let mut journey = waiting();
+        assert!(to_restore(&mut journey, Ok(scenes::tests::scene("Second"))).is_ok());
+        assert!(journey.is_none());
+        // a Scene that is gone changes nothing
+        let mut journey = waiting();
+        assert!(to_restore(&mut journey, Err(Refusal::gone())).is_err());
+        assert!(journey.is_some());
+    }
+
+    #[test]
+    fn the_log_gets_a_word_and_not_the_sims_name() {
+        let sim = "Never Seen";
+        let named = [
+            Refusal::other_grid(sim),
+            Refusal::not_here(sim),
+            Refusal::camera_unseen(sim),
+            Refusal::busy(sim),
+            Refusal::refused(sim),
+            Refusal::failed("One", sim),
+            Refusal::elsewhere("One", sim),
+        ];
+        for why in named {
+            assert!(why.notice.contains(sim), "the user reads where: {why:?}");
+            assert!(!why.logged().contains(sim), "in the log: {}", why.logged());
+        }
     }
 }
