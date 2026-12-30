@@ -1539,7 +1539,12 @@ mod tests {
             .expect("shown")
             .center();
         frame(&mut window, &mut bands, &mut open, vec![egui::Event::PointerMoved(over)]);
-        for label in [aurora_i18n::tr!("common-reset"), aurora_i18n::tr!("common-yes")] {
+        let (reset, no, yes) = (
+            aurora_i18n::tr!("common-reset"),
+            aurora_i18n::tr!("common-no"),
+            aurora_i18n::tr!("common-yes"),
+        );
+        for label in [reset, no, reset, yes] {
             // (the question adds lines below the fold)
             frame(
                 &mut window,
@@ -1573,6 +1578,10 @@ mod tests {
             frame(&mut window, &mut bands, &mut open, vec![egui::Event::PointerMoved(pos)]);
             frame(&mut window, &mut bands, &mut open, vec![button(true)]);
             frame(&mut window, &mut bands, &mut open, vec![button(false)]);
+            if label == no {
+                assert!(open && window.distance_tab == 2, "No closes nothing");
+                assert!(bands.show && bands.exposure_of(1) == -1.0, "No keeps the distances");
+            }
         }
         assert!(!open && bands.exposure_of(1) == 0.0, "the Reset was confirmed");
         assert!(!bands.show && !bands.active(), "the distances' colours are off");
