@@ -44,6 +44,7 @@ pub mod hold;
 pub mod home;
 pub mod http_body;
 mod im_reply;
+pub mod image_udp;
 pub mod inventory;
 pub mod land;
 pub mod land_tool;
