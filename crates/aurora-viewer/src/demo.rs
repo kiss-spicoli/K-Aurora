@@ -1236,6 +1236,15 @@ pub fn outfit_attachment(item: &aurora_net::AttachRequest) -> ObjectUpdate {
     o
 }
 
+/// [`outfit_attachment`] as a small glowing box, to be told apart on screen.
+pub fn visible_attachment(item: &aurora_net::AttachRequest, color: [f32; 4]) -> ObjectUpdate {
+    let mut o = outfit_attachment(item);
+    o.scale = Vec3::splat(0.2);
+    o.volume = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
+    o.texture_entry = Some(te(color, 0, true, 0.0));
+    o
+}
+
 /// Own chest and facial attachments, including a linked skull child, for
 /// the first-person visibility scenarios. No grid assets are requested.
 pub fn first_person_visibility_events() -> Vec<NetEvent> {

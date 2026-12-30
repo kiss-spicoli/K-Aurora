@@ -167,6 +167,8 @@ pub(super) struct StandInSession {
     /// "Dress like...", when open: for whom, the word being typed, and when
     /// the "Me" outfits were last asked for.
     dress_like: Option<(u32, String, f64)>,
+    /// Its question about pieces that are not here: the ones it named.
+    dress_missing: Option<(u32, Vec<Uuid>)>,
     /// The camera as it was before adopting.
     pub home: Option<crate::camera::Camera>,
     /// The stand-in the camera is on.
@@ -220,6 +222,7 @@ struct Demo {
     objects: usize,
     failures: u32,
     places: Vec<[f32; 3]>,
+    since: Option<std::time::Instant>,
 }
 
 fn refusal(r: Refusal) -> &'static str {
@@ -231,6 +234,8 @@ fn refusal(r: Refusal) -> &'static str {
         Refusal::MeReading => aurora_i18n::tr!("standin-dress-reading"),
         Refusal::MeFailed => aurora_i18n::tr!("standin-dress-unread"),
         Refusal::NoMeOutfit => aurora_i18n::tr!("standin-dress-no-me"),
+        Refusal::MeEmpty => aurora_i18n::tr!("standin-dress-me-empty"),
+        Refusal::MePiece => aurora_i18n::tr!("standin-dress-me-piece"),
         Refusal::TooMuch => aurora_i18n::tr!("standin-dress-too-much"),
         Refusal::Full => aurora_i18n::tr!("standin-full"),
         Refusal::NoSuchStandIn => aurora_i18n::tr!("standin-unknown"),
@@ -332,6 +337,8 @@ impl App {
             Refusal::MeReading => "not ready: our outfits are still being read".to_owned(),
             Refusal::MeFailed => "a \"Me\" outfit could not be read".to_owned(),
             Refusal::NoMeOutfit => "no \"Me\" outfit is worn or noted".to_owned(),
+            Refusal::MeEmpty => "the \"Me\" outfit has no attachments now".to_owned(),
+            Refusal::MePiece => "a piece of the \"Me\" outfit is worn by neither of us".to_owned(),
             Refusal::TooMuch => "too much for one stand-in".to_owned(),
             Refusal::Full => "no room for another stand-in".to_owned(),
             Refusal::NotHere => format!("stand-in n={n} is in another region"),
@@ -1033,6 +1040,19 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(ME_ASK_SECONDS));
         }
         let (mut worn, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+        // (asked about one stand-in's missing pieces, and only that one's)
+        let asked_about = self.standins.dress_missing.take().filter(|(n, _)| *n == number).map(|(_, m)| m);
+        let missing_names = asked_about.as_ref().map(|missing| {
+            let names: Vec<String> = missing
+                .iter()
+                .map(|item| {
+                    self.world
+                        .standin_piece_name(*item)
+                        .unwrap_or_else(|| aurora_i18n::tr!("standin-dress-unnamed").to_string())
+                })
+                .collect();
+            names.join(", ")
+        });
         let typed_already = word != self.settings.standin_me_word;
         let mut entered = false;
         egui::Area::new(egui::Id::unique("standin_dress_like"))
@@ -1051,8 +1071,13 @@ impl App {
                         }
                     }
                     // (not before what it would keep is shown for the word typed)
-                    ui.add_enabled_ui(me.is_ok() && !typed_already, |ui| {
-                        worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-worn")).clicked();
+                    ui.add_enabled_ui(me.is_ok() && !typed_already, |ui| match &missing_names {
+                        None => worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-worn")).clicked(),
+                        Some(names) => {
+                            ui.label(aurora_i18n::tr!("standin-dress-missing", names = names.as_str()));
+                            worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-go-on")).clicked();
+                            cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-stop")).clicked();
+                        }
                     });
                     widgets::divider(ui, p);
                     ui.label(aurora_i18n::tr!("standin-dress-me-word"));
@@ -1069,6 +1094,16 @@ impl App {
             self.settings.save();
             asked = f64::MIN;
         }
+        // a piece we should be wearing is not here: named first, and asked
+        // again when another has gone meanwhile
+        let mut question = asked_about.clone();
+        if worn && !cancel {
+            let missing = self.world.standin_dress_missing(number);
+            if !missing.is_empty() && asked_about.as_ref().is_none_or(|a| missing.iter().any(|m| !a.contains(m))) {
+                question = Some(missing);
+                worn = false;
+            }
+        }
         if worn {
             self.standin_load();
             match self.world.dress_standin_in_worn(number) {
@@ -1080,6 +1115,7 @@ impl App {
         }
         if !worn && !cancel {
             self.standins.dress_like = Some((number, word, asked));
+            self.standins.dress_missing = question.map(|missing| (number, missing));
         }
     }
 
@@ -1473,7 +1509,7 @@ impl App {
         !self.demo
             || matches!(
                 Self::demo_mode().as_deref(),
-                None | Some("save" | "restore" | "locks" | "locks-restore" | "offset" | "offset-restore")
+                None | Some("save" | "restore" | "locks" | "locks-restore" | "offset" | "offset-restore" | "dress" | "dress-restore")
             )
     }
 
@@ -2082,36 +2118,51 @@ impl App {
         log::info!("demo standins: {verdict} ({} failures)", self.standins.demo.failures);
     }
 
-    /// `AURORA_DEMO_STANDINS=dress`: one stand-in, a made-up "Me" outfit of
-    /// what we wear, and the "Dress like..." window, left open.
-    fn standin_demo_dress(&mut self) {
-        let Some(start) = self.standins.demo.start else {
-            // early, so that what we wear has settled when it is asked about
-            if self.frame_count == 300 {
-                self.world.demo_me_outfit();
-            }
-            if self.frame_count < 600 || !self.world.standins_loaded() {
-                return;
-            }
-            self.standin_demo_clips();
-            let Ok(number) = self.world.new_standin(false) else {
-                return;
-            };
-            let word = self.settings.standin_me_word.clone();
-            self.standins.dress_like = Some((number, word, f64::MIN));
-            self.standins.demo.start = Some(self.frame_count);
+    /// `AURORA_DEMO_STANDINS=dress`: one stand-in in a yellow piece of a
+    /// made-up "Me" outfit and a blue one, while we change the blue for a red
+    /// one. Its menu and "What you wear now" are clicked from outside; the
+    /// verdict is what it wears then. `=dress-restore` looks at it again.
+    fn standin_demo_dress(&mut self, first: bool) {
+        use crate::world::standins::dress::{DEMO_BLUE, DEMO_RED, DEMO_YELLOW};
+        let done = self.standins.demo.failures > 0 || !self.standins.demo.places.is_empty();
+        if done {
             return;
-        };
-        if self.frame_count != start + 120 {
+        }
+        if first && self.frame_count == 300 {
+            self.world.demo_me_outfit();
+        }
+        if self.frame_count < 600 || !self.world.standins_loaded() {
+            return;
+        }
+        if self.standins.demo.since.is_none() {
+            self.standin_demo_clips();
+            if !first || self.world.new_standin(false).is_ok() {
+                self.standins.demo.start = Some(self.frame_count);
+                self.standins.demo.since = Some(std::time::Instant::now());
+            }
             return;
         }
         let number = self.world.standin_list().first().map_or(0, |s| s.0);
-        let kept = self.world.standin_me_outfit(number);
-        self.demo_check(kept.is_ok(), &format!("the Me outfit is found ({kept:?})"));
-        let dressed = self.world.dress_standin_in_worn(number);
-        self.demo_check(dressed.is_ok(), &format!("dressed in what we wear ({dressed:?})"));
-        let verdict = if self.standins.demo.failures == 0 { "PASS" } else { "FAIL" };
-        log::info!("demo standins: {verdict} ({} failures)", self.standins.demo.failures);
+        let worn = self.world.standin_worn_items(number);
+        let has = |id: u128| worn.contains(&Uuid::from_u128(id));
+        if first && self.standins.demo.start.is_some_and(|s| self.frame_count == s + 30) {
+            let as_made = has(DEMO_YELLOW) && has(DEMO_BLUE) && !has(DEMO_RED);
+            self.demo_check(as_made, "made in the yellow piece and the blue one");
+            self.world.demo_change_worn();
+        }
+        // (dressed by presses from outside, or found again: each takes a while)
+        let waited = self.standins.demo.since.map_or(0.0, |s| s.elapsed().as_secs_f32());
+        let late = waited > if first { 90.0 } else { 40.0 };
+        if has(DEMO_YELLOW) && has(DEMO_RED) && !has(DEMO_BLUE) {
+            self.demo_check(true, "it wears the Me piece and ours, and the other one is off");
+            // (said once)
+            self.standins.demo.places.push([0.0; 3]);
+            let verdict = if self.standins.demo.failures == 0 { "PASS" } else { "FAIL" };
+            log::info!("demo standins: {verdict} ({} failures)", self.standins.demo.failures);
+        } else if late {
+            self.demo_check(false, &format!("dressed, {} pieces worn", worn.len()));
+            log::info!("demo standins: FAIL ({} failures)", self.standins.demo.failures);
+        }
     }
 
     /// A looping motion that bends a finger, drops the jaw and moves a wrist
@@ -2411,8 +2462,8 @@ impl App {
             self.standin_demo_store(mode == "save");
             return;
         }
-        if mode == "dress" {
-            self.standin_demo_dress();
+        if mode == "dress" || mode == "dress-restore" {
+            self.standin_demo_dress(mode == "dress");
             return;
         }
         let frame = self.frame_count;

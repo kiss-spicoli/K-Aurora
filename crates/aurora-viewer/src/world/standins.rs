@@ -215,6 +215,10 @@ pub enum Refusal {
     MeFailed,
     /// We wear no "Me" outfit whole, and none is noted on it.
     NoMeOutfit,
+    /// The "Me" outfit has no attachments, so there is nothing to keep.
+    MeEmpty,
+    /// A piece of the "Me" outfit is neither on it nor on us.
+    MePiece,
     /// More than a stand-in can wear.
     TooMuch,
     Full,
