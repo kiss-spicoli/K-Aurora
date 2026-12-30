@@ -6708,15 +6708,16 @@ both open states and the selection count. Capture at frame 620.
   before the script's first move, as in Firestorm).
 - **`AURORA_DEMO_BANDS=1|show|window|half`**: distance bands with the automatic
   edges, Mid +0.5 stops and warm, Far -2 stops and blue, the sky with it;
-  `show` also colours Mid amber and Far blue, `window` opens the Distance
-  Bands window at frame 300; `half` gives Mid and Far -1 stop (half their
+  `show` also colours Mid amber and Far blue, `window` opens "Personal
+  lighting" at frame 300; `half` gives Mid and Far -1 stop (half their
   light) untinted instead. With `AURORA_SUN_RAYS`, compare the rays: with
   the bands on they are drawn from the sky's light without Far's gain, at
   their own brightness; `AURORA_DEMO_BANDS_RAYS=<-2..2>` sets it in stops
-  (the window's Sun and moon rays slider, 0 by default). Nothing is saved. Local lights keep their brightness. The water
-  surface follows (its own brightness by band stays at 0). Clouds,
-  particles and weather do not follow the bands yet. The exposure meters the picture
-  without the bands, so they do not move it.
+  ("Personal lighting"'s Sun and moon rays slider, 0 by default). Nothing is
+  saved. Local lights keep their brightness. The water surface follows (its
+  own brightness by band stays at 0). Clouds take Far's light, as the sky
+  does; particles, debris and falling rain and snow do not follow the bands.
+  The exposure meters the picture without the bands, so they do not move it.
 - **`AURORA_DEMO_PROJECTOR=1|point`**: four lights, three of them
   projectors: a white projector facing a wall at 4.5 m, which projects
   the demo image (four colour quarters around a white disc), with
