@@ -2411,7 +2411,6 @@ ui-contacts-no-other-contact-sets = Ingen andre kontaktsett
 app-chat-commands-no-nearby-avatar-matches = Ingen avatar i nærheten samsvarer med «{ $name }».
 ui-contacts-no-contact-sets = Ingen kontaktsett
 ui-options-no-group-chats = Ingen gruppechatter
-ui-environment-no-local-sky-to-edit = Ingen lokal himmel å redigere.
 ui-land-media-no-contents = Ikke noe innhold
 ui-contacts-no-group-containing-was-found = Fant ingen gruppe som inneholder «{ $value0 }».
 ui-contacts-none-no-group-tag = Ingen (ingen gruppetittel)
