@@ -1364,6 +1364,7 @@ impl App {
                 Out::Exit => self.panels.snapshot = false,
             }
         }
+        // (the user's own lights always: the track's shine in no photo)
         self.placed_handles(ctx, p, projector);
         self.placed_texture_window(ctx, p);
     }
