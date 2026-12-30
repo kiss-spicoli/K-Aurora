@@ -1122,7 +1122,6 @@ impl App {
                         for line in &lines {
                             ui.label(line.as_str());
                         }
-                        ui.label(aurora_i18n::tr!("standin-dress-ask"));
                         worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-go-on")).clicked();
                         cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-stop")).clicked();
                     });
