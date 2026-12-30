@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// KStorm viewer sources (indra/, built on Firestorm):
+// KStorm viewer sources (indra/, built on AyaneStorm, itself built on Firestorm):
 //   newview/skins/default/xui/en/floater_ks_lighting_distance_bands.xml
 //     written by Kissmy Spicoli (KStorm); no copyright line
 //     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
