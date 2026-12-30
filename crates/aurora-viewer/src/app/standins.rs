@@ -258,6 +258,8 @@ fn refusal(r: Refusal) -> &'static str {
         }
         Refusal::ListUnread => aurora_i18n::tr!("standin-dress-list-unread"),
         Refusal::TooMuch => aurora_i18n::tr!("standin-dress-too-much"),
+        Refusal::OutfitUnread => aurora_i18n::tr!("standin-wardrobe-unread"),
+        Refusal::NotKept => aurora_i18n::tr!("standin-wardrobe-not-kept"),
         Refusal::Full => aurora_i18n::tr!("standin-full"),
         Refusal::NoSuchStandIn => aurora_i18n::tr!("standin-unknown"),
         Refusal::NotHere => aurora_i18n::tr!("standin-not-here"),

@@ -4,6 +4,7 @@
 use aurora_net::NetCommand;
 
 use super::*;
+use super::pieces::{self, PieceStore, Row};
 use crate::world::inventory::{FetchState, Folder};
 use crate::world::{appearance, outfit, outfit_folders};
 
@@ -461,6 +462,190 @@ impl World {
     }
 }
 
+/// The inventory kind of the Trash, of a link to a wearable and of the
+/// wearables: clothing, and a body part whose type 1 is the skin.
+const FT_TRASH: i32 = 14;
+const IT_WEARABLE: i32 = 18;
+const AT_CLOTHING: i32 = 5;
+const AT_BODYPART: i32 = 13;
+const WT_SKIN: u32 = 1;
+
+/// An outfit in the list of "Dress like...".
+#[derive(Debug, Clone, PartialEq)]
+pub struct OutfitRow {
+    pub id: Uuid,
+    pub name: String,
+    /// The folder of My Outfits it is grouped in; empty at the top.
+    pub group: String,
+    pub row: Row,
+}
+
+impl OutfitRow {
+    /// Whether every word typed is in its name or its folder's.
+    pub fn matches(&self, find: &str) -> bool {
+        let text = format!("{} {}", self.group, self.name).to_lowercase();
+        find.split_whitespace().all(|word| text.contains(&word.to_lowercase()))
+    }
+}
+
+/// What an outfit has for a stand-in.
+struct Contents {
+    objects: Vec<Uuid>,
+    layers: bool,
+    read: bool,
+}
+
+impl World {
+    fn all_outfits(&self) -> impl Iterator<Item = &Folder> {
+        let inv = &self.inventory;
+        inv.folders.values().filter(move |f| {
+            !f.library
+                && f.info.type_default == appearance::FT_OUTFIT
+                && outfit_folders::container(inv, f.info.parent)
+                && !inv.in_folder_type(f.info.id, FT_TRASH)
+        })
+    }
+
+    fn outfit_contents(&self, folder: &Folder) -> Contents {
+        let inv = &self.inventory;
+        let mut objects = self.me_pieces(folder.info.id);
+        objects.retain(|item| !inv.in_folder_type(*item, FT_TRASH));
+        let mut contents = Contents {
+            objects,
+            layers: false,
+            read: folder.state == FetchState::Fetched,
+        };
+        for link in appearance::folder_links(inv, folder.info.id) {
+            match inv.items.get(&link.target) {
+                Some(item) => {
+                    contents.layers |=
+                        item.asset_type == AT_CLOTHING || item.asset_type == AT_BODYPART && item.flags & 0xff == WT_SKIN;
+                }
+                // (which layer it is, is not known before it has come)
+                None => {
+                    contents.read &= link.inv_type != IT_WEARABLE || link.folder || inv.broken(&link.target);
+                }
+            }
+        }
+        contents
+    }
+
+    /// The outfits of "Dress like...", by name, each with what it lacks, and
+    /// how many "Me" outfits are left out.
+    pub fn standin_outfit_rows(&self, store: &PieceStore) -> (Vec<OutfitRow>, usize) {
+        let inv = &self.inventory;
+        let mut left_out = 0;
+        let outfits: Vec<(&Folder, Contents)> = self
+            .all_outfits()
+            .filter(|f| {
+                let me = is_me_name(&f.info.name, &self.standins.me_word);
+                left_out += usize::from(me);
+                !me
+            })
+            .map(|f| (f, self.outfit_contents(f)))
+            .collect();
+        // (the stored folder is listed once for all of them)
+        let stored = store.stored(outfits.iter().flat_map(|(_, c)| c.objects.iter().copied()));
+        let mut rows: Vec<OutfitRow> = outfits
+            .into_iter()
+            .map(|(f, c)| OutfitRow {
+                id: f.info.id,
+                name: f.info.name.clone(),
+                group: inv
+                    .folders
+                    .get(&f.info.parent)
+                    .filter(|p| p.info.type_default != appearance::FT_MY_OUTFITS)
+                    .map(|p| p.info.name.clone())
+                    .unwrap_or_default(),
+                row: pieces::row(&c.objects, c.layers, c.read, &stored),
+            })
+            .collect();
+        rows.sort_by_cached_key(|r| (r.name.to_lowercase(), r.id));
+        (rows, left_out)
+    }
+
+    /// Ask for the outfits not all read yet.
+    pub fn fetch_outfits(&mut self) -> Vec<NetCommand> {
+        let unread: Vec<Uuid> = self
+            .all_outfits()
+            .filter(|f| !self.outfit_contents(f).read)
+            .map(|f| f.info.id)
+            .collect();
+        let agent = self.agent_id;
+        unread
+            .into_iter()
+            .flat_map(|id| appearance::prepare_contents(&mut self.inventory, agent, id))
+            .collect()
+    }
+
+    /// "Dress like" an outfit we need not wear: it keeps its shape, its skin
+    /// and its "Me" outfit's attachments, everything else comes off, and the
+    /// outfit's kept pieces go on. A missing "Me" piece not among `accepted`
+    /// changes nothing and is returned to be asked.
+    pub fn dress_standin_in(
+        &mut self,
+        number: u32,
+        picked: Uuid,
+        accepted: &[Uuid],
+        store: &PieceStore,
+    ) -> Result<Option<DressQuestion>, Refusal> {
+        let (me, _) = self.standin_me_outfit(number)?;
+        let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
+        let old = self.standins.list[index].outfit.clone().ok_or(Refusal::OutfitLoading)?;
+        let folder = self.all_outfits().find(|f| f.info.id == picked).ok_or(Refusal::OutfitUnread)?;
+        let contents = self.outfit_contents(folder);
+        if !contents.read {
+            return Err(Refusal::OutfitUnread);
+        }
+        if contents.objects.is_empty() {
+            return Err(Refusal::NotKept);
+        }
+        let its = old.parts.worn_items();
+        let keep = self.me_pieces(me);
+        let mut add = Vec::new();
+        for item in &contents.objects {
+            if !(keep.contains(item) && its.contains(item)) {
+                add.push(store.read(*item).ok_or(Refusal::NotKept)?);
+            }
+        }
+        let mut me_missing = Vec::new();
+        for item in keep.iter().filter(|item| !its.contains(item) && !contents.objects.contains(item)) {
+            match store.read(*item) {
+                Some(piece) => add.push(piece),
+                None => me_missing.push(*item),
+            }
+        }
+        if me_missing.iter().any(|item| !accepted.contains(item)) {
+            let comes_off = its
+                .into_iter()
+                .filter(|item| !item.is_nil() && !keep.contains(item) && !contents.objects.contains(item))
+                .collect();
+            return Ok(Some(DressQuestion {
+                unlisted: Vec::new(),
+                me_missing,
+                comes_off,
+            }));
+        }
+        // (the "Me" things it has stay as they are)
+        let keep = keep.into_iter().collect();
+        let parts = old.parts.dressed_with(&keep, &old.parts.of_pieces(&add));
+        if !parts.is_sound() {
+            return Err(Refusal::TooMuch);
+        }
+        let dressed = Outfit {
+            id: Uuid::new_v4(),
+            parts,
+            params: old.params.clone(),
+            hover: old.hover,
+            half: old.half,
+            bakes: old.bakes.clone(),
+            generation: old.generation + 1,
+        };
+        self.standins.list[index].me = Some(me);
+        self.put_on(index, Arc::new(dressed)).map(|()| None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use aurora_net::inventory::{InvFolder, InvItem};
@@ -551,6 +736,91 @@ mod tests {
         w.inventory.folders.get_mut(&Uuid::from_u128(COF)).expect("cof").state = FetchState::Unknown;
         assert_eq!(w.dress_standin_in_worn(n, &[]), Err(Refusal::ListUnread));
         assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM)]);
+    }
+
+    fn wardrobe() -> (std::path::PathBuf, PieceStore) {
+        let account = std::env::temp_dir().join(format!("standin-wardrobe-{}", Uuid::new_v4()));
+        let key = aurora_assets::sealed::Key::from_bytes([1; 32]);
+        let store = PieceStore::new(pieces::folder(&account, "agni"), key, true);
+        (account, store)
+    }
+
+    fn keep_worn(w: &World, store: &PieceStore) {
+        for piece in w.capture_own_avatar(false).expect("us").pieces() {
+            store.keep(&piece).expect("kept");
+        }
+    }
+
+    fn row_of(w: &World, store: &PieceStore, id: Uuid) -> Row {
+        let (rows, _) = w.standin_outfit_rows(store);
+        rows.into_iter().find(|r| r.id == id).expect("listed").row
+    }
+
+    #[test]
+    fn a_stand_in_is_dressed_in_a_kept_outfit_we_do_not_wear() {
+        let (mut w, n, me) = made_as_me();
+        let (account, store) = wardrobe();
+        let gala = named_me_outfit(&mut w, FetchState::Fetched, "Gala night", 6);
+        link_piece(&mut w, gala, SCARF_ITEM, 2);
+        let plain = named_me_outfit(&mut w, FetchState::Fetched, "Plain", 8);
+        assert_eq!(row_of(&w, &store, gala), Row::Missing(vec![Uuid::from_u128(HAT_ITEM), Uuid::from_u128(SCARF_ITEM)]));
+        wear(&mut w, SCARF, SCARF_ITEM);
+        keep_worn(&w, &store);
+        take_off(&mut w, SCARF);
+        let (rows, left_out) = w.standin_outfit_rows(&store);
+        assert_eq!(left_out, 1, "the Me outfit");
+        assert!(rows.iter().all(|r| r.id != me));
+        assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [gala, plain]);
+        assert!(rows[0].matches("NIGHT gala") && !rows[1].matches("gala"));
+        assert_eq!(rows[0].row, Row::Ready { layers: false });
+        assert_eq!(w.dress_standin_in(n, gala, &[], &store), Ok(None));
+        assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM), Uuid::from_u128(SCARF_ITEM)]);
+        assert_eq!(w.dress_standin_in(n, plain, &[], &store), Ok(None));
+        assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM)], "what is not Me comes off");
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn a_missing_me_piece_comes_from_what_is_kept_or_is_asked_about() {
+        let (mut w, n, me) = made_as_me();
+        let (account, store) = wardrobe();
+        let plain = named_me_outfit(&mut w, FetchState::Fetched, "Plain", 8);
+        link_piece(&mut w, me, NEW_HEAD, 2);
+        let asked = w.dress_standin_in(n, plain, &[], &store).expect("asks").expect("a question");
+        assert_eq!(asked.me_missing, [Uuid::from_u128(NEW_HEAD)]);
+        wear(&mut w, SCARF, NEW_HEAD);
+        keep_worn(&w, &store);
+        take_off(&mut w, SCARF);
+        assert_eq!(w.dress_standin_in(n, plain, &[], &store), Ok(None));
+        assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM), Uuid::from_u128(NEW_HEAD)]);
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn an_outfit_not_kept_unread_or_of_layers_changes_nothing() {
+        let (mut w, n, _) = made_as_me();
+        let (account, store) = wardrobe();
+        let gala = named_me_outfit(&mut w, FetchState::Fetched, "Gala", 6);
+        link_piece(&mut w, gala, SCARF_ITEM, 2);
+        assert_eq!(w.dress_standin_in(n, gala, &[], &store), Err(Refusal::NotKept));
+        let unread = named_me_outfit(&mut w, FetchState::Unknown, "Unread", 8);
+        assert_eq!(row_of(&w, &store, unread), Row::Unread);
+        assert_eq!(w.dress_standin_in(n, unread, &[], &store), Err(Refusal::OutfitUnread));
+        let layers = named_me_outfit(&mut w, FetchState::Fetched, "Ink", 10);
+        let link = w.inventory.folders[&layers].items[0];
+        let tattoo = Uuid::from_u128(900);
+        w.inventory.items.get_mut(&link).expect("link").asset_id = tattoo;
+        w.inventory.items.get_mut(&link).expect("link").inv_type = 18;
+        assert_eq!(row_of(&w, &store, layers), Row::Unread, "the layer has not come");
+        let entry = InvItem {
+            id: tattoo,
+            asset_type: 5,
+            ..Default::default()
+        };
+        w.inventory.items.insert(tattoo, entry);
+        assert_eq!(row_of(&w, &store, layers), Row::LayersOnly);
+        assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM)]);
+        let _ = std::fs::remove_dir_all(account);
     }
 
     /// Put `item` on us as object `local`.

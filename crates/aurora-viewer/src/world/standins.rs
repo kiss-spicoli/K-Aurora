@@ -224,6 +224,10 @@ pub enum Refusal {
     ListUnread,
     /// More than a stand-in can wear.
     TooMuch,
+    /// The outfit picked is not all read yet.
+    OutfitUnread,
+    /// Not every piece of the outfit picked is kept: worn once, it is.
+    NotKept,
     Full,
     NoSuchStandIn,
     /// It waits in another region, or is not drawn yet.
