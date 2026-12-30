@@ -1771,7 +1771,10 @@ fn water_mirror(surface: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     // far past it.
     let far = clamp(along.xy / max(along.w, 0.001) * vec2<f32>(0.5, -0.5) + 0.5, vec2<f32>(0.001), vec2<f32>(0.999));
     let depth = textureLoad(water_refl_depth, min(vec2<i32>(far * size), last), 0);
-    if (depth * 2000.0 * max(along.w, 0.5) > start.z) { return sky_color(dir); }
+    // (the picture's own sky has Far's distance band: so has this one)
+    if (depth * 2000.0 * max(along.w, 0.5) > start.z) {
+        return sky_color(dir) * select(vec3<f32>(1.0), frame.band_far.rgb, bands_on());
+    }
     return textureSampleLevel(water_refl_tex, lin_clamp, far, 0.0).rgb;
 }
 

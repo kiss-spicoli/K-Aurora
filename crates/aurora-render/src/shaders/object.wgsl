@@ -3964,7 +3964,7 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
         let surface = portal_surface(records[in.record], in.uv, portal_aa);
         if (surface.alpha < 0.004) { discard; }
         let gain = band_gain(in.world_pos);
-        let color = band_show(rain_veiled(band_haze(apply_fog(surface.color * frame.sky_cloud_pd2.w * gain, in.world_pos), in.world_pos, gain), in.world_pos, true), in.world_pos);
+        let color = rain_veiled(band_show(band_haze(apply_fog(surface.color * frame.sky_cloud_pd2.w * gain, in.world_pos), in.world_pos, gain), in.world_pos), in.world_pos, true);
         return vec4<f32>(color * surface.alpha, surface.alpha);
     }
     // (not the portal surfaces above: they are not split by the water, and
@@ -4673,7 +4673,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
             let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
             let surface = portal_surface(rec, in.uv, portal_aa);
             let gain = band_gain(in.world_pos);
-            light = band_show(rain_veiled(band_haze(apply_fog(surface.color * frame.sky_cloud_pd2.w * gain, in.world_pos), in.world_pos, gain), in.world_pos, true), in.world_pos) * surface.alpha;
+            light = rain_veiled(band_show(band_haze(apply_fog(surface.color * frame.sky_cloud_pd2.w * gain, in.world_pos), in.world_pos, gain), in.world_pos), in.world_pos, true) * surface.alpha;
         } else {
             let c = shade_material(in, m).color;
             let lit = clamp(c.a * rez, 0.0, 1.0);
