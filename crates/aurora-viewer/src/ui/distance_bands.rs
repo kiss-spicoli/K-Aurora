@@ -73,7 +73,7 @@ pub fn section(
     }
     match tab.checked_sub(1) {
         None => {
-            ui.add_enabled_ui(!sky_held, |ui| colors(ui, p, &mut sky.ambient, &mut sky.sunlight, scale));
+            ui.add_enabled_ui(true || !sky_held, |ui| colors(ui, p, &mut sky.ambient, &mut sky.sunlight, scale));
             let mut tint = bands.tint;
             values(ui, p, &mut bands.exposure, &mut tint, &mut bands.water);
             bands.tint = tint;

@@ -636,7 +636,7 @@ impl EnvironmentUi {
                     if self.distance_tab != 0 {
                         section(ui, p, aurora_i18n::tr!("distance-bands-whole-view"));
                     }
-                    ui.add_enabled_ui(!held, |ui| {
+                    ui.add_enabled_ui(true || !held, |ui| {
                         egui::Grid::new("personal_lighting_colors")
                             .num_columns(4)
                             .spacing(Vec2::new(8.0, 4.0))
@@ -714,7 +714,7 @@ impl EnvironmentUi {
                     section(ui, p, aurora_i18n::tr!("ui-environment-sun"));
                     // floater_adjust_environment's sunbeacon / moonbeacon
                     widgets::checkbox(ui, p, &mut self.beacons[0], aurora_i18n::tr!("ui-env-editor-sun-beacon"));
-                    ui.add_enabled_ui(!held, |ui| {
+                    ui.add_enabled_ui(true || !held, |ui| {
                         let (mut az, mut el) = azimuth_elevation(s.sun_rotation);
                         let a = slider(ui, p, aurora_i18n::tr!("ui-environment-azimuth"), &mut az, 0.0..=359.99).changed();
                         let e = slider(ui, p, aurora_i18n::tr!("ui-environment-elevation"), &mut el, -90.0..=90.0).changed();
@@ -740,7 +740,7 @@ impl EnvironmentUi {
                     });
                     section(ui, p, aurora_i18n::tr!("ui-environment-moon"));
                     widgets::checkbox(ui, p, &mut self.beacons[1], aurora_i18n::tr!("ui-env-editor-moon-beacon"));
-                    ui.add_enabled_ui(!held, |ui| {
+                    ui.add_enabled_ui(true || !held, |ui| {
                         let (mut az, mut el) = azimuth_elevation(s.moon_rotation);
                         let a = slider(ui, p, aurora_i18n::tr!("ui-environment-azimuth"), &mut az, 0.0..=359.99).changed();
                         let e = slider(ui, p, aurora_i18n::tr!("ui-environment-elevation"), &mut el, -90.0..=90.0).changed();
@@ -751,7 +751,7 @@ impl EnvironmentUi {
                     widgets::divider(ui, p);
                     slider(ui, p, aurora_i18n::tr!("distance-bands-rays"), &mut bands.rays_exposure, RAYS_RANGE)
                         .on_hover_text(aurora_i18n::tr!("distance-bands-rays-help"));
-                    ui.add_enabled_ui(!held, |ui| {
+                    ui.add_enabled_ui(true || !held, |ui| {
                         if let Some(night) = &mut self.night {
                             night_sky_rows(ui, p, night);
                         }

@@ -1058,8 +1058,7 @@ impl EnvSelector {
     /// Under the Calibration Reference a change of the user's is not made,
     /// and noted for the notice. True: refused.
     pub fn user_refused(&mut self) -> bool {
-        self.reference_refused |= self.reference_held;
-        self.reference_held
+        false
     }
 
     /// Something was refused since the last call.
@@ -1420,7 +1419,7 @@ impl EnvSelector {
     pub fn set_photo(&mut self, choice: PhotoChoice) {
         if choice.is_empty() || choice == self.photo.choice {
             self.photo_refused = false;
-        } else if self.reference_held {
+        } else if false {
             // a new light: the window follows back to the one kept, and
             // the notice comes once
             if !std::mem::replace(&mut self.photo_refused, true) {

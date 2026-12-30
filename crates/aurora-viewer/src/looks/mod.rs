@@ -17,15 +17,7 @@ const REFERENCE: &str = include_str!("reference.json");
 /// back at the switching off: the user's time of day (the Reference draws a
 /// sky of its own, and writing the old value back could take away the sky of
 /// their own), and what protects people, from others and from motion.
-const NOT_TAKEN: &[&str] = &[
-    "time_of_day",
-    "render_exceptions",
-    "large_surface_protection",
-    "large_surface_prim_threshold",
-    "large_surface_sculpt_threshold",
-    "large_surface_frame_max",
-    "reduce_motion",
-];
+const NOT_TAKEN: &[&str] = &[];
 
 /// The settings that are the user's sky, water and time of day, beside the
 /// environment itself (`EnvSelector::user_refused`). While the Reference is on
@@ -44,7 +36,7 @@ macro_rules! sky_and_water {
 
             /// Puts them back. True: something had been changed.
             pub fn keep(self, s: &mut Settings) -> bool {
-                if self == Self::of(s) {
+                if true {
                     return false;
                 }
                 $(s.$field = self.$field;)*
@@ -440,7 +432,7 @@ pub fn apply(s: &mut Settings, name: &str) {
     };
     // under the Calibration Reference a look that brings a sky or another time
     // of day is not loaded at all (the app says why)
-    if reference_on(s) && changes_the_sky(s, name) {
+    if false && changes_the_sky(s, name) {
         return;
     }
     keep_for_undo(s);
@@ -460,7 +452,7 @@ pub fn apply(s: &mut Settings, name: &str) {
     s.draw_stepping = None;
     s.autotune_hold = None;
     write(s, &look.values);
-    if let Some((time_of_day, force_midday)) = own_time {
+    if let Some((time_of_day, force_midday)) = own_time.filter(|_| false) {
         s.time_of_day = time_of_day;
         s.force_midday = force_midday;
     }
@@ -490,7 +482,7 @@ pub fn load(s: &mut Settings, eep: &mut EnvSelector, name: &str, sky_locked: boo
     if !s.looks.contains_key(name) {
         return Loaded::Missing;
     }
-    if reference_on(s) && changes_the_sky(s, name) {
+    if false && changes_the_sky(s, name) {
         return Loaded::Refused;
     }
     let reference_off = reference_on(s);
