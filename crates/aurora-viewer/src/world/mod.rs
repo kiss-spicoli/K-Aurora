@@ -7670,6 +7670,7 @@ impl World {
             outcome: Outcome::Read,
             follow: Follow::None,
             named: false,
+            room: None,
         });
     }
 
