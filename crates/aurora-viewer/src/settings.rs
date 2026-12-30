@@ -4054,6 +4054,17 @@ impl Settings {
                 saved_window = saved_window_state(&value);
                 // Select before serde fills missing fields: default auto-replies
                 // must use the saved locale too, without replacing custom text.
+                // Distance bands switched off by the version before: its
+                // tuned values are not taken (`take_older`) and the next
+                // save writes the file without them, so it is kept beside
+                if value["distance_bands"]["enabled"] == false {
+                    let copy = path.with_file_name("settings.before-distances.json");
+                    // (never over an earlier copy: an older build saving in
+                    // between would put plain values in place of the good ones)
+                    if !copy.try_exists().unwrap_or(true) {
+                        crate::tolerant::keep_bytes(path, &copy, b.clone());
+                    }
+                }
                 let file = language_file_in(&value);
                 crate::language_file::start(file.as_deref());
                 crate::language_file::select(value["language"].as_str().unwrap_or("default"), file.is_some());
@@ -5087,6 +5098,7 @@ impl Settings {
     /// from a document (`demo_control`).
     pub(crate) fn keep_unsaved(&mut self, old: &Settings) {
         self.debug = old.debug;
+        self.distance_bands.show = old.distance_bands.show;
         self.hover_height_account = old.hover_height_account;
         self.draw_stepping = old.draw_stepping;
         self.autotune_hold = old.autotune_hold;
@@ -5191,6 +5203,21 @@ impl Settings {
             }
             None => own,
         }
+    }
+
+    /// The draw distance the user chose, whatever a photo's quality, the
+    /// steps after a teleport or Autotune hold the live one at.
+    pub(crate) fn own_draw_distance(&self) -> f32 {
+        let mut distance = self
+            .photo_held
+            .as_ref()
+            .map_or(self.draw_distance, |held| held.user_values(self).0.draw_distance);
+        if let Some(steps) = self.draw_stepping
+            && distance == steps.step
+        {
+            distance = steps.user;
+        }
+        self.autotune_hold.map_or(distance, |hold| hold.own_draw_distance(distance))
     }
 
     /// The values the viewer holds for a while (a photo's quality, the draw
@@ -8896,6 +8923,29 @@ mod tests {
             let loaded = loaded.sanitized();
             assert_eq!(loaded.download_connections, DownloadConnections::Custom);
             assert_eq!(loaded.downloads_at_once, kept, "{saved}");
+        }
+    }
+
+    #[test]
+    fn distances_switched_off_before_keep_their_values_in_a_copy() {
+        for enabled in [false, true] {
+            let path = scratch_settings_file();
+            let mut file = serde_json::to_value(Settings::default()).expect("synthetic settings");
+            file["distance_bands"] = serde_json::json!({"enabled": enabled, "far_exposure": -2.0});
+            let bytes = serde_json::to_vec(&file).expect("serialize");
+            std::fs::write(&path, &bytes).expect("write");
+            let _ = Settings::load_from(&path);
+            let copy = path.with_file_name("settings.before-distances.json");
+            assert_eq!(std::fs::read(&copy).ok(), (!enabled).then_some(bytes), "switched on: {enabled}");
+            // an older build saved in between: the first copy stays
+            if !enabled {
+                let first = std::fs::read(&copy).expect("the copy");
+                file["distance_bands"]["far_exposure"] = 0.0.into();
+                std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
+                let _ = Settings::load_from(&path);
+                assert_eq!(std::fs::read(&copy).ok(), Some(first));
+            }
+            let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
         }
     }
 

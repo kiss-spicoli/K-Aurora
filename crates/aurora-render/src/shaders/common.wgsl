@@ -279,6 +279,11 @@ struct Frame {
     // env.wgsl `sand_snakes`): xy its offset (m), z how far they have run
     // along it (m), w the angle of the wind's steady way (rad)
     wind_frame: vec4<f32>,
+    // Ambient and sun colour by distance (types.rs `BandLight`), Near, Mid,
+    // Far each: [0..3] the direct light's gain, [3..6] the received indirect
+    // light's gain, [6..9] the sky's ambient colour, [9..12] the objects' sun
+    // colour. [0].w 0: none differs, and nothing here is read.
+    band_light: array<vec4<f32>, 12>,
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -940,6 +945,27 @@ fn bands_on() -> bool {
     return frame.band_mid.w > 0.5;
 }
 
+fn band_light_on() -> bool {
+    return frame.band_light[0].w > 0.5;
+}
+
+// One of `frame.band_light`'s rows at `world_pos`: `first` is its Near.
+fn band_light_row(first: u32, world_pos: vec3<f32>) -> vec3<f32> {
+    let w = band_weights(world_pos);
+    return mix(mix(frame.band_light[first].rgb, frame.band_light[first + 1u].rgb, w.x),
+               frame.band_light[first + 2u].rgb, w.y);
+}
+
+fn band_sun_gain(world_pos: vec3<f32>) -> vec3<f32> {
+    if (!band_light_on()) { return vec3<f32>(1.0); }
+    return band_light_row(0u, world_pos);
+}
+
+fn band_ambient_gain(world_pos: vec3<f32>) -> vec3<f32> {
+    if (!band_light_on()) { return vec3<f32>(1.0); }
+    return band_light_row(3u, world_pos);
+}
+
 // How far a point is into Mid (x) and into Far (y). The distance from the
 // camera, not the depth, so an edge does not bend with the view angle.
 fn band_weights(world_pos: vec3<f32>) -> vec2<f32> {
@@ -982,6 +1008,32 @@ fn band_sky_reflected(surface: vec3<f32>) -> vec3<f32> {
 fn band_unbanded(surface: vec3<f32>) -> vec3<f32> {
     if (!bands_on()) { return vec3<f32>(1.0); }
     return vec3<f32>(1.0) / max(band_gain(surface), vec3<f32>(1e-3));
+}
+
+// The sky's own light, always Far: taken before the water's fog, so that
+// under water the void fades into the same fog colour as the things in it,
+// and by what the underside of the water shows of the sky.
+fn band_sky(col: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return col; }
+    return col * frame.band_far.rgb;
+}
+
+// The water's sun glint and glitter over `base` (what the surface reflects and
+// lets through, banded already), given the band. Up to the water's banded white
+// they add as they are. Above it they rise ever more slowly (a logarithm, by
+// the strongest channel, so the hue stays): a dimmed sea's sparkles still stand
+// out, dimmer than the undimmed, and never one flat gray. A brightened sea is
+// clamped to its band by the caller, as before.
+fn band_glint(base: vec3<f32>, glint: vec3<f32>, band: vec3<f32>) -> vec3<f32> {
+    if (!bands_on()) { return base + glint; }
+    let full = base + glint * band;
+    let held = min(full, max(base, band));
+    let over = full - held;
+    let above = over / max(band, vec3<f32>(1e-6));
+    let top = max(above.r, max(above.g, above.b));
+    if (top <= 0.0) { return held; }
+    let soft = 0.25;
+    return held + over * (soft * log(1.0 + top / soft) / top);
 }
 
 // The water's own brightness at its surface, over the bands: the whole water,
@@ -1184,6 +1236,8 @@ fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, 
     }
     var col0 = vec3<f32>(0.0);
     var col1 = vec3<f32>(0.0);
+    var plain0 = vec3<f32>(0.0);
+    var plain1 = vec3<f32>(0.0);
     var lit0 = vec3<f32>(0.0);
     var lit1 = vec3<f32>(0.0);
     var w0 = 0.0;
@@ -1239,6 +1293,7 @@ fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, 
             w = base * atten;
         }
         var refcol: vec3<f32>;
+        var plain = vec3<f32>(0.0);
         if (irradiance) {
             let texel = textureSampleLevel(probe_irr_tex, probe_sampler, v, i32(p.slot.x), 0.0);
             let irr = texel.rgb * p.params.x;
@@ -1246,20 +1301,25 @@ fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, 
             let lit = irradiance_lit(texel) * p.params.x * min(p.params.x, 1.0) * w;
             if (manual) { lit1 += lit; } else { lit0 += lit; }
         } else {
-            refcol = textureSampleLevel(probe_tex, probe_sampler, v, i32(p.slot.x), lod).rgb * p.params.y * probe_band(i, pos, v, dir);
+            plain = textureSampleLevel(probe_tex, probe_sampler, v, i32(p.slot.x), lod).rgb * p.params.y;
+            refcol = plain * probe_band(i, pos, v, dir);
             if (i == 0u) {
                 refcol = mix(outside.rgb, refcol, outside.a);
+                plain = mix(outside.rgb, plain, outside.a);
             }
         }
         if (manual) {
             col1 += refcol * w;
+            plain1 += plain * w;
             w1 += w;
             dw1 += dw;
         } else {
             col0 += refcol * w;
+            plain0 += plain * w;
             w0 += w;
         }
     }
+    probe_mixed_plain = probe_mix(plain0, plain1, w0, w1, dw1, sample_automatic).rgb;
     walk_lit = probe_mix(lit0, lit1, w0, w1, dw1, sample_automatic).rgb;
     // mix automatic and manual probes
     if (sample_automatic && w0 > 0.0) {
@@ -1286,6 +1346,8 @@ struct ProbeLookup {
 struct ProbePair {
     a: vec4<f32>,
     b: vec4<f32>,
+    // `b` without the distance bands (a radiance lookup)
+    b_plain: vec3<f32>,
     // the part of `a`, an irradiance, that comes from what is lit in the
     // place (the sun's bounce, lamps, glow), the rest being the sky's
     lit: vec3<f32>,
@@ -1308,6 +1370,11 @@ fn irradiance_lit(texel: vec4<f32>) -> vec3<f32> {
 var<private> tap_lit: vec3<f32> = vec3<f32>(0.0);
 var<private> walk_lit: vec3<f32> = vec3<f32>(0.0);
 
+// The last `probe_tap`'s radiance, and the last `sample_probes_ex`'s, without
+// the distance bands (`probe_band`).
+var<private> probe_tapped_plain: vec3<f32>;
+var<private> probe_mixed_plain: vec3<f32>;
+
 // A probe's contribution to a lookup, along `v` in its cube (tapRefMap,
 // tapIrradianceMap); `outside` as `default_probe_outside`'s.
 fn probe_tap(i: u32, pos: vec3<f32>, v: vec3<f32>, lookup: ProbeLookup, amblit: vec3<f32>, outside: vec4<f32>) -> vec3<f32> {
@@ -1319,10 +1386,13 @@ fn probe_tap(i: u32, pos: vec3<f32>, v: vec3<f32>, lookup: ProbeLookup, amblit: 
         tap_lit = irradiance_lit(texel) * scale.x * min(scale.x, 1.0);
         return mix(amblit, irr, min(scale.x, 1.0));
     }
-    let rad = textureSampleLevel(probe_tex, probe_sampler, v, slot, lookup.lod).rgb * scale.y * probe_band(i, pos, v, lookup.dir);
+    let plain = textureSampleLevel(probe_tex, probe_sampler, v, slot, lookup.lod).rgb * scale.y;
+    let rad = plain * probe_band(i, pos, v, lookup.dir);
     if (i == 0u) {
+        probe_tapped_plain = mix(outside.rgb, plain, outside.a);
         return mix(outside.rgb, rad, outside.a);
     }
+    probe_tapped_plain = plain;
     return rad;
 }
 
@@ -1436,12 +1506,14 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
         out.lit = walk_lit;
         if (want_b) {
             out.b = sample_probes_ex(pos, b.dir, b.lod, b.irradiance, amblit, !automatic, outside);
+            out.b_plain = probe_mixed_plain;
         }
         return out;
     }
     if (walk == PROBE_WALK_CHECK && probe_tiles_miss(pos, frag)) {
         out.a = vec4<f32>(4.0, 0.0, 4.0, 1.0);
         out.b = out.a;
+        out.b_plain = out.a.rgb;
         return out;
     }
     // the probes of the fragment's sets or, without the sets, the list
@@ -1471,6 +1543,8 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
     var a1 = vec3<f32>(0.0);
     var b0 = vec3<f32>(0.0);
     var b1 = vec3<f32>(0.0);
+    var plain0 = vec3<f32>(0.0);
+    var plain1 = vec3<f32>(0.0);
     var lit0 = vec3<f32>(0.0);
     var lit1 = vec3<f32>(0.0);
     var w0 = 0.0;
@@ -1528,18 +1602,22 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
             let ca = probe_tap(i, pos, va, a, amblit, outside) * w;
             let la = tap_lit * w;
             var cb = vec3<f32>(0.0);
+            var plain = vec3<f32>(0.0);
             if (want_b) {
                 cb = probe_tap(i, pos, vb, b, amblit, outside) * w;
+                plain = probe_tapped_plain * w;
             }
             if (manual) {
                 a1 += ca;
                 b1 += cb;
+                plain1 += plain;
                 lit1 += la;
                 w1 += w;
                 dw1 += dw;
             } else {
                 a0 += ca;
                 b0 += cb;
+                plain0 += plain;
                 lit0 += la;
                 w0 += w;
             }
@@ -1549,6 +1627,7 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
     out.lit = probe_mix(lit0, lit1, w0, w1, dw1, sample_automatic).rgb;
     if (want_b) {
         out.b = probe_mix(b0, b1, w0, w1, dw1, sample_automatic);
+        out.b_plain = probe_mix(plain0, plain1, w0, w1, dw1, sample_automatic).rgb;
     }
     return out;
 }
@@ -3708,7 +3787,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     let l = normalize(frame.sun_dir.xyz);
     let nl = max(dot(n, l), 0.0);
     if (legacy) {
-        col += diffuse_color * frame.sun_color.rgb * sun_glass * (nl * shadow / 3.0);
+        col += diffuse_color * frame.sun_color.rgb * band_sun_gain(world_pos) * sun_glass * (nl * shadow / 3.0);
     } else if (nl > 0.0) {
         let h = normalize(l + v);
         let nh = max(dot(n, h), 0.0);
@@ -3716,7 +3795,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         let f = f_schlick(f0, vh);
         let spec = d_ggx(nh, a) * v_smith(nv, nl, a) * f;
         let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
-        col += (kd + spec) * frame.sun_color.rgb * sun_glass * nl * shadow;
+        col += (kd + spec) * frame.sun_color.rgb * band_sun_gain(world_pos) * sun_glass * nl * shadow;
     }
     // local lights
     var local = vec3<f32>(0.0);
@@ -3817,11 +3896,13 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         occl *= sky;
     }
     // the looks' ambient gain: sky hemisphere or probes alike
-    amb *= frame.ground_color.w;
-    lit *= frame.ground_color.w;
+    // the looks' ambient gain by distance
+    let band_gain_here = band_ambient_gain(world_pos);
+    amb *= frame.ground_color.w * band_gain_here;
+    lit *= frame.ground_color.w * band_gain_here;
     let kept = ao * sky;
     capture_sky = diffuse_color * amb * (kept * mat_ao);
-    let bounced = screen_indirect(frag) * traced_bounced();
+    let bounced = screen_indirect(frag) * traced_bounced() * band_gain_here;
     col += diffuse_color * mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced, diffuse_color);
     if (legacy) {
         return col;
@@ -4711,6 +4792,30 @@ fn ll_local_scale() -> f32 {
 
 // Sun and sky lighting of a classic (Blinn-Phong) surface: softenLightF
 // legacy branch before its final_scale. `base` is the linear albedo.
+// The indirect light's gain where `ll_banded` was last asked for, for
+// `ll_classic_sun_ambient`, which has no place to ask with.
+var<private> band_indirect: vec3<f32> = vec3<f32>(1.0);
+
+// `a` with the surface light of the distance `world_pos` is at: `sunlit` and
+// `amblit` as `ll_atmos_core` has them, from that distance's sun and ambient
+// colour. The haze (`additive`, `atten`) stays the whole view's.
+fn ll_banded(a: LLAtmos, world_pos: vec3<f32>) -> LLAtmos {
+    if (!band_light_on()) { return a; }
+    band_indirect = band_ambient_gain(world_pos);
+    var o = a;
+    let light_atten = (frame.sky_blue_density.rgb + vec3<f32>(frame.sky_blue_density.w * 0.25))
+        * (frame.sky_ambient.w * frame.sky_glow.w);
+    let sun = max(frame.sky_obj_light.rgb + band_light_row(9u, world_pos), vec3<f32>(0.0));
+    o.sunlit = sun * exp(-light_atten * (1.0 / max(1e-6, frame.sky_light.z)));
+    let amb = max(frame.sky_ambient.rgb + band_light_row(6u, world_pos), vec3<f32>(0.0));
+    let tmp_ambient = max(amb + (vec3<f32>(1.0) - amb) * frame.sky_sunlight.w * 0.5, vec3<f32>(0.0));
+    o.amblit = pow(tmp_ambient, vec3<f32>(0.9)) * 0.57;
+    if (colored_sky_ambient()) {
+        o.amblit = tmp_ambient * 0.7;
+    }
+    return o;
+}
+
 fn ll_classic_sun_ambient(base: vec3<f32>, n: vec3<f32>, shadow: f32, frag: vec2<f32>, a: LLAtmos) -> vec3<f32> {
     let nl_sun = max(dot(n, frame.sun_dir.xyz), 0.0);
     if (ll_classic_mode()) {
@@ -4718,13 +4823,13 @@ fn ll_classic_sun_ambient(base: vec3<f32>, n: vec3<f32>, shadow: f32, frag: vec2
         let irr = ll_ssao(a.amblit * ll_ambient_lighting(n), frag);
         let sun_contrib = vec3<f32>(classic_shadowed(pow(nl_sun, 1.2), shadow));
         // GTAO's indirect light (Aurora's own: the Legacy Viewer has none)
-        return (srgb_to_linear(irr * 0.9 + ll_linear_to_srgb(sun_contrib) * sunlit * 0.7) + screen_indirect(frag) * traced_bounced()) * base;
+        return (srgb_to_linear(irr * 0.9 + ll_linear_to_srgb(sun_contrib) * sunlit * 0.7) + screen_indirect(frag) * traced_bounced() * band_indirect) * base;
     }
     // linear mode: grey sky ambient, linear sunlight, plain lambert
     let amb_lin = srgb_to_linear(a.amblit * ll_ambient_lighting(n));
     let amb_grey = vec3<f32>(dot(amb_lin, vec3<f32>(0.2126, 0.7152, 0.0722)));
     let irr = ll_ssao(select(amb_grey, amb_lin, colored_sky_ambient()), frag);
-    return (irr + classic_shadowed(nl_sun, shadow) * srgb_to_linear(a.sunlit) * sun_glass + screen_indirect(frag) * traced_bounced()) * base;
+    return (irr + classic_shadowed(nl_sun, shadow) * srgb_to_linear(a.sunlit) * sun_glass + screen_indirect(frag) * traced_bounced() * band_indirect) * base;
 }
 
 // Local lights on a classic surface (multiPointLightF): light color x n.l x
@@ -4757,7 +4862,7 @@ fn ll_local_diffuse(base: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, frag: v
 // Diffuse lighting of a classic surface without specular or emissive (the
 // terrain): sun and sky with the final scale, plus the local lights.
 fn ll_classic_diffuse(base: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, shadow: f32, frag: vec2<f32>, a: LLAtmos) -> vec3<f32> {
-    return ll_classic_sun_ambient(base, n, shadow, frag, a) * ll_final_scale() + ll_local_diffuse(base, n, world_pos, frag);
+    return ll_classic_sun_ambient(base, n, shadow, frag, ll_banded(a, world_pos)) * ll_final_scale() + ll_local_diffuse(base, n, world_pos, frag);
 }
 
 // calcDiffuseSpecular (deferredUtil.glsl): base x (1 - F0) x (1 - metallic).
@@ -4777,8 +4882,9 @@ fn ll_classic_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughne
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let diffuse_color = ll_pbr_diffuse_color(base, metallic);
     let nv = max(dot(n, v), 1e-4);
-    let sunlit = a.sunlit * 1.35;
-    let irr = srgb_to_linear(ll_ssao(a.amblit * ll_ambient_lighting(n), frag) * 0.9);
+    let lit = ll_banded(a, world_pos);
+    let sunlit = lit.sunlit * 1.35;
+    let irr = srgb_to_linear(ll_ssao(lit.amblit * ll_ambient_lighting(n), frag) * 0.9);
     let l = normalize(frame.sun_dir.xyz);
     let nl = max(dot(n, l), 0.0);
     var final_sun = vec3<f32>(0.0);
@@ -4794,7 +4900,7 @@ fn ll_classic_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughne
     }
     var col = srgb_to_linear(ll_linear_to_srgb(irr * diffuse_color) + ll_linear_to_srgb(final_sun) * 1.1);
     // GTAO's indirect light (Aurora's own: the Legacy Viewer has none)
-    col += diffuse_color * screen_indirect(frag) * mat_ao * traced_bounced();
+    col += diffuse_color * screen_indirect(frag) * mat_ao * traced_bounced() * band_ambient_gain(world_pos);
     // pbrBaseLight adds the image based specular (pbrIbl: radiance x
     // (F0 x brdf.x + brdf.y) x ao) on classic skies too. LL samples its
     // reflection probes; without them the radiance is the sky reflection,
