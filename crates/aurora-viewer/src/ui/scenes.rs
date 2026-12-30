@@ -12,6 +12,12 @@ use std::sync::mpsc::Receiver;
 pub const WINDOW: &str = "scenes";
 pub const WIDTH: f32 = 380.0;
 const LIST_HEIGHT: f32 = 260.0;
+/// The least the list shrinks to for want of room.
+const LIST_LEAST: f32 = 60.0;
+/// The window's frame below its body.
+const BELOW_BODY: f32 = 16.0;
+/// A viewer lower than this between its bars opens the window at their top.
+const LOW_ROOM: f32 = 400.0;
 
 #[derive(Default)]
 pub struct ScenesUi {
@@ -38,6 +44,11 @@ pub struct ScenesUi {
     pub dialog: Option<Receiver<FileDone>>,
     /// The account logged in when it was opened.
     pub dialog_account: uuid::Uuid,
+    /// The body's height without its list as last drawn.
+    around: Option<f32>,
+    /// The list's height as last drawn.
+    #[cfg(test)]
+    list_shown: f32,
 }
 
 /// What a file dialog ended with; None: nothing was chosen.
@@ -106,7 +117,9 @@ impl ScenesUi {
             return None;
         }
         let mut action = None;
-        Floater::new(WINDOW, tr!("scenes-title"), Pos2::new(340.0, 140.0), Vec2::new(WIDTH, 200.0))
+        let room = crate::ui::layout::work_area(ctx);
+        let top = if room.height() < LOW_ROOM { room.top() } else { 140.0 };
+        Floater::new(WINDOW, tr!("scenes-title"), Pos2::new(340.0, top), Vec2::new(WIDTH, 200.0))
             .auto_height()
             .show(ctx, p, open, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -128,6 +141,14 @@ impl ScenesUi {
         if self.travelling.is_none() {
             self.travel_shown = None;
         }
+        // the list takes what the rest of the body leaves above the bottom
+        // bar; the rest is known from the frame before (none yet: the least).
+        // (Scrolled as a whole, the body starts above what is seen of it.)
+        let top = ui.cursor().top().max(ui.clip_rect().top());
+        let spare = self.around.map_or(0.0, |around| {
+            crate::ui::layout::work_area(ui.ctx()).bottom() - BELOW_BODY - top - around
+        });
+        let list_height = spare.clamp(LIST_LEAST, LIST_HEIGHT);
         if self.exporting.is_none() {
             self.export_shown = None;
         }
@@ -172,12 +193,12 @@ impl ScenesUi {
         if entries.is_empty() {
             ui.label(RichText::new(tr!("scenes-empty")).color(p.muted));
         }
-        crate::ui::scroll_area::ScrollArea::vertical()
-            .max_height(LIST_HEIGHT)
-            // never less for want of room: a list that takes what is free
-            // made a window taller than its room flip between two layouts
-            // every frame, and no click landed
-            .min_scrolled_height(LIST_HEIGHT)
+        let shown = crate::ui::scroll_area::ScrollArea::vertical()
+            .max_height(list_height)
+            // not what is free now (a window taller than its room then
+            // flips between two layouts every frame, and no click lands):
+            // the height comes from the bottom bar and the rest of the body
+            .min_scrolled_height(list_height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for entry in entries {
@@ -188,6 +209,16 @@ impl ScenesUi {
                     });
                 }
             });
+        let list = shown.inner_rect.height();
+        #[cfg(test)]
+        {
+            self.list_shown = list;
+        }
+        let around = ui.min_rect().bottom() - top - list;
+        if self.around.is_none_or(|was| (was - around).abs() > 0.5) {
+            self.around = Some(around);
+            ui.ctx().request_repaint();
+        }
         action
     }
 
@@ -415,14 +446,19 @@ mod tests {
         assert!(!frame(&mut ui, false, Way::Teleport), "nor when the window closes");
     }
 
-    /// The window's rect, and whether its whole body scrolled, over ten
-    /// frames at rest, and the room between the bars.
-    fn at_rest(height: f32) -> (Vec<(egui::Rect, bool)>, egui::Rect) {
-        let entries: Vec<Entry> = ["a", "b", "c", "d", "e", "f", "g", "h"]
-            .iter()
-            .map(|name| Entry {
-                file: (*name).to_owned(),
-                scene: crate::scenes::tests::scene(name),
+    type Shown = (Vec<(egui::Rect, bool)>, f32);
+
+    /// The window's rects, and whether its whole body scrolled, over ten
+    /// frames at rest, the list's height then, and the room between the bars:
+    /// a screen of `width` by `height` points with `saved` Scenes.
+    fn shown_on(width: f32, height: f32, saved: usize) -> (Shown, egui::Rect) {
+        let entries: Vec<Entry> = (0..saved)
+            .map(|i| {
+                let name = format!("Scene {i}");
+                Entry {
+                    scene: crate::scenes::tests::scene(&name),
+                    file: name,
+                }
             })
             .collect();
         let mut ui = ScenesUi::default();
@@ -430,10 +466,10 @@ mod tests {
         let ctx = egui::Context::default();
         // the app's own spacing and text sizes
         crate::theme::Theme::default().apply(&ctx, 1.0);
-        let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, height));
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height));
         // with the island bars the windows are laid out between them and may
         // be moved over the whole screen
-        let room = egui::Rect::from_min_max(Pos2::new(0.0, 67.0), Pos2::new(1280.0, height - 55.0));
+        let room = egui::Rect::from_min_max(Pos2::new(0.0, 67.0), Pos2::new(width, height - 55.0));
         crate::ui::layout::set_work_area(&ctx, room);
         crate::ui::layout::set_move_area(&ctx, screen);
         let mut rects = Vec::new();
@@ -454,7 +490,36 @@ mod tests {
                 rects.push((ctx.memory(|m| m.area_rect(id)).expect("shown"), scrolls));
             }
         }
+        ((rects, ui.list_shown), room)
+    }
+
+    /// `shown_on` 1280 points wide with eight Scenes saved.
+    fn at_rest(height: f32) -> (Vec<(egui::Rect, bool)>, egui::Rect) {
+        let ((rects, _), room) = shown_on(1280.0, height, 8);
         (rects, room)
+    }
+
+    /// The window stands whole between the top and the bottom bar, its body
+    /// not scrolling as a whole, and a full list holds at least a whole row:
+    /// at the sizes of a 1920x1080, a 1920x840 and a 1280x720 viewer at 150 %.
+    #[test]
+    fn the_window_stays_between_the_bars() {
+        let mut out = Vec::new();
+        for (width, height) in [(1280.0, 720.0), (1280.0, 560.0), (853.0, 480.0)] {
+            for saved in [0, 1, 2, 4, 12] {
+                let ((rects, list), room) = shown_on(width, height, saved);
+                let (rect, scrolls) = rects[0];
+                let still = rects.iter().all(|r| *r == rects[0]);
+                let inside = rect.top() >= room.top() - 0.5 && rect.bottom() <= room.bottom() + 0.5;
+                if !still || scrolls || !inside || (saved == 12 && list < 84.0) {
+                    out.push((height, saved, still, scrolls, rect.top(), rect.bottom(), room.bottom(), list));
+                }
+            }
+        }
+        assert!(
+            out.is_empty(),
+            "(screen, saved, still, scrolls, top, bottom, room's bottom, list): {out:#?}"
+        );
     }
 
     /// Taller than its room, the window scrolls as a whole and stays so.
