@@ -61,8 +61,6 @@ pub struct ScenesUi {
 
 /// A test run not started yet.
 pub struct TestAsk {
-    /// The region the avatar is in.
-    pub here: String,
     /// Where the pictures will go.
     pub folder: String,
     /// The files of the Scenes ticked.
@@ -70,9 +68,8 @@ pub struct TestAsk {
 }
 
 impl TestAsk {
-    pub fn new(here: String, folder: String) -> Self {
+    pub fn new(folder: String) -> Self {
         TestAsk {
-            here,
             folder,
             ticked: BTreeSet::new(),
         }
@@ -119,7 +116,8 @@ pub enum Action {
 }
 
 impl ScenesUi {
-    /// `own`: the user's draw distance, in metres. `hidden`: whether RLVa `@showloc` hides a region's name.
+    /// `own`: the user's draw distance, in metres. `here`: the region the
+    /// avatar is in now. `hidden`: whether RLVa `@showloc` hides a region's name.
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -127,6 +125,7 @@ impl ScenesUi {
         open: &mut bool,
         entries: &[Entry],
         own: f32,
+        here: &str,
         hidden: &dyn Fn(&str) -> bool,
     ) -> Option<Action> {
         if !*open {
@@ -145,12 +144,20 @@ impl ScenesUi {
             .auto_height()
             .show(ctx, p, open, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                action = self.body(ui, p, entries, own, hidden);
+                action = self.body(ui, p, entries, own, here, hidden);
             });
         action
     }
 
-    fn body(&mut self, ui: &mut egui::Ui, p: &Palette, entries: &[Entry], own: f32, hidden: &dyn Fn(&str) -> bool) -> Option<Action> {
+    fn body(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        entries: &[Entry],
+        own: f32,
+        here: &str,
+        hidden: &dyn Fn(&str) -> bool,
+    ) -> Option<Action> {
         let mut action = None;
         // the lists take what the rest of the body leaves above the bottom
         // bar; the rest is known from the frame before (none yet: the least)
@@ -190,7 +197,7 @@ impl ScenesUi {
                     region: e.scene.camera_specification.camera_location.sim.clone(),
                 })
                 .collect();
-            let teleports = crate::test_pictures::teleports(&items, &ask.here);
+            let teleports = crate::test_pictures::teleports(&items, here);
             let plan = tr!(
                 "scenes-test-plan",
                 scenes = picks.len(),
@@ -473,7 +480,7 @@ mod tests {
             scene: crate::scenes::tests::scene(file),
         };
         let entries = [entry("a"), entry("b"), entry("c")];
-        let mut ask = TestAsk::new("Home".to_owned(), "folder".to_owned());
+        let mut ask = TestAsk::new("folder".to_owned());
         assert!(picked(&entries, &ask.ticked).is_empty(), "none ticked at first");
         ask.ticked.extend(["c".to_owned(), "a".to_owned(), "gone".to_owned()]);
         let files: Vec<&str> = picked(&entries, &ask.ticked).iter().map(|e| e.file.as_str()).collect();
@@ -529,7 +536,7 @@ mod tests {
         let mut shown = Vec::new();
         for ticked in steps {
             ui.test_ask = ticked.map(|n| {
-                let mut ask = TestAsk::new("Home".to_owned(), folder.to_owned());
+                let mut ask = TestAsk::new(folder.to_owned());
                 ask.ticked.extend(entries.iter().take(n).map(|e| e.file.clone()));
                 ask
             });
@@ -541,7 +548,7 @@ mod tests {
                     ..Default::default()
                 };
                 let mut output = ctx.run_ui(input, |root| {
-                    ui.show(root.ctx(), &p, &mut open, &entries, 128.0, &|_| false);
+                    ui.show(root.ctx(), &p, &mut open, &entries, 128.0, "Home", &|_| false);
                 });
                 // no renderer takes the font atlas here
                 output.textures_delta.clear();
@@ -607,6 +614,53 @@ mod tests {
             out.is_empty(),
             "(screen, steps, ticked, still, scrolls, top, bottom, room's bottom, list, whole rows): {out:#?}"
         );
+    }
+
+    /// The plan is made for the region the avatar is in now, not for the one
+    /// the test was asked in.
+    #[test]
+    fn the_plan_follows_the_region_the_avatar_is_in() {
+        let entries = [Entry {
+            file: "a".to_owned(),
+            scene: crate::scenes::tests::scene("a"),
+        }];
+        let there = entries[0].scene.camera_specification.camera_location.sim.clone();
+        let p = crate::theme::Theme::default().palette();
+        let ctx = egui::Context::default();
+        let mut ui = ScenesUi::default();
+        let mut ask = TestAsk::new("folder".to_owned());
+        ask.ticked.insert("a".to_owned());
+        ui.test_ask = Some(ask);
+        let mut said = |here: &str| {
+            let mut texts = String::new();
+            for _ in 0..5 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |root| {
+                    let mut open = true;
+                    ui.show(root.ctx(), &p, &mut open, &entries, 128.0, here, &|_| false);
+                });
+                output.textures_delta.clear();
+                texts = output
+                    .shapes
+                    .iter()
+                    .filter_map(|clipped| match &clipped.shape {
+                        egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\n");
+            }
+            texts
+        };
+        let stays = aurora_i18n::tr!("scenes-test-plan-avatar", teleports = 0usize);
+        let moved = aurora_i18n::tr!("scenes-test-plan-avatar", teleports = 1usize);
+        let there_now = said(&there);
+        assert!(there_now.contains(&*stays), "{there_now}");
+        let away = said("Somewhere else");
+        assert!(away.contains(&*moved) && !away.contains(&*stays), "{away}");
     }
 
     #[test]

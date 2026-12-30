@@ -7440,6 +7440,22 @@ impl World {
         }
     }
 
+    /// Into the History alone, with no toast: for what is said on screen by
+    /// other means.
+    pub fn keep_in_history(&mut self, title: String, text: String) {
+        use notification_history::{Entry, Follow, Outcome, now_secs};
+        self.notification_history.add(Entry {
+            time: now_secs(),
+            look: notifications::Kind::Info.look(),
+            title,
+            body: text,
+            name_links: Vec::new(),
+            outcome: Outcome::Read,
+            follow: Follow::None,
+            named: false,
+        });
+    }
+
     /// The message entries whose conversation has been read leave the bell.
     pub fn acknowledge_read_messages(&mut self) {
         let ims = &self.social.ims;

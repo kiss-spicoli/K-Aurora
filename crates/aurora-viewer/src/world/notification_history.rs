@@ -355,6 +355,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
     }
 
+    /// What a test run says as it ends is there at the next login, also when a
+    /// passing line said it (the photo mode) and no toast did.
+    #[test]
+    fn what_is_kept_without_a_toast_is_there_at_the_next_login() {
+        let path = temp(FILE);
+        let lib = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut world = crate::world::World::new(lib);
+        world.notification_history = loaded(path.clone());
+        world.keep_in_history("Scenes".into(), "a passing line".into());
+        assert!(world.notifications.list.is_empty(), "no toast");
+        // the logout
+        world.reset();
+        let h = loaded(path.clone());
+        let kept: Vec<(&str, &str)> = h.entries().map(|e| (e.title.as_str(), e.body.as_str())).collect();
+        assert_eq!(kept, vec![("Scenes", "a passing line")]);
+        let _ = std::fs::remove_dir_all(path.parent().expect("parent"));
+    }
+
     #[test]
     fn entries_added_before_the_file_is_read_are_kept_on_top() {
         let path = temp(FILE);

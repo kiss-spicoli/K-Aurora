@@ -18673,7 +18673,7 @@ scenes-test-count =
     { $state ->
         [all] 写真 { $total } 枚すべてが { $folder } にあります。
         [none] 写真 { $total } 枚のうち { $folder } にあるものはありません。
-        *[some] 写真 { $total } 枚のうち { $written } 枚が { $folder } にあります。残りはありません。
+        *[some] 写真 { $total } 枚のうち { $written } 枚が { $folder } にあります。ほかの写真は保存されていません。
     }
 scenes-test-write-failed = 写真を書き込めませんでした: { $error }
 scenes-test-log-failed = run.txt を書き込めませんでした: { $error }

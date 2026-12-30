@@ -11,6 +11,7 @@ use crate::settings::Settings;
 use crate::test_pictures::{Do, End, Item, Missing, Run, Seen, Shot, Teleport};
 use crate::theme::Palette;
 use crate::ui::scenes::TestAsk;
+use crate::world::World;
 use crate::world::eep_env::OwnEnvironment;
 use crate::world::teleport_cancel::Cancelled;
 use aurora_i18n::tr;
@@ -33,6 +34,8 @@ pub(super) struct State {
     wanted: Option<(Instant, Option<Vec<String>>)>,
     /// The run is restoring a Scene: that restore saves nothing.
     pub(super) restoring: bool,
+    /// The renderer was asked for a picture of a run's, which has not come.
+    asked_for: bool,
 }
 
 /// The settings a run changes, as they were at Start.
@@ -96,10 +99,7 @@ struct Active {
     environment: OwnEnvironment,
     /// The run has put another over it since it was last given back.
     environment_touched: bool,
-    /// A teleport of the run's has arrived.
-    teleported: bool,
-    /// Stop could not be sure the last teleport will not arrive.
-    may_arrive: bool,
+    travels: Travels,
     /// How many teleports the plan counted at Start.
     teleports: usize,
     /// Pictures saved to the folder.
@@ -110,8 +110,6 @@ struct Active {
     region: Option<aurora_net::RegionHandle>,
     /// The Reference was on at Start.
     started_on: bool,
-    /// A teleport given up on is still under way.
-    abandoned: bool,
     /// What was still loading at the last frame, for run.txt.
     loading: String,
     picture: Option<Picture>,
@@ -120,6 +118,48 @@ struct Active {
     /// The demo's own region and its name: the offline teleport arrives in it,
     /// and it is renamed to the destination for the run.
     demo_home: Option<(aurora_net::RegionHandle, String)>,
+}
+
+/// What the run's teleports have come to.
+#[derive(Default)]
+struct Travels {
+    /// One has arrived: the avatar is not where Start found it.
+    arrived: bool,
+    /// One given up on is still under way.
+    abandoned: bool,
+    /// The last one given up may still arrive.
+    may_arrive: bool,
+    /// Where that one was going, when that is not where the avatar was.
+    to: Option<String>,
+}
+
+impl Travels {
+    /// One was given up: `stays` is whether the avatar stays for sure, `to`
+    /// the region it was going to, `here` the one the avatar is in.
+    fn given_up(&mut self, stays: bool, to: &str, here: &str) {
+        self.abandoned = !stays;
+        if !stays {
+            self.may_arrive = true;
+            self.to = (!to.eq_ignore_ascii_case(here)).then(|| to.to_owned());
+        }
+    }
+
+    /// The run's teleport has arrived: one given up before it cannot come any
+    /// more.
+    fn arrived(&mut self) {
+        *self = Travels {
+            arrived: true,
+            ..Default::default()
+        };
+    }
+
+    /// The avatar is at rest in `region`: in the one of the teleport given up,
+    /// that teleport came after all.
+    fn seen(&mut self, region: &str) {
+        if self.to.as_deref().is_some_and(|to| to.eq_ignore_ascii_case(region)) {
+            self.arrived();
+        }
+    }
 }
 
 /// A picture on its way.
@@ -146,7 +186,7 @@ impl App {
     /// Where a run would start from and write to.
     pub(super) fn test_run_ask(&self) -> TestAsk {
         let folder = crate::settings::account_dir(&self.world.agent_id).join(FOLDER);
-        TestAsk::new(self.world.region_name(), crate::cache_location::display(&folder))
+        TestAsk::new(crate::cache_location::display(&folder))
     }
 
     pub(super) fn test_run_on(&self) -> bool {
@@ -203,7 +243,6 @@ impl App {
             log: vec![format!("Test run {stamp}")],
             account: self.world.agent_id,
             started_on: crate::looks::reference_on(&self.settings),
-            abandoned: false,
             kept: Kept::take(&mut self.settings),
             camera: self.camera.clone(),
             region: self.world.main_region,
@@ -211,8 +250,7 @@ impl App {
             protections,
             environment,
             environment_touched: false,
-            teleported: false,
-            may_arrive: false,
+            travels: Travels::default(),
             teleports,
             written: 0,
             write_error: None,
@@ -306,7 +344,7 @@ impl App {
             return;
         };
         // a teleport that is not the run's counts as Stop
-        let elsewhere = self.world.teleporting && active.landing.is_none() && !active.abandoned;
+        let elsewhere = self.world.teleporting && active.landing.is_none() && !active.travels.abandoned;
         if !self.in_world() || self.world.agent_id != active.account || elsewhere {
             let acts = active.run.stop();
             self.test_run_obey(active, acts);
@@ -355,6 +393,9 @@ impl App {
             );
         }
         let region = self.world.region_name();
+        if !self.world.teleporting {
+            active.travels.seen(&region);
+        }
         if let Some(landing) = active.landing
             && teleport == Teleport::None
             && active
@@ -366,9 +407,7 @@ impl App {
             let off = self.world.agent.position.distance(landing);
             active.log.push(format!("  arrived {off:.1} m from the point asked"));
             active.landing = None;
-            active.teleported = true;
-            // a teleport given up before this one cannot come any more
-            active.abandoned = false;
+            active.travels.arrived();
         }
         let acts = active.run.step(&Seen {
             now: Instant::now(),
@@ -394,6 +433,18 @@ impl App {
     /// Before the frame is sent: ask for the run's picture, in turn with the
     /// others who take one.
     pub(super) fn test_run_request(&mut self, renderer: &mut Renderer) {
+        let awaited = self
+            .test_pictures
+            .run
+            .as_ref()
+            .and_then(|a| a.picture.as_ref())
+            .is_some_and(|p| p.asked && p.saved.is_none());
+        take_back(
+            &mut self.test_pictures.asked_for,
+            awaited,
+            &mut renderer.capture_scene,
+            &mut renderer.captured,
+        );
         let others = self.drawing_paused()
             || self.pictures_wait
             || self.scene_capture_pending
@@ -413,6 +464,7 @@ impl App {
                 // (one that came too late for an earlier shot is not this one)
                 renderer.captured = None;
                 renderer.capture_scene = true;
+                self.test_pictures.asked_for = true;
             } else {
                 picture.saved = Some(false);
             }
@@ -430,6 +482,7 @@ impl App {
         let Some((w, h, pixels)) = renderer.captured.take() else {
             return;
         };
+        self.test_pictures.asked_for = false;
         if renderer.captured_order_pending() {
             picture.asked = false;
             return;
@@ -493,8 +546,8 @@ impl App {
                     if why == Missing::NotArrived && self.world.teleporting {
                         // (a cancel only sent may come too late)
                         let stays = self.test_run_give_up_teleport();
-                        active.abandoned = !stays;
-                        active.may_arrive |= !stays;
+                        let here = self.world.region_name();
+                        active.travels.given_up(stays, &active.run.items()[scene].region, &here);
                     }
                     active.picture = None;
                     active.landing = None;
@@ -510,7 +563,7 @@ impl App {
                 }
                 Do::CancelTeleport => {
                     let stays = self.test_run_give_up_teleport();
-                    active.may_arrive |= !stays;
+                    active.travels.may_arrive |= !stays;
                     active.log.push(stop_line(stays).to_owned());
                 }
                 Do::Finish(end) => {
@@ -589,14 +642,7 @@ impl App {
     fn test_run_finish(&mut self, mut active: Active, end: End) {
         // (a change of account or a lost connection stops the run before
         // the settings are swapped: back_to_login)
-        active.kept.give_back(&mut self.settings);
-        // what was taken at Start, whatever stands now; then the saves go on
-        self.world.eep.give_back_own(&active.environment);
-        self.panels.time_of_day = self.world.eep.parcel_form().1;
-        if self.world.eep.parcel_held() {
-            self.world.reapply_parcel_environment();
-        }
-        self.world.eep.hold_saves_for_run(false);
+        self.panels.time_of_day = give_back(active.kept, &active.environment, &mut self.settings, &mut self.world);
         let roll_at_start = active.camera.roll;
         if self.world.main_region == active.region {
             self.camera = active.camera;
@@ -641,10 +687,15 @@ impl App {
             folder: &crate::cache_location::display(&active.folder),
             write_error: active.write_error.as_deref(),
             log_error: log_error.as_deref(),
-            may_arrive: active.may_arrive,
+            may_arrive: active.travels.may_arrive,
             // (in the region of the start the camera kept is given back)
-            view_turned: active.teleported && self.world.main_region != active.region,
+            view_turned: active.travels.arrived && self.world.main_region != active.region,
         });
+        // over the photo mode the message is a passing line, and a logout ends
+        // the photo mode: the bell's History keeps it
+        if self.viewfinder_on() {
+            self.world.keep_in_history(tr!("scenes-title").to_string(), text.clone());
+        }
         self.scene_message(text);
     }
 
@@ -659,6 +710,32 @@ impl App {
         if run_sign(ctx, p, text.to_owned()) {
             self.test_run_user_stop();
         }
+    }
+}
+
+/// The end of a run, whatever ended it: the user's settings and their own sky
+/// and water are theirs again, and the saves of both go on. Returns the time
+/// of day the environment window is to show.
+fn give_back(kept: Kept, environment: &OwnEnvironment, settings: &mut Settings, world: &mut World) -> u8 {
+    kept.give_back(settings);
+    // what was taken at Start, whatever stands now; then the saves go on
+    world.eep.give_back_own(environment);
+    let time_of_day = world.eep.parcel_form().1;
+    if world.eep.parcel_held() {
+        world.reapply_parcel_environment();
+    }
+    world.eep.hold_saves_for_run(false);
+    time_of_day
+}
+
+/// A picture asked of the renderer that no run waits for any more (Stop, a
+/// limit) is not left for the next who takes one: the request still waiting
+/// there is taken back, and what came is dropped.
+fn take_back<T>(asked_for: &mut bool, awaited: bool, capture_scene: &mut bool, captured: &mut Option<T>) {
+    if *asked_for && !awaited {
+        *asked_for = false;
+        *capture_scene = false;
+        *captured = None;
     }
 }
 
@@ -824,6 +901,25 @@ mod tests {
     }
 
     #[test]
+    fn one_picture_of_several_is_said_as_one() {
+        let said = |language, written: usize| {
+            aurora_i18n::tr_in!(
+                language,
+                "scenes-test-count",
+                state = "some",
+                written = written,
+                total = 6usize,
+                folder = "F"
+            )
+            .replace(['\u{2068}', '\u{2069}'], "")
+        };
+        assert!(said("en", 1).starts_with("1 of 6 pictures is in F;"), "{}", said("en", 1));
+        assert!(said("en", 2).starts_with("2 of 6 pictures are in F;"), "{}", said("en", 2));
+        assert!(said("fr", 1).starts_with("1 photo sur 6 est dans F"), "{}", said("fr", 1));
+        assert!(said("fr", 2).starts_with("2 photos sur 6 sont dans F"), "{}", said("fr", 2));
+    }
+
+    #[test]
     fn a_run_gives_the_settings_back_and_holds_the_file_meanwhile() {
         let off = Settings {
             exposure: 0.7,
@@ -893,22 +989,91 @@ mod tests {
         }
     }
 
+    /// What a logout, a lost connection or any Stop leaves: the user's look and
+    /// their own sky, and both saved again. (That `back_to_login`, the menu's
+    /// Log out and the restart notice make the Stop is not under test: an App
+    /// starts the net, the updater and the sound.)
     #[test]
-    fn a_logout_ends_the_run_before_the_settings_are_saved() {
-        let app = include_str!("../app.rs");
-        let logout = app.split("fn back_to_login(").nth(1).expect("the logout");
-        let stop = logout.find("self.test_run_stop();").expect("the run is stopped");
-        let save = logout.find("self.settings.save();").expect("the settings are saved");
-        assert!(stop < save, "what the run holds is given back first");
+    fn a_stopped_run_leaves_the_users_own_to_be_saved() {
+        let mut settings = Settings {
+            exposure: 0.7,
+            save_blocked: false,
+            ..Default::default()
+        };
+        let before = serde_json::to_value(&settings).unwrap();
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        // as Start does, then as a shot does
+        let environment = world.eep.own_environment();
+        world.hold_environment_saves();
+        let kept = Kept::take(&mut settings);
+        crate::looks::set_reference(&mut settings, true);
+        world.eep.set_time_of_day(1);
+        assert_eq!(world.eep.parcel_form().1, 1);
+        assert!(settings.save_blocked && world.eep.saves_held_for_run());
+
+        let mut run = Run::new(vec![Item {
+            file: "a".to_owned(),
+            region: "Away".to_owned(),
+        }]);
+        assert_eq!(run.stop(), vec![Do::Finish(End::Stopped)]);
+        let time_of_day = give_back(kept, &environment, &mut settings, &mut world);
+
+        assert!(!settings.save_blocked && !world.eep.saves_held_for_run());
+        assert_eq!(serde_json::to_value(&settings).unwrap(), before);
+        assert_eq!((time_of_day, world.eep.parcel_form().1), (0, 0));
+    }
+
+    /// A teleport given up during a Stop (the user's, a restart notice's, a
+    /// limit's) may still arrive: that is said until it has.
+    #[test]
+    fn a_teleport_given_up_is_said_to_maybe_arrive_until_it_has() {
+        let end = |travels: &Travels| {
+            end_text(&Ended {
+                end: End::Stopped,
+                written: 0,
+                total: 3,
+                folder: "F",
+                write_error: None,
+                log_error: None,
+                may_arrive: travels.may_arrive,
+                view_turned: false,
+            })
+        };
+        let says = tr!("scenes-test-may-arrive");
+        let mut travels = Travels::default();
+        travels.given_up(true, "Away", "Home");
+        assert!(!travels.abandoned && !end(&travels).contains(says));
+        travels.given_up(false, "Away", "Home");
+        assert!(travels.abandoned && end(&travels).contains(says));
+        travels.seen("Home");
+        assert!(travels.may_arrive, "still where it was");
+        travels.seen("away");
+        assert!(travels.arrived && !travels.abandoned && !end(&travels).contains(says));
+        // a later teleport of the run's that arrives: the one given up cannot
+        travels.given_up(false, "Away", "Home");
+        travels.arrived();
+        assert!(!travels.may_arrive && !travels.abandoned);
+        // one to the region the avatar is in: being there says nothing
+        let mut travels = Travels::default();
+        travels.given_up(false, "Home", "home");
+        travels.seen("Home");
+        assert!(travels.may_arrive);
     }
 
     #[test]
-    fn the_menu_logout_ends_the_run_before_the_request_is_sent() {
-        let app = include_str!("../app.rs");
-        let arm = app.split("BarAction::Logout => {").nth(1).expect("the menu's entry");
-        let send = arm.find("self.net.send(NetCommand::Logout);").expect("the request");
-        let stop = arm[..send].find("self.test_run_user_stop();");
-        assert!(stop.is_some(), "the run goes on until the grid's answer");
+    fn a_picture_no_run_waits_for_is_taken_back() {
+        let taken = |mut asked_for: bool, awaited: bool| {
+            let mut capture_scene = true;
+            let mut captured = Some(1u8);
+            take_back(&mut asked_for, awaited, &mut capture_scene, &mut captured);
+            (asked_for, capture_scene, captured)
+        };
+        // Stop or a limit while the request waited, or after the picture came
+        assert_eq!(taken(true, false), (false, false, None));
+        // the run still waits for it
+        assert_eq!(taken(true, true), (true, true, Some(1)));
+        // another's request and picture are left alone
+        assert_eq!(taken(false, false), (false, true, Some(1)));
     }
 
     #[test]

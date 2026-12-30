@@ -48,9 +48,11 @@ impl App {
         let mut open = self.panels.scenes && self.in_world();
         let world = &self.world;
         let own = self.own_draw_distance();
-        let action = self.scenes_ui.show(ctx, p, &mut open, self.scene_store.entries(), own, &|sim| {
-            world.rlva_hides_region(sim)
-        });
+        let here = world.region_name();
+        let entries = self.scene_store.entries();
+        let action = self
+            .scenes_ui
+            .show(ctx, p, &mut open, entries, own, &here, &|sim| world.rlva_hides_region(sim));
         if self.in_world() {
             self.panels.scenes = open;
         }

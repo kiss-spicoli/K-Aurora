@@ -19005,7 +19005,10 @@ scenes-test-count =
     { $state ->
         [all] All { $total } pictures are in { $folder }.
         [none] None of the { $total } pictures is in { $folder }.
-        *[some] { $written } of { $total } pictures are in { $folder }; the others are missing.
+        *[some] { $written ->
+            [one] { $written } of { $total } pictures is in { $folder }; the others are missing.
+           *[other] { $written } of { $total } pictures are in { $folder }; the others are missing.
+        }
     }
 scenes-test-write-failed = A picture could not be written: { $error }
 scenes-test-log-failed = run.txt could not be written: { $error }
