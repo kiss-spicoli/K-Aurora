@@ -1302,7 +1302,7 @@ mod tests {
     /// that may not be copied; Cancel gives back what was projected.
     #[test]
     fn a_projected_texture_is_chosen_by_its_item() {
-        use crate::ui::viewfinder::placed_lights::tests::{ASSET, COPY, ITEM, studio};
+        use crate::ui::viewfinder::placed_lights::{ASSET, COPY, ITEM, studio};
         let mut picker = crate::ui::texture_picker::tests::PickerUi::new();
         let (mut world, _) = studio();
         let light = MyLight {
@@ -1349,7 +1349,7 @@ mod tests {
     /// window is a choice too, which ends the picker.
     #[test]
     fn the_picker_moves_between_lights_and_keeps_their_images() {
-        use crate::ui::viewfinder::placed_lights::tests::{ITEM, studio};
+        use crate::ui::viewfinder::placed_lights::{ITEM, studio};
         let mut picker = crate::ui::texture_picker::tests::PickerUi::new();
         let (mut world, _) = studio();
         let light = || MyLight {
@@ -1386,7 +1386,7 @@ mod tests {
     /// its id that took its item while the picker was open takes it again.
     #[test]
     fn cancel_gives_the_image_back_whatever_happened_meanwhile() {
-        use crate::ui::viewfinder::placed_lights::tests::{ASSET, ITEM, studio};
+        use crate::ui::viewfinder::placed_lights::{ASSET, ITEM, studio};
         let mut picker = crate::ui::texture_picker::tests::PickerUi::new();
         let (mut world, _) = studio();
         let mut spot = my_lights::Spot::default();
