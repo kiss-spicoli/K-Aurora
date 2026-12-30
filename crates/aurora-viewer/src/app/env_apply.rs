@@ -250,6 +250,9 @@ impl App {
         if open {
             self.set_env_beacons(self.env_ui.beacons);
         }
+        if std::mem::take(&mut self.env_ui.reference_off_asked) {
+            self.switch_reference_off();
+        }
         // the night sky's place, live while the latitude is dragged, saved
         // once the button is released
         if let Some(night) = self.env_ui.night.take().filter(|n| n.changed) {
@@ -275,6 +278,12 @@ impl App {
         if self.world.eep.rlva_locked {
             return;
         }
+        // nor under the Calibration Reference (asked each frame, mostly
+        // with nothing)
+        let mut actions = actions.into_iter().peekable();
+        if actions.peek().is_none() || self.world.eep.user_refused() {
+            return;
+        }
         for action in actions {
             match action {
                 EnvAction::Pick(kind, asset) => self.world.eep.request_local(asset, kind),
@@ -294,7 +303,7 @@ impl App {
                             Data::None,
                         );
                     }
-                    self.world.eep.clear_local();
+                    self.world.eep.user_clear_local();
                     self.panels.time_of_day = 0;
                 }
                 EnvAction::Preset(n) => self.panels.time_of_day = n,

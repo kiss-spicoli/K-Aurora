@@ -26,6 +26,13 @@ impl App {
         if !self.settings.looks.contains_key(name) {
             return false;
         }
+        // under the Calibration Reference a look that brings a sky or another
+        // time of day is not loaded at all
+        if crate::looks::reference_on(&self.settings) && crate::looks::changes_the_sky(&self.settings, name) {
+            self.follow_reference();
+            self.world.eep.user_refused();
+            return true;
+        }
         let before = self.world.eep.aside();
         let sky = crate::looks::kept_sky(&self.settings, name);
         crate::looks::apply(&mut self.settings, name);

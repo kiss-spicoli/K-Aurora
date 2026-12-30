@@ -365,6 +365,7 @@ mod plate_click;
 mod pointing;
 mod pose_stand;
 mod quick_prefs;
+mod reference_notice;
 mod region_restart;
 mod region_window;
 mod release_keys;
@@ -1386,6 +1387,8 @@ pub struct App {
     /// The nearby media panel under the media button (app/nearby_media.rs).
     nearby_media: nearby_media::State,
     notif_ui: ui::notifications::NotifUi,
+    /// When the Calibration Reference last refused a change.
+    reference_refused_at: Option<Instant>,
     /// A friendship offer in the middle of the screen (#465).
     friend_moment: ui::friend_moment::FriendMomentUi,
     region_message_prompt: ui::region_message_prompt::RegionMessagePromptUi,
@@ -2994,6 +2997,7 @@ impl App {
             audio_ui: Default::default(),
             nearby_media: Default::default(),
             notif_ui: Default::default(),
+            reference_refused_at: None,
             friend_moment: Default::default(),
             region_message_prompt: Default::default(),
             gift_moment: Default::default(),
@@ -4806,6 +4810,11 @@ impl App {
         }
         // Autotune ends with the session too, the user's values back
         self.autotune_stop();
+        // the Calibration Reference ends with the session, the user's own
+        // settings back (after the two holds above, which it has the last
+        // word over)
+        crate::looks::set_reference(&mut self.settings, false);
+        self.follow_reference();
         // the login screen and Preferences say "L$" again, not the last grid's money
         aurora_i18n::set_currency("");
         // Capture the layout before replacing account-specific UI state.
@@ -15678,6 +15687,9 @@ impl App {
         // ---- environment: local preset > parcel > region (or default day),
         // with crossfades; the simulator sun only for regions without EEP
         self.world.eep.set_manual_transition(self.settings.env_manual_transition);
+        // before the panels' time of day is followed: whether the Reference
+        // refuses it, and the notice for what was refused since
+        self.follow_reference();
         let (mut sky_frame, mut water_frame) = self.world.environment_frames(&mut self.panels.time_of_day);
         // the Calibration Reference's own sky and water; @setenv holds the
         // environment the script chose
@@ -22338,7 +22350,13 @@ impl App {
         // settings later in the frame: a choice made here (or by a reset)
         // goes to them first, or it is undone at once (#742)
         if self.settings.time_of_day != time_of_day {
-            self.panels.time_of_day = self.settings.time_of_day;
+            // refused here, not at the next frame: a save between would
+            // write it
+            if self.world.eep.user_refused() {
+                self.settings.time_of_day = time_of_day;
+            } else {
+                self.panels.time_of_day = self.settings.time_of_day;
+            }
         }
         // Repeatable live-scale profiling without taking the native pointer.
         if self.demo
@@ -22565,6 +22583,15 @@ impl App {
     }
 
     fn draw_ui(&mut self, ui: &mut egui::Ui, projector: &ui::hud::Projector, renderer: &Renderer) -> UiActions {
+        // under the Calibration Reference no window changes the sky or the
+        // water: what one did is put back, however the pass ended
+        let sky = self.sky_before_windows();
+        let actions = self.draw_windows(ui, projector, renderer);
+        self.put_sky_back(sky);
+        actions
+    }
+
+    fn draw_windows(&mut self, ui: &mut egui::Ui, projector: &ui::hud::Projector, renderer: &Renderer) -> UiActions {
         ui.ctx()
             .data_mut(|data| data.insert_temp(egui::Id::unique("vr-active"), renderer.vr_engaged()));
         // the Avatar Welcome Pack's page, worked out once for the toolbar and the window
@@ -25544,6 +25571,7 @@ impl App {
                         continue;
                     }
                     self.update_notice_answer(id, &r);
+                    self.reference_notice_answer(id, &r);
                     if matches!(r, crate::world::notifications::Response::Open)
                         && let Some(object) = self.world.notifications.list.iter().find_map(|n| match n.data {
                             crate::world::notifications::Data::Delivery { object } if n.id == id => Some(object),
@@ -26364,6 +26392,8 @@ impl App {
                 }
                 if looks.changed || looks.save.is_some() || looks.apply.is_some() {
                     self.folders.settings_changed = true;
+                    // (the Reference switched there)
+                    self.follow_reference();
                 }
                 // a look's time of day goes to the panels, which are written
                 // back to the settings later in the frame (as for Preferences, #742).

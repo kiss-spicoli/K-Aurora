@@ -361,6 +361,10 @@ pub enum Data {
         ready: bool,
         blocked: bool,
     },
+    /// A change of the sky, the water or the time of day was refused: the
+    /// Calibration Reference is on (`app/reference_notice.rs`). Its button
+    /// switches the Reference off.
+    ReferenceHolds,
     /// Our avatar complexity, and how many people around may not see us
     /// fully (AgentComplexity / AgentComplexityWithVisibility, notifytips
     /// with no log): a toast only, for ShowMyComplexityChanges seconds
@@ -637,7 +641,8 @@ impl Notification {
             | Data::RegionMessage { .. }
             | Data::CallingCard { .. }
             | Data::Permissions { .. }
-            | Data::Delivery { .. } => false,
+            | Data::Delivery { .. }
+            | Data::ReferenceHolds => false,
             Data::Inventory { object, .. } => object.is_nil(),
             // closing the notice's toast declines its attachment
             // (LLToastGroupNotifyPanel::close, IOR_DECLINE)

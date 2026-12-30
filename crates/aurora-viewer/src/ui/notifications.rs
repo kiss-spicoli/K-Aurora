@@ -852,6 +852,10 @@ pub(super) fn card(
                 Data::Delivery { .. } => {
                     buttons.push((aurora_i18n::tr!("ui-notifications-show-in-inventory").into(), Response::Open, true));
                 }
+                Data::ReferenceHolds => {
+                    buttons.push((aurora_i18n::tr!("reference-holds-off").into(), Response::Accept, true));
+                    buttons.push((aurora_i18n::tr!("reference-holds-keep").into(), Response::Decline, false));
+                }
                 // Update downloads it in the update window; once downloaded,
                 // Install opens that window, which says what installing does
                 Data::Update { ready, blocked } => {

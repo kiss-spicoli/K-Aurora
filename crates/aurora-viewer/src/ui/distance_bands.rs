@@ -51,6 +51,8 @@ pub fn section(
     found: Option<(f32, f32)>,
     // the Director is open: the colors are off then
     colours_off: bool,
+    // "All"'s two colours are the sky's: gray under the Calibration Reference
+    sky_held: bool,
 ) {
     let mut names = [
         aurora_i18n::tr!("distance-bands-all").to_string(),
@@ -71,7 +73,7 @@ pub fn section(
     }
     match tab.checked_sub(1) {
         None => {
-            colors(ui, p, &mut sky.ambient, &mut sky.sunlight, scale);
+            ui.add_enabled_ui(!sky_held, |ui| colors(ui, p, &mut sky.ambient, &mut sky.sunlight, scale));
             let mut tint = bands.tint;
             values(ui, p, &mut bands.exposure, &mut tint, &mut bands.water);
             bands.tint = tint;

@@ -9,8 +9,64 @@ use crate::settings::Settings;
 use crate::world::eep::{SkyFrame, WaterFrame};
 use serde_json::{Map, Value};
 
-/// The Calibration Reference, every field of [`KEYS`].
+/// The Calibration Reference, every field of [`KEYS`] but [`NOT_TAKEN`].
 const REFERENCE: &str = include_str!("reference.json");
+
+/// What the Calibration Reference neither takes at the switching on nor gives
+/// back at the switching off: the user's time of day (the Reference draws a
+/// sky of its own, and writing the old value back could take away the sky of
+/// their own), and what protects people, from others and from motion.
+const NOT_TAKEN: &[&str] = &[
+    "time_of_day",
+    "render_exceptions",
+    "large_surface_protection",
+    "large_surface_prim_threshold",
+    "large_surface_sculpt_threshold",
+    "large_surface_frame_max",
+    "reduce_motion",
+];
+
+/// The settings that are the user's sky, water and time of day, beside the
+/// environment itself (`EnvSelector::user_refused`). While the Reference is on
+/// no window changes them.
+macro_rules! sky_and_water {
+    ($($field:ident: $type:ty,)*) => {
+        #[derive(Clone, PartialEq)]
+        pub struct SkyAndWater {
+            $($field: $type,)*
+        }
+
+        impl SkyAndWater {
+            pub fn of(s: &Settings) -> Self {
+                Self { $($field: s.$field.clone(),)* }
+            }
+
+            /// Puts them back. True: something had been changed.
+            pub fn keep(self, s: &mut Settings) -> bool {
+                if self == Self::of(s) {
+                    return false;
+                }
+                $(s.$field = self.$field;)*
+                true
+            }
+        }
+    };
+}
+
+sky_and_water! {
+    time_of_day: u8,
+    force_midday: bool,
+    weather: crate::weather::WeatherSettings,
+    sea: crate::weather::sea::SeaSettings,
+    water_effects: crate::settings::WaterEffectsSettings,
+    night_sky: crate::world::night_sky::NightSky,
+    night_sky_place: crate::world::night_sky::SkyPlace,
+    night_sky_latitude: f32,
+    night_sky_longitude: f32,
+    night_sky_hour: crate::world::night_sky::StarHour,
+    night_sky_gain: f32,
+    night_sky_milky_way: f32,
+}
 
 /// A sun or ambient gain stays in this range.
 pub const GAIN_RANGE: std::ops::RangeInclusive<f32> = 0.0..=3.0;
@@ -252,7 +308,15 @@ pub fn set_reference(s: &mut Settings, on: bool) {
     // the user's own values, without what the photo quality, the draw
     // distance stepping, Autotune or a test variable hold over them: what is
     // kept here may be written to the file, so a variable's value never is
-    let held = if on { Some(read(&s.to_saved())) } else { None };
+    let held = if on {
+        let mut mine = read(&s.to_saved());
+        for key in NOT_TAKEN {
+            mine.remove(*key);
+        }
+        Some(mine)
+    } else {
+        None
+    };
     let restore = s.look_held.take();
     s.photo_held = None;
     s.draw_stepping = None;
@@ -328,6 +392,12 @@ pub fn load_shared(s: &mut Settings) {
     s.weather = weather;
     s.sea = sea;
     s.reference_sky = false;
+    // this load changes the time of day (the Reference by itself does not),
+    // so switching off gives it back
+    let time = s.to_saved().time_of_day;
+    if let Some(held) = s.look_held.as_mut() {
+        held.entry("time_of_day").or_insert_with(|| time.into());
+    }
     s.time_of_day = 0;
     s.weather.enabled = false;
 }
@@ -339,6 +409,15 @@ pub fn save(s: &mut Settings, name: &str, sky: Option<String>) {
         return;
     }
     let mut values = if reference_on(s) { read(s) } else { read(&s.to_saved()) };
+    if reference_on(s) {
+        // what the Reference does not take is the user's own, as ever
+        let mine = read(&s.to_saved());
+        for key in NOT_TAKEN {
+            if let Some(v) = mine.get(*key) {
+                values.insert((*key).to_owned(), v.clone());
+            }
+        }
+    }
     // the field of view is optional in a saved look: one left at the default
     // is not stated (`apply` says what is then shown)
     // (with room for the last bit of a zoom in and back out)
@@ -358,6 +437,11 @@ pub fn apply(s: &mut Settings, name: &str) {
     let Some(look) = s.looks.get(name).cloned() else {
         return;
     };
+    // under the Calibration Reference a look that brings a sky or another time
+    // of day is not loaded at all (the app says why)
+    if reference_on(s) && changes_the_sky(s, name) {
+        return;
+    }
     keep_for_undo(s);
     // a look that states no field of view leaves the person's own, unless they
     // zoomed away from the Reference's while it was on: then that one stays
@@ -371,6 +455,32 @@ pub fn apply(s: &mut Settings, name: &str) {
     s.draw_stepping = None;
     s.autotune_hold = None;
     write(s, &look.values);
+}
+
+/// Would loading the saved look `name` change the user's sky or time of day?
+/// Under the Calibration Reference such a load is refused as a whole, before
+/// it switches the Reference off.
+pub fn changes_the_sky(s: &Settings, name: &str) -> bool {
+    let Some(look) = s.looks.get(name) else {
+        return false;
+    };
+    if kept_sky(s, name).is_some() {
+        return true;
+    }
+    // a look that does not say leaves the user's own choice
+    let reference_sky = look
+        .values
+        .get("reference_sky")
+        .or_else(|| s.look_held.as_ref()?.get("reference_sky"))
+        .and_then(Value::as_bool)
+        .unwrap_or(s.reference_sky);
+    // under the Reference's own sky a look's time of day is not applied
+    !reference_sky
+        && look
+            .values
+            .get("time_of_day")
+            .and_then(Value::as_u64)
+            .is_some_and(|t| t != u64::from(s.time_of_day))
 }
 
 /// The Calibration Reference's own sky and water: a morning sun due east, 20
@@ -417,12 +527,87 @@ mod tests {
     fn the_reference_is_complete_and_valid() {
         let reference = reference();
         for key in KEYS {
-            assert!(reference.contains_key(*key), "missing {key}");
+            assert_eq!(reference.contains_key(*key), !NOT_TAKEN.contains(key), "{key}");
         }
-        assert_eq!(reference.len(), KEYS.len());
+        assert!(NOT_TAKEN.iter().all(|key| KEYS.contains(key)));
+        assert_eq!(reference.len(), KEYS.len() - NOT_TAKEN.len());
         let mut s = Settings::default();
         set_reference(&mut s, true);
-        assert_eq!(read(&s.sanitized()), reference);
+        let mut shown = read(&s.sanitized());
+        for key in NOT_TAKEN {
+            shown.remove(*key);
+        }
+        assert_eq!(shown, reference);
+    }
+
+    #[test]
+    fn the_reference_neither_takes_nor_gives_back_the_time_of_day() {
+        let mut s = Settings {
+            time_of_day: 3,
+            ..Default::default()
+        };
+        set_reference(&mut s, true);
+        assert_eq!(s.time_of_day, 3);
+        // what is written when the viewer closes now
+        assert_eq!(s.to_saved().time_of_day, 3);
+        // a sky of the user's own replaced the preset meanwhile
+        s.time_of_day = 0;
+        assert_eq!(s.to_saved().time_of_day, 0);
+        set_reference(&mut s, false);
+        assert_eq!(s.time_of_day, 0, "the old preset would take that sky away");
+    }
+
+    #[test]
+    fn a_look_that_carries_a_sky_or_another_time_of_day_is_told() {
+        let mut s = Settings {
+            reference_sky: false,
+            time_of_day: 2,
+            ..Default::default()
+        };
+        save(&mut s, "Same", None);
+        s.time_of_day = 3;
+        save(&mut s, "Other", None);
+        s.time_of_day = 2;
+        set_reference(&mut s, true);
+        assert!(!changes_the_sky(&s, "Same"));
+        assert!(changes_the_sky(&s, "Other"));
+        assert!(!changes_the_sky(&s, "no such look"));
+        // a look of the Reference's own sky applies no time of day
+        save(&mut s, "Reference", None);
+        assert!(!changes_the_sky(&s, "Reference"));
+        let (sky, _) = reference_environment();
+        save(&mut s, "Sky", sky_to_keep(&sky, Some(0)));
+        assert!(changes_the_sky(&s, "Sky"));
+        // loading one of these does nothing: the Reference stays on, and what
+        // would be written is what it was
+        let saved = read(&s.to_saved());
+        for name in ["Other", "Sky"] {
+            apply(&mut s, name);
+            assert!(reference_on(&s), "{name}");
+            assert_eq!(read(&s.to_saved()), saved, "{name}");
+            assert!(s.look_undo.is_none(), "{name}");
+        }
+        // one that brings none switches the Reference off, as ever
+        apply(&mut s, "Same");
+        assert!(!reference_on(&s));
+    }
+
+    #[test]
+    fn a_windows_change_of_the_sky_or_water_settings_is_put_back() {
+        let mut s = Settings::default();
+        set_reference(&mut s, true);
+        let (before, saved) = (SkyAndWater::of(&s), read(&s.to_saved()));
+        assert!(!before.clone().keep(&mut s), "nothing was changed");
+        s.water_effects.enabled = !s.water_effects.enabled;
+        s.night_sky_gain += 1.0;
+        s.time_of_day = 3;
+        assert!(before.clone().keep(&mut s));
+        assert!(before == SkyAndWater::of(&s));
+        assert_eq!(read(&s.to_saved()), saved);
+        // other settings are not its matter
+        s.exposure = 1.9;
+        assert!(!before.keep(&mut s));
+        assert_eq!(s.exposure, 1.9);
     }
 
     #[test]
@@ -453,6 +638,41 @@ mod tests {
         save(&mut s, "Mine", None);
         set_reference(&mut s, false);
         assert_eq!(s.to_saved().shadows, users);
+    }
+
+    #[test]
+    fn the_reference_never_changes_a_protection_of_the_users() {
+        let mut s = Settings::default();
+        let never = uuid::Uuid::from_u128(7);
+        s.render_exceptions = serde_json::from_value(serde_json::json!([])).unwrap();
+        s.large_surface_protection = true;
+        s.large_surface_prim_threshold = 11.0;
+        s.large_surface_sculpt_threshold = 22.0;
+        s.large_surface_frame_max = 333.0;
+        s.reduce_motion = true;
+        let theirs = |s: &Settings| {
+            serde_json::to_value((
+                &s.render_exceptions,
+                s.large_surface_protection,
+                s.large_surface_prim_threshold,
+                s.large_surface_sculpt_threshold,
+                s.large_surface_frame_max,
+                s.reduce_motion,
+            ))
+            .unwrap()
+        };
+        let before = theirs(&s);
+        set_reference(&mut s, true);
+        assert_eq!(theirs(&s), before);
+        // and so is what would be written when the viewer closes now
+        assert_eq!(theirs(&s.to_saved()), before);
+        // a mark made while it is on stands afterwards
+        s.set_render_exception(never, 1);
+        let marked = theirs(&s);
+        assert_ne!(marked, before);
+        assert_eq!(theirs(&s.to_saved()), marked);
+        set_reference(&mut s, false);
+        assert_eq!(theirs(&s), marked);
     }
 
     #[test]

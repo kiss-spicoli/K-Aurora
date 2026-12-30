@@ -279,6 +279,11 @@ impl App {
     /// The light of a preset, as a choice of the environment window: the
     /// local environment it kept (or the shared one), then its time of day.
     fn apply_preset_light(&mut self, light: &Light) {
+        // under the Calibration Reference a preset's light is not put on, as
+        // no other sky is (under @setenv the lock below refuses it)
+        if !self.world.eep.rlva_locked && self.world.eep.user_refused() {
+            return;
+        }
         let saved = light
             .environment
             .as_ref()

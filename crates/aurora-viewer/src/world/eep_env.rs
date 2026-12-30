@@ -468,6 +468,17 @@ struct Fade {
 #[derive(Debug, Default)]
 pub struct EnvSelector {
     pub rlva_locked: bool,
+    /// The Calibration Reference is on: the user's ways to change sky, water
+    /// or time of day are refused (what the region, a parcel or a script
+    /// does is not).
+    pub reference_held: bool,
+    /// A way was refused: the app says why.
+    reference_refused: bool,
+    /// The photo's light was refused and is still asked for.
+    photo_refused: bool,
+    /// The time of day has been followed once: the first one is what was
+    /// saved, no choice of now.
+    preset_synced: bool,
     local: Option<LocalEnv>,
     /// Time of day preset shown by the local sky (0: none).
     local_preset: u8,
@@ -598,7 +609,7 @@ impl EnvSelector {
     /// "Apply only to myself" of the day cycle editor (setEnvironment(
     /// ENV_LOCAL, day)): a local day without an asset.
     pub fn apply_local_day(&mut self, day: DayCycle) {
-        if self.rlva_locked {
+        if self.rlva_locked || self.user_refused() {
             return;
         }
         self.photo_yield(SettingsKind::Day);
@@ -632,7 +643,7 @@ impl EnvSelector {
     /// water)): a fixed half of the local environment, without an asset,
     /// with the rights of the editor's settings.
     pub fn apply_local_sky(&mut self, sky: SkyFrame, rights: SourceRights) {
-        if self.rlva_locked {
+        if self.rlva_locked || self.user_refused() {
             return;
         }
         // an edited sky without an asset: "Personal lighting" edits it next
@@ -643,7 +654,7 @@ impl EnvSelector {
     /// The sky a saved look kept (only full rights skies are stored), over a
     /// time of day preset still loading. False: RLVa holds the environment.
     pub fn apply_look_sky(&mut self, sky: SkyFrame) -> bool {
-        if self.rlva_locked {
+        if self.rlva_locked || self.user_refused() {
             return false;
         }
         self.pending.retain(|p| p.preset == 0);
@@ -678,7 +689,7 @@ impl EnvSelector {
     }
 
     pub fn apply_local_water(&mut self, water: WaterFrame, rights: SourceRights) {
-        if self.rlva_locked {
+        if self.rlva_locked || self.user_refused() {
             return;
         }
         self.photo_yield(SettingsKind::Water);
@@ -911,10 +922,15 @@ impl EnvSelector {
     /// Aurora shows its built-in sky with the preset's sun instead, so the
     /// preset still does what its name says.
     pub fn set_time_of_day(&mut self, preset: u8) {
-        if self.rlva_locked {
+        // the same preset is no change: the panels' one is followed each frame
+        if self.rlva_locked || preset == self.local_preset || self.user_refused() {
             return;
         }
-        if preset == self.local_preset {
+        self.choose_time_of_day(preset);
+    }
+
+    fn choose_time_of_day(&mut self, preset: u8) {
+        if self.rlva_locked || preset == self.local_preset {
             return;
         }
         if preset == 0 {
@@ -963,7 +979,15 @@ impl EnvSelector {
         if self.rlva_locked {
             *time_of_day = self.local_preset;
         }
-        self.set_time_of_day(*time_of_day);
+        if std::mem::replace(&mut self.preset_synced, true) {
+            self.set_time_of_day(*time_of_day);
+            // refused: the panels, and with them the settings, keep what stays
+            if self.reference_held {
+                *time_of_day = self.local_preset;
+            }
+        } else {
+            self.choose_time_of_day(*time_of_day);
+        }
     }
 
     /// FSEnvironmentManualTransitionTime (s, 0 = instant).
@@ -988,6 +1012,9 @@ impl EnvSelector {
     /// once the lock goes (setManualEnvironment(ENV_LOCAL); only
     /// setSelectedEnvironment is refused, indra/newview/llenvironment.cpp).
     pub fn request_local_item(&mut self, asset: Uuid, kind: SettingsKind) {
+        if self.user_refused() {
+            return;
+        }
         self.photo_yield(kind);
         let mut preset_replaced = false;
         self.pending.retain(|p| {
@@ -1018,6 +1045,26 @@ impl EnvSelector {
             self.note_local_choice();
         }
         self.drop_preset();
+    }
+
+    /// The user's "Shared environment". (`clear_local` itself is also what a
+    /// script's reset does.)
+    pub fn user_clear_local(&mut self) {
+        if !self.user_refused() {
+            self.clear_local();
+        }
+    }
+
+    /// Under the Calibration Reference a change of the user's is not made,
+    /// and noted for the notice. True: refused.
+    pub fn user_refused(&mut self) -> bool {
+        self.reference_refused |= self.reference_held;
+        self.reference_held
+    }
+
+    /// Something was refused since the last call.
+    pub fn take_reference_refused(&mut self) -> bool {
+        std::mem::take(&mut self.reference_refused)
     }
 
     pub fn has_local(&self) -> bool {
@@ -1142,7 +1189,7 @@ impl EnvSelector {
     /// local environment at once (a local day is frozen; a fixed local sky
     /// is edited as it is).
     pub fn capture_personal(&mut self) {
-        if self.rlva_locked {
+        if self.rlva_locked || self.user_refused() {
             return;
         }
         // "Personal lighting" edits the light shown: the photo's becomes the
@@ -1170,7 +1217,7 @@ impl EnvSelector {
     /// fixed sky). `edit` returns true when it changed something: the sky
     /// becomes the personal one, shown at once.
     pub fn edit_personal(&mut self, edit: impl FnOnce(&mut SkyFrame) -> bool) -> bool {
-        if self.rlva_locked {
+        if self.rlva_locked || self.user_refused() {
             return false;
         }
         if !self.photo.choice.is_empty() {
@@ -1371,6 +1418,17 @@ impl EnvSelector {
     /// the environment, @setenv: the user's own light is not theirs to
     /// change).
     pub fn set_photo(&mut self, choice: PhotoChoice) {
+        if choice.is_empty() || choice == self.photo.choice {
+            self.photo_refused = false;
+        } else if self.reference_held {
+            // a new light: the window follows back to the one kept, and
+            // the notice comes once
+            if !std::mem::replace(&mut self.photo_refused, true) {
+                self.user_refused();
+            }
+            self.photo_changed = true;
+            return;
+        }
         if self.rlva_locked && !choice.is_empty() {
             self.photo.set(PhotoChoice::default());
             self.photo_changed = true;
@@ -1490,7 +1548,7 @@ impl EnvSelector {
     /// environment, kept for the next session like any choice, and the
     /// photo's layer goes. False when there was nothing to keep.
     pub fn keep_photo(&mut self) -> bool {
-        if self.rlva_locked || self.photo.choice.is_empty() {
+        if self.rlva_locked || self.photo.choice.is_empty() || self.user_refused() {
             return false;
         }
         let (local, preset) = self.kept_photo();
@@ -1518,7 +1576,7 @@ impl EnvSelector {
     /// as one from the lists: it replaces the local one and is kept for the
     /// next session like any choice.
     pub fn apply_saved(&mut self, data: &Llsd) {
-        if self.rlva_locked {
+        if self.rlva_locked || self.user_refused() {
             return;
         }
         self.drop_photo();
@@ -2621,6 +2679,143 @@ pub(super) mod tests {
     }
 
     /// A sky on arrival, then the parcel settled.
+    // ---- the Calibration Reference holds the user's sky, water and time of day
+
+    /// What the app does each frame with the time of day (app.rs).
+    fn tod_frame(sel: &mut EnvSelector, s: &mut crate::settings::Settings, panels: &mut u8) {
+        sel.reference_held = crate::looks::reference_on(s);
+        sel.sync_time_of_day(panels);
+        s.time_of_day = sel.session_time_of_day(*panels);
+    }
+
+    /// The Looks window's switch, as the app follows it.
+    fn switch_reference(sel: &mut EnvSelector, s: &mut crate::settings::Settings, panels: &mut u8, on: bool) {
+        let before = s.time_of_day;
+        crate::looks::set_reference(s, on);
+        if s.time_of_day != before && !s.reference_sky {
+            *panels = s.time_of_day;
+        }
+        tod_frame(sel, s, panels);
+    }
+
+    fn own_sky() -> SkyFrame {
+        SkyFrame { gamma: 1.9, ..SkyFrame::default() }
+    }
+
+    #[test]
+    fn switching_the_reference_off_leaves_a_sky_made_over_midday() {
+        // even by a way the lock does not know (`rlva_local_sky` asks nothing)
+        let (mut sel, mut s, mut panels) = (region_selector(), crate::settings::Settings::default(), 2);
+        tod_frame(&mut sel, &mut s, &mut panels);
+        library_sky_arrives(&mut sel, 2);
+        switch_reference(&mut sel, &mut s, &mut panels, true);
+        sel.rlva_local_sky(own_sky());
+        tod_frame(&mut sel, &mut s, &mut panels);
+        switch_reference(&mut sel, &mut s, &mut panels, false);
+        assert_eq!(sel.personal_sky(), Some(own_sky()));
+        assert_eq!(s.time_of_day, 0);
+        assert_eq!(s.to_saved().time_of_day, 0, "closing the viewer keeps it too");
+    }
+
+    #[test]
+    fn the_reference_on_from_the_first_frame_keeps_the_saved_time_of_day() {
+        let mut s = crate::settings::Settings {
+            time_of_day: 2,
+            ..Default::default()
+        };
+        crate::looks::set_reference(&mut s, true);
+        let (mut sel, mut panels) = (region_selector(), s.time_of_day);
+        tod_frame(&mut sel, &mut s, &mut panels);
+        tod_frame(&mut sel, &mut s, &mut panels);
+        assert_eq!((panels, s.time_of_day, s.to_saved().time_of_day), (2, 2, 2));
+        assert!(!sel.take_reference_refused(), "no choice was made");
+        library_sky_arrives(&mut sel, 2);
+        switch_reference(&mut sel, &mut s, &mut panels, false);
+        assert_eq!((panels, s.time_of_day), (2, 2));
+    }
+
+    #[test]
+    fn a_time_of_day_under_the_reference_is_refused_and_loses_no_sky() {
+        let (mut sel, mut s, mut panels) = (region_selector(), crate::settings::Settings::default(), 0);
+        sel.apply_local_sky(own_sky(), SourceRights::Flags(0));
+        tod_frame(&mut sel, &mut s, &mut panels);
+        assert!(sel.take_local_dirty());
+        switch_reference(&mut sel, &mut s, &mut panels, true);
+        panels = 2;
+        tod_frame(&mut sel, &mut s, &mut panels);
+        assert_eq!((panels, s.time_of_day), (0, 0));
+        assert!(sel.take_reference_refused());
+        assert!(!sel.take_local_dirty() && !sel.local_loading());
+        assert_eq!(s.to_saved().time_of_day, 0);
+        switch_reference(&mut sel, &mut s, &mut panels, false);
+        assert_eq!(sel.personal_sky(), Some(own_sky()));
+        assert!(!sel.take_reference_refused(), "the switch itself changes nothing");
+    }
+
+    #[test]
+    fn each_way_of_the_users_is_refused_under_the_reference() {
+        let day = || DayCycle::fixed(SkyFrame::default(), WaterFrame::default());
+        let choice = crate::world::eep_photo::PhotoChoice { sun: Some(glam::Quat::IDENTITY), ..Default::default() };
+        let ways: [(&str, &dyn Fn(&mut EnvSelector)); 13] = [
+            ("shared", &|e| e.user_clear_local()),
+            ("pick", &|e| e.request_local(SKY, SettingsKind::Sky)),
+            ("inventory", &|e| e.request_local_item(SKY, SettingsKind::Sky)),
+            ("editor sky", &|e| e.apply_local_sky(SkyFrame::default(), SourceRights::Flags(0))),
+            ("editor water", &|e| e.apply_local_water(WaterFrame::default(), SourceRights::Flags(0))),
+            ("editor day", &|e| e.apply_local_day(day())),
+            ("look", &|e| assert!(!e.apply_look_sky(SkyFrame::default()))),
+            ("preset", &|e| e.set_time_of_day(4)),
+            ("lighting opens", &|e| e.capture_personal()),
+            ("lighting edits", &|e| assert!(!e.edit_personal(|_| true))),
+            ("photo light", &|e| e.set_photo(choice)),
+            ("keep light", &|e| assert!(!e.keep_photo())),
+            ("camera preset", &|e| e.apply_saved(&Llsd::Undef)),
+        ];
+        for (name, way) in ways {
+            let mut sel = region_selector();
+            sel.apply_local_sky(own_sky(), SourceRights::Flags(0));
+            sel.take_local_dirty();
+            sel.reference_held = true;
+            let before = (sel.local_stamp(), sel.personal_sky());
+            way(&mut sel);
+            assert!(sel.take_reference_refused(), "{name}: no notice");
+            assert_eq!((sel.local_stamp(), sel.personal_sky()), before, "{name}");
+            assert!(!sel.take_local_dirty() && !sel.local_loading(), "{name}");
+            assert!(sel.photo_choice().is_empty(), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_held_photo_light_says_so_once() {
+        let mut sel = region_selector();
+        sel.reference_held = true;
+        let choice = crate::world::eep_photo::PhotoChoice { sun: Some(glam::Quat::IDENTITY), ..Default::default() };
+        sel.set_photo(choice);
+        assert!(sel.take_reference_refused());
+        sel.set_photo(choice);
+        assert!(!sel.take_reference_refused(), "not every frame");
+        sel.set_photo(Default::default());
+        sel.set_photo(choice);
+        assert!(sel.take_reference_refused());
+    }
+
+    #[test]
+    fn scripts_and_parcels_still_change_the_sky_under_the_reference() {
+        let (mut sel, mut s, mut panels) = (arrived(1.4), crate::settings::Settings::default(), 0);
+        switch_reference(&mut sel, &mut s, &mut panels, true);
+        sel.rlva_local_sky(own_sky());
+        assert_eq!(sel.personal_sky(), Some(own_sky()));
+        sel.clear_local();
+        assert!(!sel.has_local());
+        sel.hold_parcel(None, 2);
+        tod_frame(&mut sel, &mut s, &mut panels);
+        assert_eq!(panels, 2);
+        sel.settle_parcel();
+        tod_frame(&mut sel, &mut s, &mut panels);
+        assert_eq!(panels, 0);
+        assert!(!sel.take_reference_refused());
+    }
+
     fn arrived(gamma: f32) -> EnvSelector {
         let mut sel = region_selector();
         sel.request_local(SKY, SettingsKind::Sky);

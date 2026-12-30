@@ -1019,7 +1019,11 @@ impl App {
             }
             InvAction::EnvironmentParcel(item) => self.inventory_environment_parcel(item),
             InvAction::EnvironmentSaveParcel(asset, flags) => {
-                if let Some(kind) = crate::world::env_select::SettingsKind::from_flags(flags) {
+                // (under the Calibration Reference the item is not put on, and
+                // the sky of before is not saved in its place)
+                if let Some(kind) = crate::world::env_select::SettingsKind::from_flags(flags)
+                    && !self.world.eep.user_refused()
+                {
                     self.world.eep.request_local(asset, kind);
                     self.world.save_parcel_environment();
                 }
