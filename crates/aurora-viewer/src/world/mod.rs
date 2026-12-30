@@ -2148,20 +2148,6 @@ impl World {
         Some(Vec3::new(x as f32 - mx as f32, y as f32 - my as f32, 0.0))
     }
 
-    /// Whether region `h` lies around the agent's: its edge at most `reach`
-    /// metres from the edge of the main region. A region left by a teleport
-    /// stays in `regions` until its simulator closes it (about 50 s), however
-    /// far away it is.
-    pub fn region_in_reach(&self, h: RegionHandle, reach: f32) -> bool {
-        let (Some(main), Some(region), Some(offset)) = (self.main(), self.regions.get(&h), self.region_offset(h)) else {
-            return false;
-        };
-        let gap = |from: f32, size: u32, main: u32| (from - main as f32).max(-(from + size as f32)).max(0.0);
-        let x = gap(offset.x, region.heightmap.size_x, main.heightmap.size_x);
-        let y = gap(offset.y, region.heightmap.size_y, main.heightmap.size_y);
-        x.max(y) <= reach
-    }
-
     /// Our global position (meters), for picks.
     pub fn agent_global(&self) -> Option<glam::DVec3> {
         let (x, y) = self.main_origin()?;

@@ -155,12 +155,6 @@ impl TeleportAccess {
         self.restart.take()
     }
 
-    /// A refused teleport may still go: its prompt waits for an answer, or
-    /// the app has not taken its restart yet.
-    pub fn undecided(&self) -> bool {
-        self.failed.is_some() || self.restart.is_some()
-    }
-
     /// Disabling RLVa cancels delayed scripted actions: a scripted
     /// teleport's restart is not offered any more.
     pub fn cancel_script_teleports(&mut self) {
@@ -174,6 +168,14 @@ impl TeleportAccess {
 }
 
 impl World {
+    /// A refused teleport may still go: its prompt is there and waits for an
+    /// answer, or the app has not taken its restart yet.
+    pub fn teleport_undecided(&self) -> bool {
+        let asks = |n: &notifications::Notification| matches!(n.data, notifications::Data::MaturityChange { .. });
+        let access = &self.teleport_access;
+        access.restart.is_some() || access.failed.is_some() && self.notifications.list.iter().any(asks)
+    }
+
     /// The TeleportFailed of a refusal for the rating: the prompt instead
     /// of the reason. False for any other failure.
     pub(super) fn teleport_access_failed(&mut self) -> bool {
@@ -428,9 +430,12 @@ mod tests {
                 prompt: Prompt::ChangeAndReteleport
             }
         ));
-        assert!(w.teleport_access.undecided());
+        assert!(w.teleport_undecided());
+        let asked = std::mem::take(&mut w.notifications.list);
+        assert!(!w.teleport_undecided(), "the question is gone");
+        w.notifications.list = asked;
         w.respond_notification(id, notifications::Response::Accept);
-        assert!(w.teleport_access.undecided(), "until the app takes the restart");
+        assert!(w.teleport_undecided(), "until the app takes the restart");
         assert!(w.notifications.list.iter().all(|n| n.id != id));
         // the preference first; the teleport waits for the server's answer
         assert!(matches!(

@@ -12377,13 +12377,13 @@ Viewer's upload window.
   viewer quits at 1250. The file dialogs are not opened. Run it with
   `AURORA_FPS_LIMIT=60` or less. Stills: `AURORA_CAPTURE_FRAMES=730,940,1150`.
 - **`AURORA_DEMO_SCENES=teleport`** (`app/scenes.rs`), a launch after `=1`:
-  the demo's region is called "Demo Elsewhere", and a region far away has the
-  name of "Demo view"'s, as one left by a teleport does for a while. So "Demo
+  the demo's region is called "Demo Elsewhere", and the region beside it has
+  the name of "Demo view"'s, as if just left by a teleport. So "Demo
   view" is a teleport away: its button says so, and the question shows from
   720 to 780. Restore is refused (760); a teleport is cancelled after a second
   (780); one arrives and brings the view with the interface off, as
   Ctrl+Alt+F1 does (1100 to 1600), as the region gets its name back on the
-  way; one ends in "Demo Elsewhere" and brings none (1700). The log gives the
+  way, and a second press meanwhile (1105) is refused; one ends in "Demo Elsewhere" and brings none (1700). The log gives the
   view each time; the viewer quits at 2210. Run it with `AURORA_FPS_LIMIT=60`
   or less. Stills: `AURORA_CAPTURE_FRAMES=700,750,1090,1590,1640,2190`.
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
