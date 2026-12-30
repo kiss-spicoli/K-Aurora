@@ -14801,6 +14801,7 @@ impl App {
             self.tick_poser_consent();
             self.tick_portals();
             self.scene_journey_step();
+            self.scenes_teleport_demo(gfx.renderer.size());
             // Persist a sensitivity drag once it rests, like the other sliders.
             if !self.egui_ctx.input(|i| i.pointer.any_down()) && self.ik_editor.sync_poser_settings(&mut self.settings.poser) {
                 self.settings.save();

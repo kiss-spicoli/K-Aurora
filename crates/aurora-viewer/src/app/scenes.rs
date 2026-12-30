@@ -610,7 +610,7 @@ impl App {
             return;
         }
         let run = std::env::var("AURORA_DEMO_SCENES").unwrap_or_default();
-        if !["1", "restore", "files", "teleport"].contains(&run.as_str()) {
+        if !["1", "restore", "files"].contains(&run.as_str()) {
             return;
         }
         // the lens, the draw distance and the photo window of these runs are
@@ -619,7 +619,6 @@ impl App {
         match run.as_str() {
             "restore" => return self.scenes_restore_demo(size),
             "files" => return self.scenes_files_demo(size),
-            "teleport" => return self.scenes_teleport_demo(size),
             _ => {}
         }
         const KEPT: &str = "Demo view";
@@ -929,21 +928,28 @@ impl App {
     }
 
     /// AURORA_DEMO_SCENES=teleport, a launch after =1: the demo's region gets
-    /// another name, so that "Demo view" is a teleport away. The question is
-    /// shown; a teleport is cancelled, one arrives (the offline one lands in
-    /// the same region, which gets its name back meanwhile), and one ends in
-    /// a region of another name.
-    fn scenes_teleport_demo(&mut self, size: (u32, u32)) {
+    /// another name, and the Scene's name goes to a region far away that is
+    /// still in the list, as one left by a teleport is. So "Demo view" is a
+    /// teleport away. The question is shown; a teleport is cancelled, one
+    /// arrives with the interface hidden (the offline one lands in the same
+    /// region, which gets its name back meanwhile), and one ends in a region
+    /// of another name. Called with the update, not the interface.
+    pub(super) fn scenes_teleport_demo(&mut self, size: (u32, u32)) {
         const ELSEWHERE: &str = "Demo Elsewhere";
+        if !self.demo || std::env::var("AURORA_DEMO_SCENES").as_deref() != Ok("teleport") {
+            return;
+        }
+        // as in `scenes_demo`
+        self.settings.save_blocked = true;
         let found = self.scene_store.entries().iter().find(|e| e.scene.name == "Demo view");
         let Some((file, sim)) = found.map(|e| (e.file.clone(), e.scene.camera_specification.camera_location.sim.clone())) else {
-            if self.frame_count == 700 {
-                log::warn!("demo scenes: Demo view is missing");
-            }
-            if self.frame_count <= 700 {
-                self.panels.scenes |= self.frame_count == 600;
-            } else if self.frame_count == 720 {
-                self.confirm_exit(crate::ui::exit::Action::Quit);
+            match self.frame_count {
+                600 => self.panels.scenes = true,
+                700 => {
+                    log::warn!("demo scenes: Demo view is missing");
+                    self.confirm_exit(crate::ui::exit::Action::Quit);
+                }
+                _ => {}
             }
             return;
         };
@@ -966,13 +972,22 @@ impl App {
                 self.panels.scenes = true;
             }
             640 => {
+                if let Some(info) = self.world.main().and_then(|r| r.info.clone()) {
+                    let mut left = (*info).clone();
+                    let (x, y) = aurora_net::handle_to_origin(left.handle);
+                    left.handle = aurora_net::origin_to_handle(x + 44_032, y);
+                    left.name = sim;
+                    self.world.apply(aurora_net::NetEvent::RegionHandshake(std::sync::Arc::new(left)));
+                }
                 name_region(self, ELSEWHERE);
                 self.settings.draw_distance = 200.0;
                 self.switch_camera_view(crate::camera::CameraPreset::Front);
             }
-            680 => self.scenes_ui.travelling = Some(file),
+            720 => self.scenes_ui.travelling = Some(file),
             760 => {
                 self.log_demo_view("before the teleports", size);
+                let named = self.world.regions.values().filter(|r| r.name == sim).count();
+                log::info!("demo scenes: regions of the Scene's name still listed: {named}");
                 // refused: the region is not around the avatar
                 self.scenes_action(Action::Restore { file }, size);
             }
@@ -985,17 +1000,20 @@ impl App {
             1100 => {
                 self.log_demo_view("teleport cancelled", size);
                 self.scenes_action(go, size);
+                self.toggle_ui_feature();
             }
             1101..1600 if on_the_way => name_region(self, &sim),
             1600 => {
-                self.log_demo_view("teleport arrived", size);
+                self.log_demo_view("teleport arrived, interface hidden", size);
+                self.toggle_ui_feature();
+            }
+            1650 => {
                 name_region(self, ELSEWHERE);
                 self.switch_camera_view(crate::camera::CameraPreset::Front);
             }
             1700 => self.scenes_action(go, size),
             2200 => self.log_demo_view("teleport ended elsewhere", size),
             2210 => {
-                name_region(self, &sim);
                 log::info!("demo scenes: quitting");
                 self.confirm_exit(crate::ui::exit::Action::Quit);
             }

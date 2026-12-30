@@ -12377,13 +12377,15 @@ Viewer's upload window.
   viewer quits at 1250. The file dialogs are not opened. Run it with
   `AURORA_FPS_LIMIT=60` or less. Stills: `AURORA_CAPTURE_FRAMES=730,940,1150`.
 - **`AURORA_DEMO_SCENES=teleport`** (`app/scenes.rs`), a launch after `=1`:
-  the demo's region is called "Demo Elsewhere", so that "Demo view" is a
-  teleport away: its button says so, and the question shows from 680 to 780.
-  Restore is refused (760); a teleport is cancelled after a second (780); one
-  arrives and brings the view (1100), as the region gets its name back on the
+  the demo's region is called "Demo Elsewhere", and a region far away has the
+  name of "Demo view"'s, as one left by a teleport does for a while. So "Demo
+  view" is a teleport away: its button says so, and the question shows from
+  720 to 780. Restore is refused (760); a teleport is cancelled after a second
+  (780); one arrives and brings the view with the interface off, as
+  Ctrl+Alt+F1 does (1100 to 1600), as the region gets its name back on the
   way; one ends in "Demo Elsewhere" and brings none (1700). The log gives the
   view each time; the viewer quits at 2210. Run it with `AURORA_FPS_LIMIT=60`
-  or less. Stills: `AURORA_CAPTURE_FRAMES=750,1090,1590,2190`.
+  or less. Stills: `AURORA_CAPTURE_FRAMES=700,750,1090,1590,1640,2190`.
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
   `ui/spelling.rs`): `1` puts "Helo, I will teleport to the sandbox with
   my frends" in the chat bar and "Teh avatar is waiting at the landng
