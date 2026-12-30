@@ -19084,6 +19084,7 @@ reference-holds-body = The Calibration Reference is on, so your sky, water and t
 reference-holds-off = Switch the Reference off
 reference-holds-keep = Keep it on
 reference-holds-lighting = The Calibration Reference is on: your sky stays as it is.
+reference-off-by-look = The Calibration Reference went off because the look “{ $name }” was loaded, with its own settings, weather and sea too. Your sky and time of day are untouched. Switch it on again in World > Environment > Looks…
 looks-balance = Light balance (whole view)
 looks-balance-classic-sky = This sky has no reflection probe ambiance (an older sky), so these three gains change nothing under it.
 looks-sun-gain = Sunlight gain

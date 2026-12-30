@@ -19097,6 +19097,7 @@ reference-holds-body = La référence d’étalonnage est active : votre ciel, v
 reference-holds-off = Désactiver la référence
 reference-holds-keep = La laisser active
 reference-holds-lighting = La référence d’étalonnage est active : votre ciel reste tel quel.
+reference-off-by-look = La référence d’étalonnage s’est désactivée parce que le rendu « { $name } » a été chargé, avec ses propres réglages, météo et mer comprises. Votre ciel et l’heure sont intacts. Réactivez-la dans Monde > Environnement > Rendus…
 looks-balance = Équilibre de la lumière (toute la vue)
 looks-balance-classic-sky = Ce ciel n’a pas d’ambiance de sondes de réflexion (un ancien ciel) : ces trois gains n’y changent rien.
 looks-sun-gain = Gain du soleil

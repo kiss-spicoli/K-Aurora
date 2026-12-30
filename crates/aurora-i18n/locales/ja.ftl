@@ -18754,6 +18754,7 @@ reference-holds-body = 校正基準がオンのため、空・水・時刻はそ
 reference-holds-off = 校正基準をオフにする
 reference-holds-keep = オンのままにする
 reference-holds-lighting = 校正基準がオンです。空はそのままになります。
+reference-off-by-look = ルック「{ $name }」を読み込んだため、校正基準はオフになりました。天気と海もルックの設定になります。空と時刻はそのままです。再びオンにするには ワールド > 環境 > ルック… を開いてください。
 looks-balance = 光のバランス（全体）
 looks-balance-classic-sky = この空にはリフレクションプローブのアンビアンスがないため（古い形式の空）、この3つのゲインは効きません。
 looks-sun-gain = 日光のゲイン

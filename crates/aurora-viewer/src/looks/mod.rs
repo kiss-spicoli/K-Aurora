@@ -7,6 +7,7 @@
 
 use crate::settings::Settings;
 use crate::world::eep::{SkyFrame, WaterFrame};
+use crate::world::eep_env::{EnvSelector, LocalAside};
 use serde_json::{Map, Value};
 
 /// The Calibration Reference, every field of [`KEYS`] but [`NOT_TAKEN`].
@@ -446,7 +447,11 @@ pub fn apply(s: &mut Settings, name: &str) {
     // a look that states no field of view leaves the person's own, unless they
     // zoomed away from the Reference's while it was on: then that one stays
     let shown_fov = s.camera.fov;
+    let over_reference = reference_on(s);
     set_reference(s, false);
+    // a look saved over the Reference states a time of day that was never
+    // applied: loaded over the Reference, the user's own stays
+    let own_time = over_reference.then_some((s.time_of_day, s.force_midday));
     let stated = look.values.get(LENS_FOV).and_then(Value::as_f64).is_some();
     if !stated && (shown_fov - crate::camera::DEFAULT_FOV).abs() >= 1e-6 {
         s.camera.fov = shown_fov;
@@ -455,6 +460,53 @@ pub fn apply(s: &mut Settings, name: &str) {
     s.draw_stepping = None;
     s.autotune_hold = None;
     write(s, &look.values);
+    if let Some((time_of_day, force_midday)) = own_time {
+        s.time_of_day = time_of_day;
+        s.force_midday = force_midday;
+    }
+}
+
+/// What loading a saved look came to.
+#[derive(Debug)]
+pub enum Loaded {
+    /// No look of that name.
+    Missing,
+    /// Under the Calibration Reference it would change the user's sky or
+    /// time of day: nothing is loaded.
+    Refused,
+    Done {
+        /// The local environment as it was, for the load's undo.
+        before: LocalAside,
+        /// The look's stored sky took the time of day preset's place.
+        sky_applied: bool,
+        /// The Calibration Reference was on and is off now.
+        reference_off: bool,
+    },
+}
+
+/// Load the saved look `name`: its settings, and its stored sky unless a
+/// script holds the environment (`sky_locked`).
+pub fn load(s: &mut Settings, eep: &mut EnvSelector, name: &str, sky_locked: bool) -> Loaded {
+    if !s.looks.contains_key(name) {
+        return Loaded::Missing;
+    }
+    if reference_on(s) && changes_the_sky(s, name) {
+        return Loaded::Refused;
+    }
+    let reference_off = reference_on(s);
+    let before = eep.aside();
+    let sky = kept_sky(s, name);
+    apply(s, name);
+    let sky_applied = !sky_locked && sky.is_some_and(|sky| eep.apply_look_sky(sky));
+    // the stored sky replaces the time of day preset
+    if sky_applied {
+        s.time_of_day = 0;
+    }
+    Loaded::Done {
+        before,
+        sky_applied,
+        reference_off,
+    }
 }
 
 /// Would loading the saved look `name` change the user's sky or time of day?

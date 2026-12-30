@@ -2857,6 +2857,72 @@ pub(super) mod tests {
         assert!(!sel.take_reference_refused());
     }
 
+    /// A look loaded under the Reference switches it off; the user's sky,
+    /// water and time of day are as before, in memory, on disk and after a
+    /// new start.
+    #[test]
+    fn a_look_under_the_reference_leaves_the_users_sky_and_time_of_day() {
+        use crate::looks::Loaded;
+        // "over": saved while the Reference was on, at another time of day;
+        // "rain": with other weather; "noon": another time of day
+        let mut s = crate::settings::Settings {
+            time_of_day: 2,
+            ..Default::default()
+        };
+        crate::looks::save(&mut s, "noon", None);
+        crate::looks::set_reference(&mut s, true);
+        crate::looks::save(&mut s, "over", None);
+        crate::looks::set_reference(&mut s, false);
+        s.time_of_day = 0;
+        let weather = s.weather.enabled;
+        s.weather.enabled = !weather;
+        crate::looks::save(&mut s, "rain", None);
+        s.weather.enabled = weather;
+        for name in ["over", "rain"] {
+            let (mut sel, mut s, mut panels) = (region_selector(), s.clone(), 0);
+            sel.apply_local_sky(own_sky(), SourceRights::Flags(0));
+            sel.apply_local_water(own_water(), SourceRights::Flags(0));
+            tod_frame(&mut sel, &mut s, &mut panels);
+            assert!(sel.take_local_dirty());
+            let mine = sel.parcel_form();
+            switch_reference(&mut sel, &mut s, &mut panels, true);
+            let loaded = crate::looks::load(&mut s, &mut sel, name, false);
+            assert!(
+                matches!(
+                    loaded,
+                    Loaded::Done {
+                        sky_applied: false,
+                        reference_off: true,
+                        ..
+                    }
+                ),
+                "{name}: {loaded:?}"
+            );
+            // at once: the settings may be saved before the frame ends
+            assert_eq!((s.time_of_day, s.to_saved().time_of_day), (0, 0), "{name}");
+            tod_frame(&mut sel, &mut s, &mut panels);
+            assert!(!crate::looks::reference_on(&s), "{name}");
+            assert_eq!((panels, s.time_of_day), (0, 0), "{name}");
+            assert_eq!(sel.parcel_form(), mine, "{name}");
+            assert!(!sel.take_local_dirty() && !sel.local_loading(), "{name}");
+            // a new start, from what is written
+            let written = serde_json::to_value(s.to_saved()).unwrap();
+            let start: crate::settings::Settings = serde_json::from_value(written).unwrap();
+            assert_eq!((start.time_of_day, start.force_midday), (0, false), "{name}");
+            let mut next = region_selector();
+            next.restore_local(&sel.saved_session().unwrap());
+            assert_eq!(next.personal_sky().map(|s| s.gamma), Some(own_sky().gamma), "{name}");
+            let (kept, mine) = (next.saved_local().unwrap(), mine.0.unwrap());
+            assert_eq!(kept["water_llsd"], mine["water_llsd"], "{name}");
+        }
+        // another time of day without the Reference's sky is refused as a whole
+        let (mut sel, mut panels) = (region_selector(), 0);
+        switch_reference(&mut sel, &mut s, &mut panels, true);
+        assert!(matches!(crate::looks::load(&mut s, &mut sel, "noon", false), Loaded::Refused));
+        assert!(crate::looks::reference_on(&s));
+        assert_eq!(s.time_of_day, 0);
+    }
+
     /// A sky on arrival, then the parcel settled.
     fn arrived(gamma: f32) -> EnvSelector {
         let mut sel = region_selector();
