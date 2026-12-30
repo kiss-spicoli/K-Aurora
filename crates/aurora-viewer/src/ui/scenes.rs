@@ -14,6 +14,16 @@ pub const WINDOW: &str = "scenes";
 pub const WIDTH: f32 = 380.0;
 const LIST_HEIGHT: f32 = 260.0;
 const PICKS_HEIGHT: f32 = 120.0;
+/// The least the lists shrink to for want of room.
+const LIST_LEAST: f32 = 60.0;
+const PICKS_LEAST: f32 = 30.0;
+/// Ticking, the list keeps room for a whole row before the ticked Scenes'
+/// list grows.
+const LIST_ROW: f32 = 100.0;
+/// The window's frame below its body.
+const BELOW_BODY: f32 = 16.0;
+/// A viewer lower than this between its bars opens the window at their top.
+const LOW_ROOM: f32 = 400.0;
 
 #[derive(Default)]
 pub struct ScenesUi {
@@ -38,6 +48,12 @@ pub struct ScenesUi {
     pub dialog: Option<Receiver<FileDone>>,
     /// The account logged in when it was opened.
     pub dialog_account: uuid::Uuid,
+    /// The body's height without its lists as last drawn, not ticking and
+    /// ticking.
+    around: [Option<f32>; 2],
+    /// The Scene list's height as last drawn.
+    #[cfg(test)]
+    list_shown: f32,
 }
 
 /// A test run not started yet.
@@ -120,7 +136,9 @@ impl ScenesUi {
             return None;
         }
         let mut action = None;
-        Floater::new(WINDOW, tr!("scenes-title"), Pos2::new(340.0, 140.0), Vec2::new(WIDTH, 200.0))
+        let room = crate::ui::layout::work_area(ctx);
+        let top = if room.height() < LOW_ROOM { room.top() } else { 140.0 };
+        Floater::new(WINDOW, tr!("scenes-title"), Pos2::new(340.0, top), Vec2::new(WIDTH, 200.0))
             .auto_height()
             .show(ctx, p, open, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
@@ -131,6 +149,16 @@ impl ScenesUi {
 
     fn body(&mut self, ui: &mut egui::Ui, p: &Palette, entries: &[Entry], own: f32, hidden: &dyn Fn(&str) -> bool) -> Option<Action> {
         let mut action = None;
+        // the lists take what the rest of the body leaves above the bottom
+        // bar; the rest is known from the frame before (none yet: the least)
+        // (scrolled as a whole, the body starts above what is seen of it)
+        let top = ui.cursor().top().max(ui.clip_rect().top());
+        let mode = usize::from(self.test_ask.is_some());
+        let spare = self.around[mode].map_or(0.0, |around| {
+            crate::ui::layout::work_area(ui.ctx()).bottom() - BELOW_BODY - top - around
+        });
+        let (list_height, picks_height) = list_heights(spare, self.test_ask.is_some());
+        let mut lists = 0.0;
         if self.exporting.is_none() {
             self.export_shown = None;
         }
@@ -141,16 +169,17 @@ impl ScenesUi {
         if let Some(ask) = &self.test_ask {
             let picks = picked(entries, &ask.ticked);
             ui.label(tr!("scenes-test-pick"));
-            crate::ui::scroll_area::ScrollArea::vertical()
+            let shown = crate::ui::scroll_area::ScrollArea::vertical()
                 .id_salt("test_picks")
-                .max_height(PICKS_HEIGHT)
-                .min_scrolled_height(PICKS_HEIGHT)
+                .max_height(picks_height)
+                .min_scrolled_height(picks_height)
                 .auto_shrink([false, true])
                 .show(ui, |ui| {
                     for entry in &picks {
                         ui.label(RichText::new(picked_line(&entry.scene, hidden)).size(11.5));
                     }
                 });
+            lists += shown.inner_rect.height();
             let items: Vec<_> = picks
                 .iter()
                 .map(|e| crate::test_pictures::Item {
@@ -189,12 +218,12 @@ impl ScenesUi {
         if entries.is_empty() {
             ui.label(RichText::new(tr!("scenes-empty")).color(p.muted));
         }
-        crate::ui::scroll_area::ScrollArea::vertical()
-            .max_height(LIST_HEIGHT)
-            // never less for want of room: a list that takes what is free
-            // made a window taller than its room flip between two layouts
-            // every frame, and no click landed
-            .min_scrolled_height(LIST_HEIGHT)
+        let shown = crate::ui::scroll_area::ScrollArea::vertical()
+            .max_height(list_height)
+            // not what is free now (a window taller than its room then
+            // flips between two layouts every frame, and no click lands):
+            // the height comes from the bottom bar and the rest of the body
+            .min_scrolled_height(list_height)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for entry in entries {
@@ -205,6 +234,16 @@ impl ScenesUi {
                     });
                 }
             });
+        lists += shown.inner_rect.height();
+        #[cfg(test)]
+        {
+            self.list_shown = shown.inner_rect.height();
+        }
+        let around = ui.min_rect().bottom() - top - lists;
+        if self.around[mode].is_none_or(|was| (was - around).abs() > 0.5) {
+            self.around[mode] = Some(around);
+            ui.ctx().request_repaint();
+        }
         action
     }
 
@@ -364,6 +403,18 @@ impl ScenesUi {
     }
 }
 
+/// The heights of the Scene list and of the ticked Scenes' list, of `spare`
+/// points free for them.
+fn list_heights(spare: f32, picking: bool) -> (f32, f32) {
+    let list = if picking {
+        (spare * 0.65).max((spare - PICKS_LEAST).min(LIST_ROW))
+    } else {
+        spare
+    };
+    let list = list.clamp(LIST_LEAST, LIST_HEIGHT);
+    (list, (spare - list).clamp(PICKS_LEAST, PICKS_HEIGHT))
+}
+
 /// A ticked Scene as the list before Start says it: its name and where the
 /// avatar would be taken.
 fn picked_line(scene: &Scene, hidden: &dyn Fn(&str) -> bool) -> String {
@@ -432,52 +483,140 @@ mod tests {
         assert_eq!(scene.avatar_place(), None);
     }
 
+    type Shown = (Vec<(egui::Rect, bool)>, f32);
+
     /// The window's rects, and whether its whole body scrolled, over ten
-    /// frames at rest, on a screen `height` points
-    /// high, with eight Scenes saved; `picking`: in the test run's mode.
-    fn at_rest(height: f32, picking: bool) -> (Vec<(egui::Rect, bool)>, egui::Rect) {
-        let entries: Vec<Entry> = ["a", "b", "c", "d", "e", "f", "g", "h"]
-            .iter()
-            .map(|name| Entry {
-                file: (*name).to_owned(),
-                scene: crate::scenes::tests::scene(name),
+    /// frames at rest, and the Scene list's height then, for each of `steps`
+    /// one after the other in one viewer: a screen of `width` by `height`
+    /// points with `saved` Scenes. A step is `None` not ticking, else the
+    /// number ticked in the test run's mode.
+    fn shown_steps(width: f32, height: f32, saved: usize, steps: &[Option<usize>], folder: &str) -> (Vec<Shown>, egui::Rect) {
+        let entries: Vec<Entry> = (0..saved)
+            .map(|i| {
+                let name = format!("Scene {i}");
+                Entry {
+                    scene: crate::scenes::tests::scene(&name),
+                    file: name,
+                }
             })
             .collect();
-        let mut ui = ScenesUi::default();
-        if picking {
-            let mut ask = TestAsk::new("Home".to_owned(), "C:/pictures/test".to_owned());
-            ask.ticked.extend(entries.iter().map(|e| e.file.clone()));
-            ui.test_ask = Some(ask);
-        }
         let p = crate::theme::Theme::default().palette();
         let ctx = egui::Context::default();
         // the app's own spacing and text sizes
         crate::theme::Theme::default().apply(&ctx, 1.0);
-        let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, height));
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(width, height));
         // with the island bars the windows are laid out between them and may
         // be moved over the whole screen
-        let room = egui::Rect::from_min_max(Pos2::new(0.0, 67.0), Pos2::new(1280.0, height - 55.0));
+        let room = egui::Rect::from_min_max(Pos2::new(0.0, 67.0), Pos2::new(width, height - 55.0));
         crate::ui::layout::set_work_area(&ctx, room);
         crate::ui::layout::set_move_area(&ctx, screen);
-        let mut rects = Vec::new();
-        for frame in 0..30 {
-            let mut open = true;
-            let input = egui::RawInput {
-                screen_rect: Some(screen),
-                ..Default::default()
-            };
-            let mut output = ctx.run_ui(input, |root| {
-                ui.show(root.ctx(), &p, &mut open, &entries, 128.0, &|_| false);
+        let mut ui = ScenesUi::default();
+        let mut shown = Vec::new();
+        for ticked in steps {
+            ui.test_ask = ticked.map(|n| {
+                let mut ask = TestAsk::new("Home".to_owned(), folder.to_owned());
+                ask.ticked.extend(entries.iter().take(n).map(|e| e.file.clone()));
+                ask
             });
-            // no renderer takes the font atlas here
-            output.textures_delta.clear();
-            if frame >= 20 {
-                let id = egui::Id::unique(WINDOW);
-                let scrolls = ctx.data(|d| d.get_temp::<bool>(id.with("body_scrolls"))).unwrap_or(false);
-                rects.push((ctx.memory(|m| m.area_rect(id)).expect("shown"), scrolls));
+            let mut rects = Vec::new();
+            for frame in 0..30 {
+                let mut open = true;
+                let input = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |root| {
+                    ui.show(root.ctx(), &p, &mut open, &entries, 128.0, &|_| false);
+                });
+                // no renderer takes the font atlas here
+                output.textures_delta.clear();
+                if frame >= 20 {
+                    let id = egui::Id::unique(WINDOW);
+                    let scrolls = ctx.data(|d| d.get_temp::<bool>(id.with("body_scrolls"))).unwrap_or(false);
+                    rects.push((ctx.memory(|m| m.area_rect(id)).expect("shown"), scrolls));
+                }
+            }
+            shown.push((rects, ui.list_shown));
+        }
+        (shown, crate::ui::layout::work_area(&ctx))
+    }
+
+    /// `shown_steps` with eight Scenes saved and one step, all ticked when
+    /// `picking`.
+    fn at_rest(height: f32, picking: bool) -> (Vec<(egui::Rect, bool)>, egui::Rect) {
+        let (mut shown, room) = shown_steps(1280.0, height, 8, &[picking.then_some(8)], "C:/pictures/test");
+        (shown.remove(0).0, room)
+    }
+
+    /// The window stands whole between the top and the bottom bar, its body
+    /// not scrolling as a whole, so that its bottom edge and Start are seen,
+    /// and the Scene list holds at least a whole row: at the sizes of a
+    /// 1920x1080, a 1920x840 and a 1280x720 viewer at 150 %, not ticking and
+    /// with 0, 1, 2, 4 and 12 Scenes ticked, opened so and gone through one
+    /// after the other.
+    #[test]
+    fn the_window_stays_between_the_bars() {
+        // as long as the folder under a Windows user's profile
+        let folder =
+            r"C:\Users\Somebody Longname\AppData\Roaming\Aurora Viewer\accounts\00000000-0000-0000-0000-000000000000\test-pictures";
+        let steps = [None, Some(0), Some(1), Some(2), Some(4), Some(12), None];
+        let mut out = Vec::new();
+        for (width, height) in [(1280.0, 720.0), (1280.0, 560.0), (853.0, 480.0)] {
+            let mut ways = vec![steps.to_vec()];
+            ways.extend(steps.iter().map(|step| vec![*step]));
+            for way in ways {
+                let (shown, room) = shown_steps(width, height, 12, &way, folder);
+                for (ticked, (rects, list)) in way.iter().zip(shown) {
+                    let (rect, scrolls) = rects[0];
+                    let still = rects.iter().all(|r| *r == rects[0]);
+                    let inside = rect.top() >= room.top() - 0.5 && rect.bottom() <= room.bottom() + 0.5;
+                    if !still || scrolls || !inside || list < 84.0 {
+                        out.push((
+                            height,
+                            way.len(),
+                            *ticked,
+                            still,
+                            scrolls,
+                            rect.top(),
+                            rect.bottom(),
+                            room.bottom(),
+                            list,
+                        ));
+                    }
+                }
             }
         }
-        (rects, crate::ui::layout::work_area(&ctx))
+        assert!(
+            out.is_empty(),
+            "(screen, steps, ticked, still, scrolls, top, bottom, room's bottom, list): {out:#?}"
+        );
+    }
+
+    #[test]
+    fn the_plan_counts_one_and_several() {
+        let plan = |language, n: usize| {
+            aurora_i18n::tr_in!(
+                language,
+                "scenes-test-plan",
+                scenes = n,
+                teleports = n,
+                pictures = n * 3,
+                folder = "f"
+            )
+            .to_string()
+        };
+        assert!(plan("en", 1).starts_with("1 Scene, 1 teleport, 3 pictures,"), "{}", plan("en", 1));
+        assert!(plan("en", 2).starts_with("2 Scenes, 2 teleports, 6 pictures,"), "{}", plan("en", 2));
+        assert!(
+            plan("fr", 1).starts_with("1 scène, 1 téléportation, 3 photos,"),
+            "{}",
+            plan("fr", 1)
+        );
+        assert!(
+            plan("fr", 2).starts_with("2 scènes, 2 téléportations, 6 photos,"),
+            "{}",
+            plan("fr", 2)
+        );
     }
 
     /// A list that takes its height from what is free made the window flip

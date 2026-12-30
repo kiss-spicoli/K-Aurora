@@ -18974,7 +18974,17 @@ scenes-refused-name = A Scene needs a name.
 scenes-to-file = Save to file…
 scenes-from-file = Load from file…
 scenes-test = Take test pictures
-scenes-test-plan = { $scenes } Scenes, { $teleports } teleports, { $pictures } pictures, saved to { $folder }. Your avatar stays at the last place.
+scenes-test-plan =
+    { $scenes ->
+        [one] { $scenes } Scene
+       *[other] { $scenes } Scenes
+    }, { $teleports ->
+        [one] { $teleports } teleport
+       *[other] { $teleports } teleports
+    }, { $pictures ->
+        [one] { $pictures } picture
+       *[other] { $pictures } pictures
+    }, saved to { $folder }. Your avatar stays at the last place.
 scenes-test-start = Start
 scenes-test-running = Test run: your camera and your avatar are being moved. Scene { $scene } of { $scenes }.
 scenes-test-stop = Stop

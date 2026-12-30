@@ -18989,7 +18989,17 @@ scenes-refused-name = Une scène doit avoir un nom.
 scenes-to-file = Enregistrer dans un fichier…
 scenes-from-file = Charger un fichier…
 scenes-test = Prendre les photos de test
-scenes-test-plan = { $scenes } scènes, { $teleports } téléportations, { $pictures } photos, enregistrées dans { $folder }. Votre avatar reste au dernier endroit.
+scenes-test-plan =
+    { $scenes ->
+        [one] { $scenes } scène
+       *[other] { $scenes } scènes
+    }, { $teleports ->
+        [one] { $teleports } téléportation
+       *[other] { $teleports } téléportations
+    }, { $pictures ->
+        [one] { $pictures } photo
+       *[other] { $pictures } photos
+    }, enregistrées dans { $folder }. Votre avatar reste au dernier endroit.
 scenes-test-start = Démarrer
 scenes-test-running = Test en cours : votre caméra et votre avatar sont déplacés. Scène { $scene } sur { $scenes }.
 scenes-test-stop = Arrêter
