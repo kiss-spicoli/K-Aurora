@@ -2678,7 +2678,6 @@ pub(super) mod tests {
         assert_eq!(sel.personal_sky().map(|s| s.gamma), Some(1.3));
     }
 
-    /// A sky on arrival, then the parcel settled.
     // ---- the Calibration Reference holds the user's sky, water and time of day
 
     /// What the app does each frame with the time of day (app.rs).
@@ -2858,6 +2857,7 @@ pub(super) mod tests {
         assert!(!sel.take_reference_refused());
     }
 
+    /// A sky on arrival, then the parcel settled.
     fn arrived(gamma: f32) -> EnvSelector {
         let mut sel = region_selector();
         sel.request_local(SKY, SettingsKind::Sky);

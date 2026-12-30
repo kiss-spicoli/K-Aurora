@@ -250,7 +250,7 @@ mod tests {
         for mut tab in 0..4 {
             for _ in 0..3 {
                 crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
-                    section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None, false);
+                    section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None, false, false);
                 }));
             }
         }
@@ -277,7 +277,7 @@ mod tests {
         for mut tab in [1, 0, 2, 3] {
             let at = tab;
             let output = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
-                section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None, false);
+                section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None, false, false);
             }));
             let mut drawn = Vec::new();
             output.shapes.iter().for_each(|s| texts(&s.shape, &mut drawn));
