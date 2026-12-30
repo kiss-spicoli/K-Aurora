@@ -155,6 +155,12 @@ impl TeleportAccess {
         self.restart.take()
     }
 
+    /// A refused teleport may still go: its prompt waits for an answer, or
+    /// the app has not taken its restart yet.
+    pub fn undecided(&self) -> bool {
+        self.failed.is_some() || self.restart.is_some()
+    }
+
     /// Disabling RLVa cancels delayed scripted actions: a scripted
     /// teleport's restart is not offered any more.
     pub fn cancel_script_teleports(&mut self) {
@@ -422,7 +428,9 @@ mod tests {
                 prompt: Prompt::ChangeAndReteleport
             }
         ));
+        assert!(w.teleport_access.undecided());
         w.respond_notification(id, notifications::Response::Accept);
+        assert!(w.teleport_access.undecided(), "until the app takes the restart");
         assert!(w.notifications.list.iter().all(|n| n.id != id));
         // the preference first; the teleport waits for the server's answer
         assert!(matches!(

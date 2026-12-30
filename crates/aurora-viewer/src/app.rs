@@ -972,6 +972,8 @@ pub struct App {
     particle_inject: particle_editor::Inject,
     portal_drop: Option<portals::landmark::Pending>,
     portal_journey: Option<portals::Journey>,
+    /// The Scene to show once its teleport has landed.
+    scene_journey: Option<scenes::Journey>,
     follow_recovery: Option<follow::Recovery>,
     /// The control flags the walk asks for this frame.
     autopilot_flags: u32,
@@ -2928,6 +2930,7 @@ impl App {
             particle_inject: Default::default(),
             portal_drop: None,
             portal_journey: None,
+            scene_journey: None,
             follow_recovery: None,
             report_abuse: Default::default(),
             dof_focus: Default::default(),
@@ -4766,6 +4769,7 @@ impl App {
         // a Scene's name being typed, and the question whether to replace one
         self.scenes_ui = Default::default();
         self.scene_store.session_ended();
+        self.scene_journey = None;
         self.panels.scenes = false;
         // the build tools: a question (Abandon land, Divide…) and its land, a
         // colour being tried, and what was asked too late to be sent
@@ -11377,6 +11381,8 @@ impl App {
 
     fn begin_teleport(&mut self, dest: String, show_progress: bool) {
         self.portal_journey = None;
+        // another teleport: the view waiting for the last one is given up
+        self.scene_journey = None;
         self.drop_clicks();
         self.stop_autopilot(true);
         if self.hud_drag.is_some() {
@@ -13102,7 +13108,10 @@ impl App {
         // its screen again while it waits for the preference
         if let Some(restart) = self.world.teleport_access.take_restart() {
             let dest = restart.dest.unwrap_or_default();
+            // a Scene's view goes on waiting for it
+            let journey = self.scene_journey.take().and_then(scenes::Journey::restarted);
             self.begin_teleport(dest, restart.show_progress);
+            self.scene_journey = journey;
         }
         for (actor, c) in self.world.maturity.take_commands() {
             if matches!(
@@ -14791,6 +14800,7 @@ impl App {
             }
             self.tick_poser_consent();
             self.tick_portals();
+            self.scene_journey_step();
             // Persist a sensitivity drag once it rests, like the other sliders.
             if !self.egui_ctx.input(|i| i.pointer.any_down()) && self.ik_editor.sync_poser_settings(&mut self.settings.poser) {
                 self.settings.save();

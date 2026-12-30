@@ -7,11 +7,14 @@ use crate::keybinds::Input;
 use crate::scenes::{
     self, AvatarLocation, CameraLocation, CameraSpecification, FORMAT, Invalid, LocalOnlyContent, Refused, Request, Scene,
 };
+use crate::settings::Settings;
 use crate::theme::Palette;
-use crate::ui::scenes::{Action, FileDone};
+use crate::ui::scenes::{Action, FileDone, Way};
+use crate::world::World;
 use aurora_i18n::tr;
 use glam::Vec3;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::time::{Duration, Instant};
 
 /// Why no Scene moves the camera now, whichever it is: RLVa holds the view,
 /// or a headset has it. Its views have a rig of their own (`apply_vr_mode`),
@@ -23,6 +26,128 @@ fn restore_refused(held: bool, headset: Option<crate::camera::VrView>) -> Option
         Some(tr!("scenes-restore-headset").to_owned())
     } else {
         None
+    }
+}
+
+/// The grid of a region, as a Scene records it; None until it is known.
+fn grid_at(world: &World, settings: &Settings, region: aurora_net::RegionHandle) -> Option<String> {
+    scenes::grid_id(&settings.grid, &settings.custom_login_uri, world.grid_of(region).as_deref())
+}
+
+/// The grid the avatar is on.
+fn grid_here(world: &World, settings: &Settings) -> Option<String> {
+    grid_at(world, settings, world.main_region?)
+}
+
+/// Where a Scene's sim is, seen from where the avatar is.
+#[derive(Debug, PartialEq)]
+enum Whereabouts {
+    /// Around the avatar: its corner in render space.
+    Here(Vec3),
+    /// On this grid, but not in reach.
+    Away,
+}
+
+/// `reach`: how far from the avatar's region the viewer connects to others,
+/// the user's draw distance; those that touch it are always in reach.
+/// Err: the notice that says why the Scene cannot be shown from here at all.
+fn whereabouts(world: &World, settings: &Settings, at: &CameraLocation, reach: f32) -> Result<Whereabouts, String> {
+    // before anything that would name the region
+    if world.rlva.has("showloc") {
+        return Err(tr!("scenes-restore-hidden").to_owned());
+    }
+    let Some(grid) = grid_here(world, settings) else {
+        return Err(tr!("scenes-refused-grid").to_owned());
+    };
+    if grid != at.grid {
+        return Err(tr!("scenes-restore-other-grid", grid = at.grid.as_str()));
+    }
+    // a region left by a teleport is still in the list for a while, one of
+    // another grid too
+    let name = at.sim.to_lowercase();
+    let here = world
+        .regions
+        .values()
+        .filter(|r| r.name.to_lowercase() == name && world.region_in_reach(r.handle, reach))
+        .filter(|r| grid_at(world, settings, r.handle).is_none_or(|grid| grid == at.grid))
+        .find_map(|r| world.region_offset(r.handle));
+    if let Some(corner) = here {
+        return Ok(Whereabouts::Here(corner));
+    }
+    // the name comes from a file and is where a teleport would go: an
+    // address there (hop://…, host:port:Region) leads to another grid,
+    // whatever grid the file names
+    let address = at.sim.contains("://") || crate::grids::link_grid(&at.sim).is_some();
+    if address {
+        return Err(tr!("scenes-restore-other-grid", grid = at.sim.as_str()));
+    }
+    Ok(Whereabouts::Away)
+}
+
+/// After landing, how long the region's name and grid may take to be known.
+const ARRIVAL_WAIT: Duration = Duration::from_secs(15);
+
+/// A Scene whose sim is being teleported to: its view waits for the landing.
+/// The approach is that of KStorm's Camera Positioning: only this teleport
+/// brings the view, and one that fails, is cancelled or ends elsewhere moves
+/// no camera.
+pub(super) struct Journey {
+    scene: Scene,
+    landed: Option<Instant>,
+    /// Refused for the region's rating: the user is asked whether to go on.
+    asked: bool,
+}
+
+/// What a frame knows of the teleport.
+struct Travel {
+    under_way: bool,
+    /// Refused, failed or cancelled.
+    failed: bool,
+    /// It was refused for the region's rating, and may start again.
+    undecided: bool,
+    /// The region the avatar is in has told its name and its grid.
+    known: bool,
+}
+
+#[derive(Debug, PartialEq)]
+enum Next {
+    Wait,
+    /// Landed: the view is restored, if this is the Scene's sim.
+    Show,
+    GiveUp,
+}
+
+impl Journey {
+    fn new(scene: Scene) -> Self {
+        Self {
+            scene,
+            landed: None,
+            asked: false,
+        }
+    }
+
+    /// The refused teleport starts again. None: it was not this one's.
+    pub(super) fn restarted(self) -> Option<Self> {
+        self.asked.then(|| Self::new(self.scene))
+    }
+
+    fn next(&mut self, seen: &Travel, now: Instant) -> Next {
+        // (a cancel is told as a failure, and a teleport that ends in spite
+        // of it finds no journey any more)
+        if seen.failed {
+            self.asked = seen.undecided;
+            return if seen.undecided { Next::Wait } else { Next::GiveUp };
+        }
+        if seen.under_way {
+            self.landed = None;
+            return Next::Wait;
+        }
+        let landed = *self.landed.get_or_insert(now);
+        if seen.known || now.saturating_duration_since(landed) >= ARRIVAL_WAIT {
+            Next::Show
+        } else {
+            Next::Wait
+        }
     }
 }
 
@@ -46,11 +171,16 @@ impl App {
             }
         }
         let mut open = self.panels.scenes && self.in_world();
-        let world = &self.world;
+        let (world, settings, reach) = (&self.world, &self.settings, self.own_draw_distance());
         let own = self.own_draw_distance();
-        let action = self.scenes_ui.show(ctx, p, &mut open, self.scene_store.entries(), own, &|sim| {
-            world.rlva_hides_region(sim)
-        });
+        let way = |scene: &Scene| match whereabouts(world, settings, &scene.camera_specification.camera_location, reach) {
+            Ok(Whereabouts::Here(_)) => Way::Restore,
+            Ok(Whereabouts::Away) => Way::Teleport,
+            Err(why) => Way::Closed(why),
+        };
+        let hidden = |sim: &str| world.rlva_hides_region(sim);
+        let entries = self.scene_store.entries();
+        let action = self.scenes_ui.show(ctx, p, &mut open, entries, own, &hidden, &way);
         if self.in_world() {
             self.panels.scenes = open;
         }
@@ -62,7 +192,7 @@ impl App {
     fn scenes_action(&mut self, action: Action, size: (u32, u32)) {
         if matches!(
             action,
-            Action::Save { .. } | Action::Restore { .. } | Action::Export { .. } | Action::Import
+            Action::Save { .. } | Action::Restore { .. } | Action::Teleport { .. } | Action::Export { .. } | Action::Import
         ) {
             self.scenes_ui.refusal = None;
         }
@@ -84,6 +214,14 @@ impl App {
             Action::Restore { file } => {
                 if let Err(why) = self.restore_scene(&file) {
                     log::info!("scenes: not restored: {why}");
+                    self.scenes_ui.refusal = Some(why.clone());
+                    self.scene_message(why);
+                }
+                return;
+            }
+            Action::Teleport { file } => {
+                if let Err(why) = self.travel_to_scene(&file) {
+                    log::info!("scenes: no teleport: {why}");
                     self.scenes_ui.refusal = Some(why.clone());
                     self.scene_message(why);
                 }
@@ -113,42 +251,101 @@ impl App {
 
     /// The camera goes to a saved Scene, with its lens, as if moved there by
     /// hand; the draw distance stays the user's (the window names one that
-    /// differs). Only where the Scene's region is connected: nothing travels
-    /// yet. Err: the notice that says why not.
+    /// differs). Only where the Scene's region is around the avatar: the
+    /// others go by `travel_to_scene`. Err: the notice that says why not.
     fn restore_scene(&mut self, file: &str) -> Result<(), String> {
-        let scene = self
-            .scene_store
+        let scene = self.scene_saved(file)?;
+        self.show_scene(&scene)?;
+        log::info!("scenes: restored {file}");
+        Ok(())
+    }
+
+    fn scene_saved(&self, file: &str) -> Result<Scene, String> {
+        self.scene_store
             .entries()
             .iter()
             .find(|e| e.file == file)
             .map(|e| e.scene.clone())
-            .ok_or_else(|| tr!("scenes-gone").to_owned())?;
+            .ok_or_else(|| tr!("scenes-gone").to_owned())
+    }
+
+    /// Teleport to the sim of a saved Scene; its view follows after the
+    /// landing. Err: the notice that says why not.
+    fn travel_to_scene(&mut self, file: &str) -> Result<(), String> {
+        let scene = self.scene_saved(file)?;
+        self.scene_teleport(&scene)?;
+        // (after it: starting a teleport gives up the view of the last one)
+        self.scene_journey = Some(Journey::new(scene));
+        log::info!("scenes: teleport for {file}");
+        Ok(())
+    }
+
+    /// Teleport to a Scene's sim: to the avatar's saved place, else to the
+    /// camera's point. Where the landing was asked; Err: why nothing started.
+    pub(super) fn scene_teleport(&mut self, scene: &Scene) -> Result<Vec3, String> {
+        if let Some(why) = restore_refused(self.world.rlva.camera_view_held(), self.vr_mode) {
+            return Err(why);
+        }
+        let at = &scene.camera_specification.camera_location;
+        whereabouts(&self.world, &self.settings, at, self.own_draw_distance())?;
+        let [x, y, z] = scene.avatar_place().unwrap_or([at.x, at.y, at.z]);
+        let landing = Vec3::new(x as f32, y as f32, z as f32);
+        let asking = self.suitcase_ask.is_some();
+        if self.teleport_to_location(at.sim.clone(), landing) {
+            return Ok(landing);
+        }
+        // no question stays behind for a teleport that brings no view
+        if !asking {
+            self.suitcase_ask = None;
+        }
+        Err(tr!("scenes-teleport-refused").to_owned())
+    }
+
+    /// Every frame, with the interface hidden too: the view of a Scene
+    /// teleported to, once landed.
+    pub(super) fn scene_journey_step(&mut self) {
+        let Some(mut journey) = self.scene_journey.take() else {
+            return;
+        };
+        let seen = Travel {
+            under_way: self.world.teleporting || self.demo_tp_start.is_some(),
+            failed: self.world.tp_failed,
+            undecided: self.world.teleport_access.undecided(),
+            known: !self.world.region_name().is_empty() && grid_here(&self.world, &self.settings).is_some(),
+        };
+        let next = journey.next(&seen, Instant::now());
+        if next == Next::Wait {
+            self.scene_journey = Some(journey);
+            return;
+        }
+        let scene = journey.scene;
+        let name = scene.name.as_str();
+        let at = &scene.camera_specification.camera_location;
+        let shown = if next == Next::GiveUp {
+            Err(tr!("scenes-teleport-failed", name = name))
+        } else if whereabouts(&self.world, &self.settings, at, self.own_draw_distance()) == Ok(Whereabouts::Away) {
+            Err(tr!("scenes-teleport-elsewhere", name = name))
+        } else {
+            self.show_scene(&scene)
+        };
+        match shown {
+            Ok(()) => log::info!("scenes: restored after the teleport"),
+            Err(why) => {
+                log::info!("scenes: not restored after the teleport: {why}");
+                self.scenes_ui.refusal = Some(why.clone());
+                self.scene_message(why);
+            }
+        }
+    }
+
+    /// The view of `restore_scene`.
+    fn show_scene(&mut self, scene: &Scene) -> Result<(), String> {
         if let Some(why) = restore_refused(self.world.rlva.camera_view_held(), self.vr_mode) {
             return Err(why);
         }
         let spec = &scene.camera_specification;
         let at = &spec.camera_location;
-        // the connected regions of that name, each with its grid if known
-        let named: Vec<_> = self
-            .world
-            .regions
-            .values()
-            .filter(|r| r.name.to_lowercase() == at.sim.to_lowercase())
-            .map(|r| {
-                let grid = self.world.grid_of(r.handle);
-                let grid = scenes::grid_id(&self.settings.grid, &self.settings.custom_login_uri, grid.as_deref());
-                (r.handle, r.name.clone(), grid)
-            })
-            .collect();
-        // before anything that would name the region
-        if named.iter().any(|(_, name, _)| self.world.rlva_hides_region(name)) {
-            return Err(tr!("scenes-restore-hidden").to_owned());
-        }
-        let here = named.iter().find(|(_, _, grid)| grid.as_ref() == Some(&at.grid));
-        let Some(offset) = here.and_then(|(handle, ..)| self.world.region_offset(*handle)) else {
-            if named.iter().any(|(_, _, grid)| grid.is_none()) {
-                return Err(tr!("scenes-refused-grid").to_owned());
-            }
+        let Whereabouts::Here(offset) = whereabouts(&self.world, &self.settings, at, self.own_draw_distance())? else {
             return Err(tr!("scenes-restore-elsewhere", region = at.sim.as_str()));
         };
         let o = spec.camera_orientation;
@@ -175,7 +372,6 @@ impl App {
         if !self.demo {
             self.settings.save();
         }
-        log::info!("scenes: restored {file}");
         Ok(())
     }
 
@@ -414,7 +610,7 @@ impl App {
             return;
         }
         let run = std::env::var("AURORA_DEMO_SCENES").unwrap_or_default();
-        if !["1", "restore", "files"].contains(&run.as_str()) {
+        if !["1", "restore", "files", "teleport"].contains(&run.as_str()) {
             return;
         }
         // the lens, the draw distance and the photo window of these runs are
@@ -423,6 +619,7 @@ impl App {
         match run.as_str() {
             "restore" => return self.scenes_restore_demo(size),
             "files" => return self.scenes_files_demo(size),
+            "teleport" => return self.scenes_teleport_demo(size),
             _ => {}
         }
         const KEPT: &str = "Demo view";
@@ -731,6 +928,81 @@ impl App {
         }
     }
 
+    /// AURORA_DEMO_SCENES=teleport, a launch after =1: the demo's region gets
+    /// another name, so that "Demo view" is a teleport away. The question is
+    /// shown; a teleport is cancelled, one arrives (the offline one lands in
+    /// the same region, which gets its name back meanwhile), and one ends in
+    /// a region of another name.
+    fn scenes_teleport_demo(&mut self, size: (u32, u32)) {
+        const ELSEWHERE: &str = "Demo Elsewhere";
+        let found = self.scene_store.entries().iter().find(|e| e.scene.name == "Demo view");
+        let Some((file, sim)) = found.map(|e| (e.file.clone(), e.scene.camera_specification.camera_location.sim.clone())) else {
+            if self.frame_count == 700 {
+                log::warn!("demo scenes: Demo view is missing");
+            }
+            if self.frame_count <= 700 {
+                self.panels.scenes |= self.frame_count == 600;
+            } else if self.frame_count == 720 {
+                self.confirm_exit(crate::ui::exit::Action::Quit);
+            }
+            return;
+        };
+        let name_region = |app: &mut App, name: &str| {
+            if let Some(region) = app.world.main_region.and_then(|h| app.world.regions.get_mut(&h)) {
+                region.name = name.to_owned();
+            }
+        };
+        let travelled = self.demo_tp_start.map_or(Duration::ZERO, |since| since.elapsed());
+        let on_the_way = travelled > Duration::from_secs(1);
+        let go = Action::Teleport { file: file.clone() };
+        match self.frame_count {
+            600 => {
+                crate::ui::widgets::place_floater(
+                    &self.egui_ctx,
+                    crate::ui::scenes::WINDOW,
+                    egui::pos2(340.0, 60.0),
+                    egui::vec2(crate::ui::scenes::WIDTH, 200.0),
+                );
+                self.panels.scenes = true;
+            }
+            640 => {
+                name_region(self, ELSEWHERE);
+                self.settings.draw_distance = 200.0;
+                self.switch_camera_view(crate::camera::CameraPreset::Front);
+            }
+            680 => self.scenes_ui.travelling = Some(file),
+            760 => {
+                self.log_demo_view("before the teleports", size);
+                // refused: the region is not around the avatar
+                self.scenes_action(Action::Restore { file }, size);
+            }
+            780 => {
+                self.log_demo_view("Restore from elsewhere", size);
+                self.scenes_ui.travelling = None;
+                self.scenes_action(go, size);
+            }
+            781..1080 if on_the_way => self.cancel_teleport(),
+            1100 => {
+                self.log_demo_view("teleport cancelled", size);
+                self.scenes_action(go, size);
+            }
+            1101..1600 if on_the_way => name_region(self, &sim),
+            1600 => {
+                self.log_demo_view("teleport arrived", size);
+                name_region(self, ELSEWHERE);
+                self.switch_camera_view(crate::camera::CameraPreset::Front);
+            }
+            1700 => self.scenes_action(go, size),
+            2200 => self.log_demo_view("teleport ended elsewhere", size),
+            2210 => {
+                name_region(self, &sim);
+                log::info!("demo scenes: quitting");
+                self.confirm_exit(crate::ui::exit::Action::Quit);
+            }
+            _ => {}
+        }
+    }
+
     fn log_demo_view(&self, when: &str, size: (u32, u32)) {
         let view = self.camera.view().inverse();
         let eye = view.transform_point3(Vec3::ZERO);
@@ -762,6 +1034,214 @@ impl App {
 mod tests {
     use super::*;
     use crate::camera::{Camera, CameraSettings, VrView};
+    use crate::settings::GridChoice;
+    use aurora_net::{NetEvent, RegionHandle, RegionInfo, origin_to_handle};
+    use std::sync::Arc;
+
+    const REACH: f32 = 256.0;
+
+    fn arrive(world: &mut World, name: &str, handle: RegionHandle) {
+        let known: Option<Arc<RegionInfo>> = crate::demo::events().into_iter().find_map(|e| match e {
+            NetEvent::RegionHandshake(info) => Some(info),
+            _ => None,
+        });
+        let mut info = (*known.expect("the demo's region")).clone();
+        info.handle = handle;
+        info.name = name.to_owned();
+        world.apply(NetEvent::RegionHandshake(Arc::new(info)));
+    }
+
+    /// In "Example Region", where the test's Scene is.
+    fn at_home() -> (World, Settings, RegionHandle) {
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let home = origin_to_handle(256_000, 256_000);
+        world.apply(NetEvent::MainRegionChanged { handle: home });
+        arrive(&mut world, "Example Region", home);
+        (world, Settings::default(), home)
+    }
+
+    fn example() -> CameraLocation {
+        scenes::tests::scene("One").camera_specification.camera_location
+    }
+
+    #[test]
+    fn a_region_left_by_a_teleport_is_not_around_the_avatar() {
+        let (mut world, settings, home) = at_home();
+        let at = example();
+        assert_eq!(whereabouts(&world, &settings, &at, REACH), Ok(Whereabouts::Here(Vec3::ZERO)));
+        let far = origin_to_handle(300_032, 256_000);
+        world.apply(NetEvent::TeleportStarted { flags: 0 });
+        world.apply(NetEvent::TeleportFinished {
+            handle: far,
+            flying: false,
+        });
+        world.apply(NetEvent::MainRegionChanged { handle: far });
+        arrive(&mut world, "Far Region", far);
+        assert!(world.regions.contains_key(&home), "its simulator has not closed it yet");
+        assert_eq!(whereabouts(&world, &settings, &at, REACH), Ok(Whereabouts::Away));
+        // some time later it has: the same answer
+        world.apply(NetEvent::RegionRemoved { handle: home });
+        assert_eq!(whereabouts(&world, &settings, &at, REACH), Ok(Whereabouts::Away));
+        // and home again, the other region still in the list
+        world.apply(NetEvent::TeleportStarted { flags: 0 });
+        world.apply(NetEvent::TeleportFinished {
+            handle: home,
+            flying: false,
+        });
+        world.apply(NetEvent::MainRegionChanged { handle: home });
+        arrive(&mut world, "Example Region", home);
+        assert!(world.regions.contains_key(&far), "nor has the other's");
+        assert_eq!(whereabouts(&world, &settings, &at, REACH), Ok(Whereabouts::Here(Vec3::ZERO)));
+        let mut there = example();
+        there.sim = "Far Region".to_owned();
+        assert_eq!(whereabouts(&world, &settings, &there, REACH), Ok(Whereabouts::Away));
+    }
+
+    #[test]
+    fn a_view_waits_for_its_own_landing_only() {
+        let now = Instant::now();
+        let travel = |under_way, failed, known| Travel {
+            under_way,
+            failed,
+            undecided: false,
+            known,
+        };
+        let journey = || Journey::new(scenes::tests::scene("One"));
+        // landed, its region known
+        let mut j = journey();
+        assert_eq!(j.next(&travel(true, false, true), now), Next::Wait);
+        assert_eq!(j.next(&travel(false, false, true), now), Next::Show);
+        // failed, refused or cancelled
+        assert_eq!(journey().next(&travel(false, true, true), now), Next::GiveUp);
+        assert_eq!(journey().next(&travel(true, true, true), now), Next::GiveUp);
+        // the region has not said yet who it is; the wait has an end, and
+        // begins again when the avatar is moved on
+        let mut j = journey();
+        assert_eq!(j.next(&travel(false, false, false), now), Next::Wait);
+        let later = now + ARRIVAL_WAIT - Duration::from_millis(1);
+        assert_eq!(j.next(&travel(false, false, false), later), Next::Wait);
+        assert_eq!(j.next(&travel(true, false, false), later), Next::Wait);
+        let again = later + Duration::from_secs(1);
+        assert_eq!(j.next(&travel(false, false, false), again), Next::Wait);
+        assert_eq!(j.next(&travel(false, false, false), again + ARRIVAL_WAIT), Next::Show);
+    }
+
+    #[test]
+    fn a_view_waits_while_the_user_is_asked_about_the_regions_rating() {
+        let now = Instant::now();
+        let travel = |under_way, failed, undecided| Travel {
+            under_way,
+            failed,
+            undecided,
+            known: true,
+        };
+        let refused = || {
+            let mut j = Journey::new(scenes::tests::scene("One"));
+            assert_eq!(j.next(&travel(false, true, true), now), Next::Wait);
+            j
+        };
+        // "Change and continue": the same teleport again, then the view
+        let mut j = refused().restarted().expect("goes on");
+        assert_eq!(j.next(&travel(true, false, false), now), Next::Wait);
+        assert_eq!(j.next(&travel(false, false, false), now), Next::Show);
+        // "Cancel"
+        assert_eq!(refused().next(&travel(false, true, false), now), Next::GiveUp);
+        // another teleport's restart does not take this view along
+        let mut other = Journey::new(scenes::tests::scene("One"));
+        assert_eq!(other.next(&travel(true, false, false), now), Next::Wait);
+        assert!(other.restarted().is_none());
+    }
+
+    #[test]
+    fn a_region_named_by_an_address_is_not_gone_to() {
+        let (mut world, mut settings, home) = at_home();
+        settings.grid = GridChoice::Custom;
+        settings.custom_login_uri = "http://one.example:8002/".to_owned();
+        world.home_grid = Some("one.example:8002".to_owned());
+        world.regions.get_mut(&home).expect("home").lsl_syntax_id = Some(uuid::Uuid::from_u128(1));
+        let mut at = example();
+        at.grid = "opensim:one.example:8002".to_owned();
+        at.sim = "Harbor Plaza".to_owned();
+        assert_eq!(whereabouts(&world, &settings, &at, REACH), Ok(Whereabouts::Away));
+        for sim in [
+            "hop://two.example:8002/Plaza",
+            "HOP://two.example:8002/Plaza",
+            " x-grid-location-info://two.example:8002/region/Plaza",
+            "http://two.example:8002/ Plaza",
+            "two.example:8002:Plaza",
+            "two.example:Plaza",
+        ] {
+            at.sim = sim.to_owned();
+            let refused = Err(tr!("scenes-restore-other-grid", grid = sim));
+            assert_eq!(whereabouts(&world, &settings, &at, REACH), refused, "{sim}");
+        }
+    }
+
+    #[test]
+    fn no_scene_is_gone_to_while_the_location_is_hidden() {
+        let mut world = crate::world::rlva_location_tests::showloc_world();
+        let (settings, mut at) = (Settings::default(), example());
+        // a region the viewer is not connected to: the landing would tell it
+        at.sim = "Never Seen".to_owned();
+        assert_eq!(
+            whereabouts(&world, &settings, &at, REACH),
+            Err(tr!("scenes-restore-hidden").to_owned())
+        );
+        world.rlva_console_input("@showloc=y");
+        assert_eq!(whereabouts(&world, &settings, &at, REACH), Ok(Whereabouts::Away));
+    }
+
+    #[test]
+    fn a_neighbour_is_around_the_avatar_and_a_gap_counts_by_the_draw_distance() {
+        let (mut world, settings, _) = at_home();
+        let mut at = example();
+        at.sim = "east region".to_owned();
+        arrive(&mut world, "East Region", origin_to_handle(256_256, 256_000));
+        let east = Vec3::new(256.0, 0.0, 0.0);
+        assert_eq!(whereabouts(&world, &settings, &at, REACH), Ok(Whereabouts::Here(east)));
+        at.sim = "Isle".to_owned();
+        arrive(&mut world, "Isle", origin_to_handle(255_232, 256_000));
+        assert_eq!(whereabouts(&world, &settings, &at, 511.0), Ok(Whereabouts::Away));
+        let west = Vec3::new(-768.0, 0.0, 0.0);
+        assert_eq!(whereabouts(&world, &settings, &at, 512.0), Ok(Whereabouts::Here(west)));
+        // one whole region between them, and a shorter draw distance
+        at.sim = "Second Next".to_owned();
+        arrive(&mut world, "Second Next", origin_to_handle(256_512, 256_000));
+        assert_eq!(whereabouts(&world, &settings, &at, 128.0), Ok(Whereabouts::Away));
+        at.sim = "East Region".to_owned();
+        assert_eq!(whereabouts(&world, &settings, &at, 32.0), Ok(Whereabouts::Here(east)));
+    }
+
+    #[test]
+    fn a_scene_of_another_grid_or_an_unknown_one_is_refused() {
+        let (mut world, mut settings, home) = at_home();
+        let mut at = example();
+        at.grid = "second-life:aditi".to_owned();
+        let other = Err(tr!("scenes-restore-other-grid", grid = "second-life:aditi"));
+        assert_eq!(whereabouts(&world, &settings, &at, REACH), other);
+        // OpenSim: the region of that name, on the grid it says it is on
+        settings.grid = GridChoice::Custom;
+        settings.custom_login_uri = "http://one.example:8002/".to_owned();
+        world.home_grid = Some("one.example:8002".to_owned());
+        at.grid = "opensim:one.example:8002".to_owned();
+        assert_eq!(
+            whereabouts(&world, &settings, &at, REACH),
+            Err(tr!("scenes-refused-grid").to_owned())
+        );
+        world.regions.get_mut(&home).expect("home").lsl_syntax_id = Some(uuid::Uuid::from_u128(1));
+        assert_eq!(whereabouts(&world, &settings, &at, REACH), Ok(Whereabouts::Here(Vec3::ZERO)));
+        // left for a grid whose map has a region right beside that place
+        let there = origin_to_handle(256_256, 256_000);
+        world.apply(NetEvent::MainRegionChanged { handle: there });
+        arrive(&mut world, "Example Region", there);
+        let region = world.regions.get_mut(&there).expect("there");
+        region.lsl_syntax_id = Some(uuid::Uuid::from_u128(1));
+        region.opensim.grid_url = "http://two.example:8002/".to_owned();
+        let other = Err(tr!("scenes-restore-other-grid", grid = at.grid.as_str()));
+        assert_eq!(whereabouts(&world, &settings, &at, REACH), other);
+        at.grid = "opensim:two.example:8002".to_owned();
+        assert_eq!(whereabouts(&world, &settings, &at, REACH), Ok(Whereabouts::Here(Vec3::ZERO)));
+    }
 
     #[test]
     fn a_flight_begun_in_mouselook_can_be_saved() {

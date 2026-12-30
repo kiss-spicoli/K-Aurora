@@ -90,6 +90,16 @@ pub struct LocalOnlyContent {
     pub me_avatar: Option<AvatarLocation>,
 }
 
+impl Scene {
+    /// Where the avatar stood, when that was saved in the camera's region: a
+    /// teleport to a Scene without it lands at the camera's point.
+    pub fn avatar_place(&self) -> Option<[f64; 3]> {
+        let sim = &self.camera_specification.camera_location.sim;
+        let avatar = self.local_only_content.me_avatar.as_ref()?;
+        avatar.sim.eq_ignore_ascii_case(sim).then_some([avatar.x, avatar.y, avatar.z])
+    }
+}
+
 /// The avatar's place, on the camera's grid.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AvatarLocation {
@@ -626,6 +636,22 @@ impl Store {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn a_teleport_lands_at_the_avatars_place_only_in_the_cameras_region() {
+        let mut scene = scene("One");
+        assert_eq!(scene.avatar_place(), None);
+        let place = |sim: &str| AvatarLocation {
+            sim: sim.to_owned(),
+            x: 10.0,
+            y: 20.0,
+            z: 30.0,
+        };
+        scene.local_only_content.me_avatar = Some(place("example region"));
+        assert_eq!(scene.avatar_place(), Some([10.0, 20.0, 30.0]));
+        scene.local_only_content.me_avatar = Some(place("East Region"));
+        assert_eq!(scene.avatar_place(), None);
+    }
 
     #[test]
     fn an_answer_about_an_account_left_is_not_told_to_the_next() {

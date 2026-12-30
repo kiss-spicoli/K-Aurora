@@ -23,6 +23,10 @@ pub struct ScenesUi {
     pub renaming: Option<(String, String)>,
     /// The file whose deletion waits for a yes.
     pub deleting: Option<String>,
+    /// The file of the Scene whose teleport waits for a yes.
+    pub travelling: Option<String>,
+    /// The file whose question for that has been scrolled into view.
+    travel_shown: Option<String>,
     /// Why the last save or restore was refused, until the next one.
     pub refusal: Option<String>,
     /// The file of the Scene to be saved to a file elsewhere, and whether
@@ -45,17 +49,43 @@ pub enum FileDone {
 
 #[derive(Debug)]
 pub enum Action {
-    Save { name: String },
+    Save {
+        name: String,
+    },
     Replace(Box<Scene>),
-    Restore { file: String },
-    Rename { file: String, name: String },
-    Delete { file: String },
-    Export { file: String, with_avatar: bool },
+    Restore {
+        file: String,
+    },
+    /// Teleport to the Scene's region, then restore it.
+    Teleport {
+        file: String,
+    },
+    Rename {
+        file: String,
+        name: String,
+    },
+    Delete {
+        file: String,
+    },
+    Export {
+        file: String,
+        with_avatar: bool,
+    },
     Import,
+}
+
+/// How a Scene is reached from where the avatar is.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Way {
+    Restore,
+    Teleport,
+    /// Not from here, and why.
+    Closed(String),
 }
 
 impl ScenesUi {
     /// `own`: the user's draw distance, in metres. `hidden`: whether RLVa `@showloc` hides a region's name.
+    #[allow(clippy::too_many_arguments)]
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -64,8 +94,10 @@ impl ScenesUi {
         entries: &[Entry],
         own: f32,
         hidden: &dyn Fn(&str) -> bool,
+        way: &dyn Fn(&Scene) -> Way,
     ) -> Option<Action> {
         if !*open {
+            self.travelling = None;
             self.replace = None;
             self.renaming = None;
             self.deleting = None;
@@ -78,17 +110,28 @@ impl ScenesUi {
             .auto_height()
             .show(ctx, p, open, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
-                action = self.body(ui, p, entries, own, hidden);
+                action = self.body(ui, p, entries, own, hidden, way);
             });
         action
     }
 
-    fn body(&mut self, ui: &mut egui::Ui, p: &Palette, entries: &[Entry], own: f32, hidden: &dyn Fn(&str) -> bool) -> Option<Action> {
+    fn body(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        entries: &[Entry],
+        own: f32,
+        hidden: &dyn Fn(&str) -> bool,
+        way: &dyn Fn(&Scene) -> Way,
+    ) -> Option<Action> {
         let mut action = None;
+        if self.travelling.is_none() {
+            self.travel_shown = None;
+        }
         if self.exporting.is_none() {
             self.export_shown = None;
         }
-        ui.label(RichText::new(tr!("scenes-hint")).size(11.5).color(p.muted));
+        ui.label(RichText::new(tr!("scenes-intro")).size(11.5).color(p.muted));
         let enter = ui
             .add(
                 egui::TextEdit::singleline(&mut self.name)
@@ -139,7 +182,7 @@ impl ScenesUi {
             .show(ui, |ui| {
                 for entry in entries {
                     ui.push_id(&entry.file, |ui| {
-                        if let Some(done) = self.row(ui, p, entry, own, hidden) {
+                        if let Some(done) = self.row(ui, p, entry, own, hidden, way(&entry.scene)) {
                             action = Some(done);
                         }
                     });
@@ -148,7 +191,7 @@ impl ScenesUi {
         action
     }
 
-    fn row(&mut self, ui: &mut egui::Ui, p: &Palette, entry: &Entry, own: f32, hidden: &dyn Fn(&str) -> bool) -> Option<Action> {
+    fn row(&mut self, ui: &mut egui::Ui, p: &Palette, entry: &Entry, own: f32, hidden: &dyn Fn(&str) -> bool, way: Way) -> Option<Action> {
         let mut action = None;
         let at = &entry.scene.camera_specification.camera_location;
         let sim = if hidden(&at.sim) {
@@ -190,24 +233,51 @@ impl ScenesUi {
                     self.deleting = None;
                 }
             } else {
-                if ui.button(tr!("scenes-restore")).clicked() {
-                    action = Some(Action::Restore { file: entry.file.clone() });
+                let label = if way == Way::Teleport {
+                    tr!("common-teleport")
+                } else {
+                    tr!("scenes-restore")
+                };
+                let mut button = ui.add_enabled(!matches!(way, Way::Closed(_)), egui::Button::new(label));
+                if let Way::Closed(why) = &way {
+                    button = button.on_disabled_hover_text(why);
+                }
+                if button.clicked() {
                     self.renaming = None;
                     self.deleting = None;
+                    self.travelling = None;
+                    self.travel_shown = None;
+                    self.exporting = None;
+                    if way == Way::Teleport {
+                        self.travelling = Some(entry.file.clone());
+                    } else {
+                        action = Some(Action::Restore { file: entry.file.clone() });
+                    }
                 }
                 if ui.button(tr!("common-rename")).clicked() {
                     self.renaming = Some((entry.file.clone(), entry.scene.name.clone()));
                     self.deleting = None;
+                    self.travelling = None;
                 }
                 if ui.button(tr!("common-delete")).clicked() {
                     self.deleting = Some(entry.file.clone());
                     self.renaming = None;
+                    self.travelling = None;
                 }
                 if ui.button(tr!("scenes-to-file")).clicked() {
                     self.exporting = Some((entry.file.clone(), false));
+                    self.travelling = None;
                 }
             }
         });
+        if self.travelling.as_ref() == Some(&entry.file) {
+            if way == Way::Teleport {
+                action = self.travel_question(ui, entry, sim).or(action);
+            } else {
+                // the avatar has come there, or left the grid, meanwhile
+                self.travelling = None;
+            }
+        }
         if let Some((file, with_avatar)) = &mut self.exporting
             && *file == entry.file
         {
@@ -243,6 +313,34 @@ impl ScenesUi {
     }
 }
 
+impl ScenesUi {
+    /// Before the teleport: where to, for which Scene, and where one lands.
+    fn travel_question(&mut self, ui: &mut egui::Ui, entry: &Entry, sim: &str) -> Option<Action> {
+        let name = entry.scene.name.as_str();
+        ui.label(tr!("scenes-teleport-question", region = sim, name = name));
+        let landing = if entry.scene.avatar_place().is_some() {
+            tr!("scenes-teleport-to-avatar")
+        } else {
+            tr!("scenes-teleport-to-camera")
+        };
+        ui.label(RichText::new(landing).size(11.5));
+        let (mut yes, mut no) = (false, false);
+        let buttons = ui.horizontal(|ui| {
+            yes = ui.button(tr!("common-teleport")).clicked();
+            no = ui.button(tr!("common-cancel")).clicked();
+        });
+        // its buttons may open below the list's edge
+        if self.travel_shown.as_ref() != Some(&entry.file) {
+            buttons.response.scroll_to_me(None);
+            self.travel_shown = Some(entry.file.clone());
+        }
+        if yes || no {
+            self.travelling = None;
+        }
+        yes.then(|| Action::Teleport { file: entry.file.clone() })
+    }
+}
+
 /// The Scene's draw distance and the user's, when they show as different
 /// metres: restoring does not change the setting.
 fn other_draw_distance(scene: &Scene, own: f32) -> Option<(i64, i64)> {
@@ -261,6 +359,37 @@ mod tests {
         scene.camera_specification.frustum_draw_distance = 128.4;
         assert_eq!(other_draw_distance(&scene, 128.0), None);
         assert_eq!(other_draw_distance(&scene, 200.0), Some((128, 200)));
+    }
+
+    /// The question goes when the avatar has come there by another way.
+    #[test]
+    fn the_question_before_a_teleport_stays_only_while_it_needs_one() {
+        let entries = [Entry {
+            file: "a".to_owned(),
+            scene: crate::scenes::tests::scene("a"),
+        }];
+        let p = crate::theme::Theme::default().palette();
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let mut ui = ScenesUi {
+            travelling: Some("a".to_owned()),
+            ..Default::default()
+        };
+        let frame = |ui: &mut ScenesUi, mut open: bool, way: Way| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |root| {
+                let action = ui.show(root.ctx(), &p, &mut open, &entries, 128.0, &|_| false, &|_| way.clone());
+                assert!(action.is_none(), "nothing without a yes");
+            });
+            // no renderer takes the font atlas here
+            output.textures_delta.clear();
+            ui.travelling.is_some()
+        };
+        assert!(frame(&mut ui, true, Way::Teleport) && frame(&mut ui, true, Way::Teleport));
+        assert!(!frame(&mut ui, true, Way::Restore));
+        ui.travelling = Some("a".to_owned());
+        assert!(!frame(&mut ui, true, Way::Closed("another grid".to_owned())));
+        ui.travelling = Some("a".to_owned());
+        assert!(!frame(&mut ui, false, Way::Teleport), "nor when the window closes");
     }
 
     /// The window's rect, and whether its whole body scrolled, over ten
@@ -292,7 +421,7 @@ mod tests {
                 ..Default::default()
             };
             let mut output = ctx.run_ui(input, |root| {
-                ui.show(root.ctx(), &p, &mut open, &entries, 128.0, &|_| false);
+                ui.show(root.ctx(), &p, &mut open, &entries, 128.0, &|_| false, &|_| Way::Restore);
             });
             // no renderer takes the font atlas here
             output.textures_delta.clear();

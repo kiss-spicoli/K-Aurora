@@ -9474,6 +9474,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_SCENES=1` | The Scenes window saves, renames and deletes views in demo, then quits |
 | `AURORA_DEMO_SCENES=restore` | A later launch restores the saved "Demo view" from its file from several cameras, then quits |
 | `AURORA_DEMO_SCENES=files` | A later launch hands "Demo view" through a file, loads it twice, restores it, then quits |
+| `AURORA_DEMO_SCENES=teleport` | A later launch goes to "Demo view" from a region of another name: a teleport cancelled, one that arrives, one that ends elsewhere, then quits |
 | `AURORA_DEMO_SPELLING=1\|menu\|replace` | Misspelled words underlined in the chat bar and Conversations; their suggestions; auto-replace while typing |
 | `AURORA_DEMO_CONV_EMOJI=1` | Messages of emoji alone in the friend's conversation, drawn large (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_PREVIEWS=1\|states\|videos\|clips\|services\|links\|net` | Picture, GIF and YouTube cards; `clips` shows video files and an animated WebP; `links[:gif\|image\|video]` isolates URL actions; `services[:gyazo,…]` shows service pages and social posts; `net` uses real sites |
@@ -12375,6 +12376,14 @@ Viewer's upload window.
   a number) and restored at 1040 under a draw distance setting of 200 m; the
   viewer quits at 1250. The file dialogs are not opened. Run it with
   `AURORA_FPS_LIMIT=60` or less. Stills: `AURORA_CAPTURE_FRAMES=730,940,1150`.
+- **`AURORA_DEMO_SCENES=teleport`** (`app/scenes.rs`), a launch after `=1`:
+  the demo's region is called "Demo Elsewhere", so that "Demo view" is a
+  teleport away: its button says so, and the question shows from 680 to 780.
+  Restore is refused (760); a teleport is cancelled after a second (780); one
+  arrives and brings the view (1100), as the region gets its name back on the
+  way; one ends in "Demo Elsewhere" and brings none (1700). The log gives the
+  view each time; the viewer quits at 2210. Run it with `AURORA_FPS_LIMIT=60`
+  or less. Stills: `AURORA_CAPTURE_FRAMES=750,1090,1590,2190`.
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
   `ui/spelling.rs`): `1` puts "Helo, I will teleport to the sandbox with
   my frends" in the chat bar and "Teh avatar is waiting at the landng
