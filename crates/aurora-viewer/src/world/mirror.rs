@@ -144,12 +144,20 @@ impl Piece {
     /// its parent, and no avatar (a piece read from disk is checked).
     pub(super) fn is_sound(&self) -> bool {
         // (the state holds the attachment point with its nibbles swapped)
-        let on_body = self.0.first().is_some_and(|root| !(31..=38).contains(&root.update.state.rotate_left(4)));
+        let on_body = self
+            .0
+            .first()
+            .is_some_and(|root| !(31..=38).contains(&root.update.state.rotate_left(4)));
         on_body
             && self.item().is_some()
             && self.0.len() < super::standins::LOCALS_EACH as usize
             && self.0.iter().enumerate().all(|(i, part)| {
-                !part.update.is_avatar() && if i == 0 { part.parent.is_none() } else { part.parent.is_some_and(|p| p < i) }
+                !part.update.is_avatar()
+                    && if i == 0 {
+                        part.parent.is_none()
+                    } else {
+                        part.parent.is_some_and(|p| p < i)
+                    }
             })
     }
 }

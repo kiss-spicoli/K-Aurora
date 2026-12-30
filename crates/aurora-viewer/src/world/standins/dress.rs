@@ -3,8 +3,8 @@
 
 use aurora_net::NetCommand;
 
-use super::*;
 use super::pieces::{self, PieceStore, Row};
+use super::*;
 use crate::world::inventory::{FetchState, Folder};
 use crate::world::{appearance, outfit, outfit_folders};
 
@@ -76,7 +76,12 @@ impl World {
     /// An item known to be a HUD: worn by us on a HUD point, or last worn on
     /// one. A stand-in never wears it.
     fn is_hud_item(&self, item: Uuid) -> bool {
-        let worn = self.outfit_attachment_points().get(&item).copied();
+        self.is_hud_item_at(item, &self.outfit_attachment_points())
+    }
+
+    /// The same, with the points of what we wear read once for many items.
+    fn is_hud_item_at(&self, item: Uuid, points: &std::collections::HashMap<Uuid, u8>) -> bool {
+        let worn = points.get(&item).copied();
         let saved = self
             .inventory
             .items
@@ -88,8 +93,12 @@ impl World {
 
     /// The attachments of an outfit a stand-in can wear.
     fn me_pieces(&self, outfit: Uuid) -> Vec<Uuid> {
+        self.me_pieces_at(outfit, &self.outfit_attachment_points())
+    }
+
+    fn me_pieces_at(&self, outfit: Uuid, points: &std::collections::HashMap<Uuid, u8>) -> Vec<Uuid> {
         let mut pieces = outfit::cof_objects(&self.inventory, outfit);
-        pieces.retain(|item| !self.is_hud_item(*item));
+        pieces.retain(|item| !self.is_hud_item_at(*item, points));
         pieces
     }
 
@@ -155,28 +164,67 @@ impl World {
         });
     }
 
-    /// Demo only: a piece in the inventory that nobody wears, linked in the
-    /// "Me" outfit.
-    fn demo_link_unworn(&mut self, id: u128, name: &str, point: u32) {
-        let (item, link) = (Uuid::from_u128(id), Uuid::from_u128(id + 0x1000));
-        let me = Uuid::from_u128(0x57a9_d001);
-        let entry = aurora_net::inventory::InvItem {
-            id: item,
-            parent: self.inventory.root,
-            name: name.into(),
-            asset_type: 6,
-            inv_type: 6,
-            owner: self.agent_id,
-            flags: point,
-            ..Default::default()
-        };
-        let mut to = entry.clone();
-        (to.id, to.parent, to.asset_type, to.asset_id) = (link, me, 24, item);
-        self.inventory.items.insert(item, entry);
-        self.inventory.items.insert(link, to);
-        if let Some(f) = self.inventory.folders.get_mut(&me) {
-            f.items.push(link);
+    /// Demo only: a link in a made-up folder to a made-up item, which is
+    /// made when it is not there. `kind` is 6 for an object (`flags`: where it
+    /// is worn), 5 for clothing (`flags`: its layer).
+    fn demo_link(&mut self, folder: Uuid, id: u128, name: &str, kind: i32, flags: u32) {
+        let item = Uuid::from_u128(id);
+        let (root, owner) = (self.inventory.root, self.agent_id);
+        let entry = self
+            .inventory
+            .items
+            .entry(item)
+            .or_insert_with(|| aurora_net::inventory::InvItem {
+                id: item,
+                parent: root,
+                name: name.into(),
+                asset_type: kind,
+                inv_type: if kind == 6 { 6 } else { 18 },
+                owner,
+                flags,
+                ..Default::default()
+            })
+            .clone();
+        let mut link = entry;
+        (link.id, link.parent, link.asset_type, link.asset_id) = (Uuid::new_v4(), folder, 24, item);
+        if let Some(f) = self.inventory.folders.get_mut(&folder) {
+            f.items.push(link.id);
+            self.inventory.items.insert(link.id, link);
         }
+    }
+
+    /// Demo only: a made-up folder, read already.
+    fn demo_folder(&mut self, id: u128, parent: Uuid, name: &str, kind: i32) -> Uuid {
+        let id = Uuid::from_u128(id);
+        let folder = Folder {
+            info: aurora_net::inventory::InvFolder {
+                id,
+                parent,
+                name: name.into(),
+                type_default: kind,
+                ..Default::default()
+            },
+            children: Vec::new(),
+            items: Vec::new(),
+            state: FetchState::Fetched,
+            library: false,
+        };
+        self.inventory.folders.insert(id, folder);
+        id
+    }
+
+    /// Demo only: our "My Outfits", made when there is none.
+    fn demo_my_outfits(&mut self) -> Uuid {
+        let found = self
+            .inventory
+            .folders
+            .values()
+            .find(|f| f.info.type_default == appearance::FT_MY_OUTFITS && !f.library)
+            .map(|f| f.info.id);
+        found.unwrap_or_else(|| {
+            let root = self.inventory.root;
+            self.demo_folder(0x57a9_d000, root, "My Outfits", appearance::FT_MY_OUTFITS)
+        })
     }
 
     /// Demo only: the Current Outfit folder lists what we wear now.
@@ -211,21 +259,10 @@ impl World {
     /// Demo only: the blue piece comes off us and a red one goes on, and the
     /// "Me" outfit gets a piece neither of us wears.
     pub fn demo_change_worn(&mut self) {
-        let blue = Uuid::from_u128(DEMO_BLUE);
-        let found = self.objects.index_of_uuid(&self.agent_id).and_then(|own| {
-            self.objects
-                .subtree(own)
-                .into_iter()
-                .filter_map(|i| self.objects.get(i))
-                .find(|o| crate::world::objects::attachment_item_of(&o.name_values) == Some(blue))
-                .map(|o| o.key.local_id)
-        });
-        if let (Some(local), Some(handle)) = (found, self.main_region) {
-            self.kill_objects(handle, &[local]);
-        }
+        self.demo_take_off(DEMO_BLUE);
         self.demo_wear(DEMO_RED, "Demo red hat", 2, [0.9, 0.1, 0.1, 1.0]);
         self.demo_list_worn();
-        self.demo_link_unworn(DEMO_OLD, "Demo old head", 2);
+        self.demo_link(Uuid::from_u128(0x57a9_d001), DEMO_OLD, "Demo old head", 6, 2);
     }
 
     /// Demo only: an outfit "Me" under My Outfits, linking what we wear, and
@@ -234,48 +271,70 @@ impl World {
         self.demo_wear(DEMO_YELLOW, "Demo yellow brooch", 1, [0.95, 0.8, 0.1, 1.0]);
         let worn = self.outfit_attachment_items();
         log::info!("demo standins: the Me outfit links {} worn items", worn.len());
-        let inv = &mut self.inventory;
-        let folder = |id: u128, parent: Uuid, name: &str, kind| Folder {
-            info: aurora_net::inventory::InvFolder {
-                id: Uuid::from_u128(id),
-                parent,
-                name: name.into(),
-                type_default: kind,
-                ..Default::default()
-            },
-            children: Vec::new(),
-            items: Vec::new(),
-            state: FetchState::Fetched,
-            library: false,
-        };
-        let my = match inv
-            .folders
-            .values()
-            .find(|f| f.info.type_default == appearance::FT_MY_OUTFITS && !f.library)
-        {
-            Some(f) => f.info.id,
-            None => {
-                let id = Uuid::from_u128(0x57a9_d000);
-                inv.folders
-                    .insert(id, folder(id.as_u128(), inv.root, "My Outfits", appearance::FT_MY_OUTFITS));
-                id
+        let my = self.demo_my_outfits();
+        let me = self.demo_folder(0x57a9_d001, my, "Me", appearance::FT_OUTFIT);
+        for target in worn {
+            // (only what is in our inventory: it is linked, not made)
+            if self.inventory.items.contains_key(&target) {
+                self.demo_link(me, target.as_u128(), "", 6, 0);
+            }
+        }
+        self.demo_link(me, DEMO_HUD, "Demo HUD", 6, 31);
+        self.demo_wear(DEMO_BLUE, "Demo blue band", 5, [0.1, 0.3, 0.95, 1.0]);
+        self.demo_list_worn();
+    }
+
+    /// Demo only: outfits of every kind the list of "Dress like..." shows,
+    /// made up: the red piece and the blue one (worn or not), a painted
+    /// layer, things never worn, nothing at all, one in a group, and a second
+    /// "Me" outfit.
+    pub fn demo_outfits(&mut self) {
+        const TATTOO: u128 = 0x57a9_f010;
+        const FAR: u128 = 0x57a9_f020;
+        let my = self.demo_my_outfits();
+        let group = self.demo_folder(0x57a9_d100, my, "Demo seaside", -1);
+        let outfit = |w: &mut Self, n: u128, parent: Uuid, name: &str, pieces: &[(u128, &str, i32)]| {
+            let folder = w.demo_folder(0x57a9_d101 + n, parent, name, appearance::FT_OUTFIT);
+            for (id, piece, kind) in pieces {
+                w.demo_link(folder, *id, piece, *kind, if *kind == 6 { 2 } else { 4 });
             }
         };
-        let mut me = folder(0x57a9_d001, my, "Me", appearance::FT_OUTFIT);
-        for (n, target) in worn.into_iter().enumerate() {
-            let Some(mut link) = inv.items.get(&target).cloned() else {
-                continue;
-            };
-            link.id = Uuid::from_u128(0x57a9_e000 + n as u128);
-            link.parent = me.info.id;
-            link.asset_type = 24;
-            link.asset_id = target;
-            me.items.push(link.id);
-            inv.items.insert(link.id, link);
+        let red = (DEMO_RED, "Demo red hat", 6);
+        let ink = (TATTOO, "Demo ink sleeves", 5);
+        outfit(self, 0, my, "Demo apple-red evening", &[red]);
+        outfit(self, 1, my, "Demo autumn suit", &[red, ink]);
+        outfit(self, 2, my, "Demo bare ink", &[ink]);
+        outfit(
+            self,
+            3,
+            my,
+            "Demo cold harbour walk in the long winter",
+            &[
+                (FAR, "Demo extremely long woollen scarf with fringes (rigged, fitted)", 6),
+                (FAR + 1, "Demo knee-high leather boots with silver buckles", 6),
+                (FAR + 2, "Demo hooded travelling cloak in midnight green", 6),
+            ],
+        );
+        outfit(self, 4, my, "Demo dawn in blue", &[(DEMO_BLUE, "Demo blue band", 6)]);
+        outfit(self, 5, my, "Demo empty hanger", &[]);
+        outfit(self, 6, group, "Demo straw hat day", &[(FAR + 3, "Demo straw hat", 6)]);
+        outfit(self, 7, my, "Me winter", &[(FAR + 4, "Demo fur hat", 6)]);
+    }
+
+    /// Demo only: a piece comes off us, and the Current Outfit folder says so.
+    pub fn demo_take_off(&mut self, item: u128) {
+        let item = Uuid::from_u128(item);
+        let found = self.objects.index_of_uuid(&self.agent_id).and_then(|own| {
+            self.objects
+                .subtree(own)
+                .into_iter()
+                .filter_map(|i| self.objects.get(i))
+                .find(|o| crate::world::objects::attachment_item_of(&o.name_values) == Some(item))
+                .map(|o| o.key.local_id)
+        });
+        if let (Some(local), Some(handle)) = (found, self.main_region) {
+            self.kill_objects(handle, &[local]);
         }
-        inv.folders.insert(me.info.id, me);
-        self.demo_link_unworn(DEMO_HUD, "Demo HUD", 31);
-        self.demo_wear(DEMO_BLUE, "Demo blue band", 5, [0.1, 0.3, 0.95, 1.0]);
         self.demo_list_worn();
     }
 
@@ -506,9 +565,9 @@ impl World {
         })
     }
 
-    fn outfit_contents(&self, folder: &Folder) -> Contents {
+    fn outfit_contents(&self, folder: &Folder, points: &std::collections::HashMap<Uuid, u8>) -> Contents {
         let inv = &self.inventory;
-        let mut objects = self.me_pieces(folder.info.id);
+        let mut objects = self.me_pieces_at(folder.info.id, points);
         objects.retain(|item| !inv.in_folder_type(*item, FT_TRASH));
         let mut contents = Contents {
             objects,
@@ -518,8 +577,7 @@ impl World {
         for link in appearance::folder_links(inv, folder.info.id) {
             match inv.items.get(&link.target) {
                 Some(item) => {
-                    contents.layers |=
-                        item.asset_type == AT_CLOTHING || item.asset_type == AT_BODYPART && item.flags & 0xff == WT_SKIN;
+                    contents.layers |= item.asset_type == AT_CLOTHING || item.asset_type == AT_BODYPART && item.flags & 0xff == WT_SKIN;
                 }
                 // (which layer it is, is not known before it has come)
                 None => {
@@ -535,6 +593,8 @@ impl World {
     pub fn standin_outfit_rows(&self, store: &PieceStore) -> (Vec<OutfitRow>, usize) {
         let inv = &self.inventory;
         let mut left_out = 0;
+        // (once for all of them: hundreds of outfits, some dozens of pieces each)
+        let points = self.outfit_attachment_points();
         let outfits: Vec<(&Folder, Contents)> = self
             .all_outfits()
             .filter(|f| {
@@ -542,7 +602,7 @@ impl World {
                 left_out += usize::from(me);
                 !me
             })
-            .map(|f| (f, self.outfit_contents(f)))
+            .map(|f| (f, self.outfit_contents(f, &points)))
             .collect();
         // (the stored folder is listed once for all of them)
         let stored = store.stored(outfits.iter().flat_map(|(_, c)| c.objects.iter().copied()));
@@ -564,12 +624,14 @@ impl World {
         (rows, left_out)
     }
 
-    /// Ask for the outfits not all read yet.
-    pub fn fetch_outfits(&mut self) -> Vec<NetCommand> {
-        let unread: Vec<Uuid> = self
-            .all_outfits()
-            .filter(|f| !self.outfit_contents(f).read)
-            .map(|f| f.info.id)
+    /// Ask for the outfits of the list not all read yet. One whose fetch has
+    /// failed is asked for again only with `failed_too`.
+    pub fn fetch_outfits(&mut self, rows: &[OutfitRow], failed_too: bool) -> Vec<NetCommand> {
+        let unread: Vec<Uuid> = rows
+            .iter()
+            .filter(|r| r.row == Row::Unread)
+            .map(|r| r.id)
+            .filter(|id| failed_too || self.inventory.folders.get(id).is_some_and(|f| f.state != FetchState::Failed))
             .collect();
         let agent = self.agent_id;
         unread
@@ -593,7 +655,7 @@ impl World {
         let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
         let old = self.standins.list[index].outfit.clone().ok_or(Refusal::OutfitLoading)?;
         let folder = self.all_outfits().find(|f| f.info.id == picked).ok_or(Refusal::OutfitUnread)?;
-        let contents = self.outfit_contents(folder);
+        let contents = self.outfit_contents(folder, &self.outfit_attachment_points());
         if !contents.read {
             return Err(Refusal::OutfitUnread);
         }
@@ -763,7 +825,12 @@ mod tests {
         let gala = named_me_outfit(&mut w, FetchState::Fetched, "Gala night", 6);
         link_piece(&mut w, gala, SCARF_ITEM, 2);
         let plain = named_me_outfit(&mut w, FetchState::Fetched, "Plain", 8);
-        assert_eq!(row_of(&w, &store, gala), Row::Missing(vec![Uuid::from_u128(HAT_ITEM), Uuid::from_u128(SCARF_ITEM)]));
+        assert_eq!(
+            row_of(&w, &store, gala),
+            Row::Missing(vec![Uuid::from_u128(HAT_ITEM), Uuid::from_u128(SCARF_ITEM)])
+        );
+        // a HUD is never kept and never missed, worn or not
+        link_piece(&mut w, gala, HUD_ITEM, 31);
         wear(&mut w, SCARF, SCARF_ITEM);
         keep_worn(&w, &store);
         take_off(&mut w, SCARF);
@@ -820,6 +887,58 @@ mod tests {
         w.inventory.items.insert(tattoo, entry);
         assert_eq!(row_of(&w, &store, layers), Row::LayersOnly);
         assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM)]);
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn an_object_not_yet_come_is_still_a_piece_of_its_outfit() {
+        let (mut w, _, _) = made_as_me();
+        let (account, store) = wardrobe();
+        keep_worn(&w, &store);
+        let gala = named_me_outfit(&mut w, FetchState::Fetched, "Gala", 6);
+        link_piece(&mut w, gala, SCARF_ITEM, 2);
+        w.inventory.items.remove(&Uuid::from_u128(SCARF_ITEM));
+        assert_eq!(row_of(&w, &store, gala), Row::Missing(vec![Uuid::from_u128(SCARF_ITEM)]));
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn an_outfit_that_failed_to_load_is_not_asked_for_over_and_over() {
+        let (mut w, _, _) = made_as_me();
+        let (account, store) = wardrobe();
+        let gala = named_me_outfit(&mut w, FetchState::Failed, "Gala", 6);
+        let (rows, _) = w.standin_outfit_rows(&store);
+        w.inventory.queue.clear();
+        let _ = w.fetch_outfits(&rows, false);
+        assert_eq!(w.inventory.folders[&gala].state, FetchState::Failed);
+        assert!(w.inventory.queue.iter().all(|(id, _)| *id != gala));
+        let _ = w.fetch_outfits(&rows, true);
+        assert!(w.inventory.queue.iter().any(|(id, _)| *id == gala), "asked for once more");
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    /// What the window does every two seconds, on a made-up wardrobe.
+    #[test]
+    #[ignore = "measures: cargo test ... -- --ignored --nocapture"]
+    fn the_list_of_700_outfits_of_60_links_is_timed() {
+        let (mut w, _, _) = made_as_me();
+        let (account, store) = wardrobe();
+        for local in 0..38 {
+            wear(&mut w, 20_000 + local, 700_000 + u128::from(local));
+        }
+        keep_worn(&w, &store);
+        for i in 0..700u128 {
+            let outfit = named_me_outfit(&mut w, FetchState::Fetched, &format!("Outfit {i}"), 10_000 + i * 10);
+            for k in 0..59u128 {
+                link_piece(&mut w, outfit, 1_000_000_000 + (i * 100 + k + 1) * 10_000, 2);
+            }
+        }
+        let start = std::time::Instant::now();
+        let (rows, _) = w.standin_outfit_rows(&store);
+        let listed = start.elapsed();
+        let _ = w.fetch_outfits(&rows, true);
+        eprintln!("700 outfits: rows {listed:?}, rows and fetch {:?}", start.elapsed());
+        assert_eq!(rows.len(), 700);
         let _ = std::fs::remove_dir_all(account);
     }
 

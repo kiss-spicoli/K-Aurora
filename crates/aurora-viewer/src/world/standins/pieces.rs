@@ -84,14 +84,6 @@ impl PieceStore {
             .filter(|item| names.contains(std::ffi::OsStr::new(&format!("{}.{EXTENSION}", self.names.name(item)))))
             .collect()
     }
-
-    /// Remove what is stored of `item`.
-    pub fn drop_piece(&self, item: Uuid) -> io::Result<()> {
-        match std::fs::remove_file(self.file(item)) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
-            _ => Ok(()),
-        }
-    }
 }
 
 /// "Forget kept pieces": every grid's, of this account. The caller has waited
@@ -171,7 +163,9 @@ impl Keeping {
 }
 
 fn joined(writing: JoinHandle<io::Result<()>>) -> io::Result<()> {
-    writing.join().unwrap_or_else(|_| Err(io::Error::other("the writing stopped short")))
+    writing
+        .join()
+        .unwrap_or_else(|_| Err(io::Error::other("the writing stopped short")))
 }
 
 /// What an outfit's row in "Dress like..." says of it.
@@ -275,9 +269,6 @@ mod tests {
         store.keep(&piece(a)).expect("written");
         std::fs::rename(store.file(a), store.file(b)).expect("renamed");
         assert!(store.read(b).is_none());
-        store.drop_piece(b).expect("dropped");
-        store.drop_piece(b).expect("twice");
-        assert!(files(&account).is_empty());
         let _ = std::fs::remove_dir_all(account);
     }
 

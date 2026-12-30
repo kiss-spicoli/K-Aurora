@@ -11,7 +11,7 @@ use crate::agent::MoveInput;
 use crate::cmdline::StandInCommand;
 use crate::theme::Palette;
 use crate::ui::{menu, widgets};
-use crate::world::standins::dress::ME_WORD;
+use crate::world::standins::dress::{DressQuestion, ME_WORD, OutfitRow};
 use crate::world::standins::store::{self, Loaded, Saved};
 use crate::world::standins::{Change, Refusal, STAND};
 use crate::world::standins::{backup, outfits, pieces};
@@ -173,6 +173,8 @@ pub(super) struct StandInSession {
     /// Keeping what we wear, piece by piece (boxed: the main thread's stack
     /// is nearly full).
     keeping: Box<pieces::Keeping>,
+    /// The outfit list of "Dress like...", while that window is open.
+    wardrobe: Option<Box<Wardrobe>>,
     /// The camera as it was before adopting.
     pub home: Option<crate::camera::Camera>,
     /// The stand-in the camera is on.
@@ -231,6 +233,102 @@ struct Demo {
     opened: bool,
     asked: bool,
     stopped: bool,
+    /// Wardrobe: how far the scenario is.
+    step: u8,
+}
+
+/// Seconds between two looks at the outfits for the list.
+const ROWS_SECONDS: f64 = 2.0;
+
+/// Height of an outfit's row: its name, and what there is to say of it.
+const OUTFIT_NAME: f32 = 12.5;
+const OUTFIT_NOTE: f32 = 11.0;
+
+/// The outfit list of "Dress like...".
+struct Wardrobe {
+    find: String,
+    rows: Vec<OutfitRow>,
+    /// The rows the words typed find.
+    shown: Vec<usize>,
+    /// "Me" outfits, not listed.
+    left_out: usize,
+    at: f64,
+    /// Outfits that failed to load have been asked for again.
+    tried: bool,
+    /// An outfit picked, with what is asked before it is put on.
+    asked: Option<(Uuid, DressQuestion)>,
+}
+
+impl Default for Wardrobe {
+    fn default() -> Self {
+        Self {
+            find: String::new(),
+            rows: Vec::new(),
+            shown: Vec::new(),
+            left_out: 0,
+            at: f64::MIN,
+            tried: false,
+            asked: None,
+        }
+    }
+}
+
+impl Wardrobe {
+    fn sift(&mut self) {
+        let find = &self.find;
+        self.shown = (0..self.rows.len()).filter(|i| self.rows[*i].matches(find)).collect();
+    }
+}
+
+/// Room for a name and two lines of what there is to say of it.
+fn outfit_row_height(ui: &egui::Ui) -> f32 {
+    let name = egui::FontId::proportional(OUTFIT_NAME);
+    let note = egui::FontId::proportional(OUTFIT_NOTE);
+    ui.fonts_mut(|f| f.row_height(&name) + 2.0 * f.row_height(&note)) + 8.0
+}
+
+/// One outfit of the list: true when picked, which only a ready one can be.
+/// A gray one says why, in full on hover.
+fn outfit_row(ui: &mut egui::Ui, p: &Palette, row: &OutfitRow, note: &str, height: f32) -> bool {
+    let ready = matches!(row.row, pieces::Row::Ready { .. });
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click());
+    let clickable = ready && ui.is_enabled();
+    if clickable && resp.hovered() {
+        ui.painter()
+            .rect_filled(rect, ui.visuals().window_corner_radius, p.raised.gamma_multiply(0.6));
+    }
+    let title = match row.group.as_str() {
+        "" => row.name.clone(),
+        group => format!("{group} / {}", row.name),
+    };
+    let (left, width) = (rect.left() + 6.0, rect.width() - 12.0);
+    let name = egui::FontId::proportional(OUTFIT_NAME);
+    let name_height = ui.fonts_mut(|f| f.row_height(&name));
+    let name_at = egui::pos2(
+        left,
+        if note.is_empty() {
+            rect.center().y
+        } else {
+            rect.top() + 3.0 + name_height / 2.0
+        },
+    );
+    widgets::paint_elided(ui, &title, name_at, width, name, if ready { p.ink } else { p.muted });
+    if !note.is_empty() {
+        let format = egui::TextFormat::simple(egui::FontId::proportional(OUTFIT_NOTE), p.muted);
+        let mut job = egui::text::LayoutJob::single_section(note.to_owned(), format);
+        job.wrap = egui::text::TextWrapping {
+            max_width: width,
+            max_rows: 2,
+            break_anywhere: false,
+            overflow_character: Some('…'),
+        };
+        // (a piece's name may be right to left)
+        let galley = crate::ui::bidi::galley(ui.ctx(), job, crate::ui::bidi::Base::Auto);
+        ui.painter()
+            .galley(egui::pos2(left, rect.top() + 5.0 + name_height), galley, p.muted);
+    }
+    let resp = resp.on_hover_text(if note.is_empty() { title } else { format!("{title}\n{note}") });
+    clickable && resp.clicked()
 }
 
 /// A refusal of "What you wear now", naming the outfit and the user's word.
@@ -834,6 +932,7 @@ impl App {
             MenuAction::DressLike => {
                 let word = self.settings.standin_me_word.clone();
                 self.standins.dress_like = Some((number, word, f64::MIN));
+                self.standins.wardrobe = None;
                 Ok(())
             }
             MenuAction::Release => {
@@ -1050,6 +1149,7 @@ impl App {
     fn standin_dress_window(&mut self, ctx: &egui::Context, p: &Palette) {
         self.world.set_me_word(&self.settings.standin_me_word);
         let Some((number, mut word, mut asked)) = self.standins.dress_like.take() else {
+            self.standins.wardrobe = None;
             return;
         };
         let Some(name) = self.world.standin_name(number) else {
@@ -1065,13 +1165,30 @@ impl App {
         if matches!(me, Err(Refusal::MeReading | Refusal::MeFailed)) {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(ME_ASK_SECONDS));
         }
+        let mut wardrobe = self.standins.wardrobe.take().unwrap_or_default();
+        if now - wardrobe.at >= ROWS_SECONDS {
+            let store = self.standin_piece_store();
+            (wardrobe.rows, wardrobe.left_out) = self.world.standin_outfit_rows(&store);
+            wardrobe.sift();
+            wardrobe.at = now;
+            for command in self.world.fetch_outfits(&wardrobe.rows, !wardrobe.tried) {
+                self.send(command);
+            }
+            wardrobe.tried = true;
+        }
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(ROWS_SECONDS));
         let (mut worn, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
+        let mut picked = None;
         // (asked about one stand-in's missing pieces, and only that one's)
         let asking = self.standins.dress_asking.take() == Some(number);
-        let question = asking
-            .then(|| self.world.standin_dress_question(number).ok())
-            .flatten()
-            .filter(|q| q.pieces().next().is_some());
+        let kept = wardrobe.asked.take().filter(|_| me.is_ok());
+        let question = match &kept {
+            Some((_, question)) => Some(question.clone()),
+            None => asking
+                .then(|| self.world.standin_dress_question(number).ok())
+                .flatten()
+                .filter(|q| q.pieces().next().is_some()),
+        };
         let named = |items: &[Uuid]| {
             let names: Vec<String> = items
                 .iter()
@@ -1103,6 +1220,21 @@ impl App {
                 lines
             })
             .collect();
+        let word_now = self.settings.standin_me_word.trim();
+        let word_now = if word_now.is_empty() { ME_WORD } else { word_now }.to_owned();
+        let note = |row: &pieces::Row| -> String {
+            match row {
+                pieces::Row::Unread => aurora_i18n::tr!("standin-wardrobe-reading").to_string(),
+                pieces::Row::Nothing => aurora_i18n::tr!("standin-wardrobe-nothing").to_string(),
+                pieces::Row::LayersOnly => aurora_i18n::tr!("standin-wardrobe-layers-only").to_string(),
+                pieces::Row::Missing(items) => {
+                    let names = named(items);
+                    aurora_i18n::tr!("standin-wardrobe-missing", names = names.as_str()).to_string()
+                }
+                pieces::Row::Ready { layers: true } => aurora_i18n::tr!("standin-wardrobe-layers").to_string(),
+                pieces::Row::Ready { layers: false } => String::new(),
+            }
+        };
         let typed_already = word != self.settings.standin_me_word;
         let mut entered = false;
         let mut keep = self.settings.standin_keep_pieces;
@@ -1124,16 +1256,51 @@ impl App {
                     }
                     // (not before what it would keep is shown for the word typed)
                     ui.add_enabled_ui(me.is_ok() && !typed_already, |ui| {
-                        if question.is_none() {
-                            worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-worn")).clicked();
+                        if question.is_some() {
+                            for line in &lines {
+                                ui.label(line.as_str());
+                            }
+                            worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-go-on")).clicked();
                             return;
                         }
-                        for line in &lines {
-                            ui.label(line.as_str());
+                        worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-worn")).clicked();
+                        widgets::divider(ui, p);
+                        ui.label(aurora_i18n::tr!("standin-wardrobe-title"));
+                        let find = widgets::text_field(ui, true, &mut wardrobe.find, |b, _| {
+                            egui::TextEdit::singleline(b)
+                                .desired_width(f32::INFINITY)
+                                .hint_text(aurora_i18n::tr!("standin-wardrobe-find"))
+                        });
+                        if find.changed() {
+                            wardrobe.sift();
                         }
-                        worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-go-on")).clicked();
-                        cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-stop")).clicked();
+                        let (rows, shown) = (&wardrobe.rows, &wardrobe.shown);
+                        let height = outfit_row_height(ui);
+                        crate::ui::scroll_area::ScrollArea::vertical()
+                            .id_salt("standin_wardrobe")
+                            .max_height(4.0 * height)
+                            .show_rows(ui, height, shown.len(), |ui, range| {
+                                for row in shown[range].iter().map(|i| &rows[*i]) {
+                                    if outfit_row(ui, p, row, &note(&row.row), height) {
+                                        picked = Some(row.id);
+                                    }
+                                }
+                            });
+                        if shown.is_empty() {
+                            ui.label(aurora_i18n::tr!("standin-wardrobe-none"));
+                        }
+                        if wardrobe.left_out > 0 {
+                            let count = wardrobe.left_out;
+                            ui.label(aurora_i18n::tr!(
+                                "standin-wardrobe-left-out",
+                                count = count,
+                                word = word_now.as_str()
+                            ));
+                        }
                     });
+                    if question.is_some() {
+                        cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-stop")).clicked();
+                    }
                     widgets::divider(ui, p);
                     ui.label(aurora_i18n::tr!("standin-dress-me-word"));
                     let field = widgets::text_field(ui, true, &mut word, |b, _| {
@@ -1155,19 +1322,61 @@ impl App {
             self.settings.save();
             self.standins.keeping = Default::default();
         }
+        if entered || forget {
+            wardrobe.at = f64::MIN;
+        }
         if forget {
             self.standin_forget_pieces();
         }
+        let mut word_changed = false;
         // Cancel leaves everything as it was, the word too
         if entered && !cancel && word != self.settings.standin_me_word {
             self.settings.standin_me_word = word.clone();
             self.settings.save();
             asked = f64::MIN;
+            word_changed = true;
         }
         // a piece that is not here: named first, and asked again when another
         // has gone meanwhile
-        let mut asking = question.is_some();
-        if worn && !cancel {
+        let mut asking = question.is_some() && kept.is_none();
+        // an outfit of the list, picked or asked about and gone on with
+        let outfit_picked = match &kept {
+            Some((id, question)) if worn && !cancel => Some((*id, question.pieces().copied().collect::<Vec<_>>())),
+            _ => picked.map(|id| (id, Vec::new())),
+        };
+        if let Some((id, accepted)) = outfit_picked
+            && !cancel
+        {
+            self.standin_load();
+            let store = self.standin_piece_store();
+            let outfit = wardrobe
+                .rows
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.name.clone())
+                .unwrap_or_default();
+            match self.world.dress_standin_in(number, id, &accepted, &store) {
+                Ok(Some(question)) => wardrobe.asked = Some((id, question)),
+                Ok(None) => {
+                    self.standin_say(aurora_i18n::tr!(
+                        "standin-wardrobe-dressed",
+                        name = name.as_str(),
+                        outfit = outfit.as_str()
+                    ));
+                    self.standin_save();
+                    return;
+                }
+                Err(r) => {
+                    let me = self.world.standin_me_name(number).unwrap_or_default();
+                    self.standin_say(dress_words(r, &me, &self.settings.standin_me_word));
+                }
+            }
+            worn = false;
+        } else if !worn && !cancel {
+            wardrobe.asked = kept;
+        } else if kept.is_some() {
+            worn = false;
+        } else if worn && !cancel {
             self.standin_load();
             let accepted: Vec<Uuid> = question.iter().flat_map(|q| q.pieces().copied()).collect();
             match self.world.dress_standin_in_worn(number, &accepted) {
@@ -1186,6 +1395,10 @@ impl App {
         if !worn && !cancel {
             self.standins.dress_like = Some((number, word, asked));
             self.standins.dress_asking = asking.then_some(number);
+            if word_changed {
+                wardrobe.asked = None;
+            }
+            self.standins.wardrobe = Some(wardrobe);
         }
     }
 
@@ -1580,6 +1793,7 @@ impl App {
             || matches!(
                 Self::demo_mode().as_deref(),
                 None | Some("save" | "restore" | "locks" | "locks-restore" | "offset" | "offset-restore" | "dress" | "dress-restore")
+                    | Some("wardrobe" | "wardrobe-restore")
             )
     }
 
@@ -1857,6 +2071,14 @@ impl App {
             log::warn!("pieces for stand-ins not kept: {e}");
             self.standin_say(aurora_i18n::tr!("standin-pieces-unsaved"));
         }
+    }
+
+    /// The kept pieces of this account on this grid.
+    fn standin_piece_store(&mut self) -> pieces::PieceStore {
+        let seals = self.standin_seals();
+        let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
+        let folder = pieces::folder(&crate::settings::account_dir(&self.world.agent_id), &grid);
+        pieces::PieceStore::new(folder, seals.key, seals.kept)
     }
 
     /// "Forget kept pieces": all of this account's, on every grid.
@@ -2291,6 +2513,104 @@ impl App {
         }
     }
 
+    /// `AURORA_DEMO_STANDINS=wardrobe`: one stand-in in the yellow piece and
+    /// the blue one, while we change the blue for a red one, and made-up
+    /// outfits of every kind. The switch and a row are pressed from outside;
+    /// the verdict is that it wears the red piece after we took it off.
+    /// `=wardrobe-restore` shows the list again, and "Forget" is pressed.
+    fn standin_demo_wardrobe(&mut self, first: bool) {
+        use crate::world::standins::dress::{DEMO_BLUE, DEMO_RED, DEMO_YELLOW};
+        const DONE: u8 = 9;
+        if self.standins.demo.step == DONE {
+            return;
+        }
+        if self.frame_count == 300 {
+            self.world.demo_me_outfit();
+            self.world.demo_outfits();
+        }
+        if self.frame_count < 600 || !self.world.standins_loaded() {
+            return;
+        }
+        if self.standins.demo.since.is_none() {
+            self.standin_demo_clips();
+            if !first || self.world.new_standin(false).is_ok() {
+                self.standins.demo.start = Some(self.frame_count);
+                self.standins.demo.since = Some(std::time::Instant::now());
+            }
+            return;
+        }
+        let number = self.world.standin_list().first().map_or(0, |s| s.0);
+        let worn = self.world.standin_worn_items(number);
+        let has = |id: u128| worn.contains(&Uuid::from_u128(id));
+        let red = Uuid::from_u128(DEMO_RED);
+        let kept = self.standin_piece_store().stored([red]).contains(&red);
+        let waited = self.standins.demo.since.map_or(0.0, |s| s.elapsed().as_secs_f32());
+        let start = self.standins.demo.start.unwrap_or_default();
+        let mut finish = false;
+        if self.standins.demo.step == 0 && self.frame_count == start + 30 {
+            if first {
+                let as_made = has(DEMO_YELLOW) && has(DEMO_BLUE) && !has(DEMO_RED);
+                self.demo_check(as_made, "made in the yellow piece and the blue one");
+                self.world.demo_change_worn();
+                let off = !self.settings.standin_keep_pieces && !kept;
+                self.demo_check(off, "the switch is off until pressed, and nothing is kept");
+            }
+            self.standin_read_me_outfits();
+            self.standin_menu_do(number, MenuAction::DressLike);
+            self.standins.demo.step = 1;
+        } else if self.standins.demo.step == 1 && first && self.settings.standin_keep_pieces && kept {
+            self.demo_check(true, "the switch is on and the red hat we wear is kept");
+            self.world.demo_take_off(DEMO_RED);
+            let off = !self.world.outfit_attachment_items().contains(&red);
+            self.demo_check(off, "and it is off us again");
+            self.standins.demo.step = 2;
+        } else if self.standins.demo.step == 2 && first {
+            let asking = self.standins.wardrobe.as_ref().is_some_and(|w| w.asked.is_some());
+            self.standins.demo.asked |= asking;
+            let as_before = has(DEMO_YELLOW) && has(DEMO_BLUE) && !has(DEMO_RED);
+            if self.standins.demo.asked && !self.standins.demo.stopped && self.standins.dress_like.is_none() && as_before {
+                self.standins.demo.stopped = true;
+                self.demo_check(true, "it asked about the piece never kept, and Stop took nothing off");
+                self.standin_menu_do(number, MenuAction::DressLike);
+            }
+            if has(DEMO_YELLOW) && has(DEMO_RED) && !has(DEMO_BLUE) {
+                let stopped = self.standins.demo.stopped;
+                self.demo_check(stopped, "asked before it dressed, and Stop was answered once");
+                let off = !self.world.outfit_attachment_items().contains(&red);
+                self.demo_check(off, "it wears the red hat from the kept pieces, which we do not wear");
+                finish = true;
+            }
+        } else if self.standins.demo.step == 1 && !first {
+            let ready = self.standins.wardrobe.as_ref().is_some_and(|w| {
+                w.rows
+                    .iter()
+                    .any(|r| r.name == "Demo apple-red evening" && matches!(r.row, pieces::Row::Ready { .. }))
+            });
+            if ready {
+                self.demo_check(kept, "after a restart the red hat is still kept, and its outfit ready");
+                self.standins.demo.step = 2;
+            }
+        } else if self.standins.demo.step == 2 && !first && !kept {
+            // (what we wear is kept again at once: the switch is still on)
+            self.demo_check(true, "Forget removed the kept red hat");
+            finish = true;
+        }
+        if !finish && waited > 420.0 {
+            if self.standins.demo.step < 2 {
+                log::info!("demo standins: not run (step {})", self.standins.demo.step);
+                self.standins.demo.step = DONE;
+                return;
+            }
+            self.demo_check(false, &format!("waited too long, {} pieces worn", worn.len()));
+            finish = true;
+        }
+        if finish {
+            self.standins.demo.step = DONE;
+            let verdict = if self.standins.demo.failures == 0 { "PASS" } else { "FAIL" };
+            log::info!("demo standins: {verdict} ({} failures)", self.standins.demo.failures);
+        }
+    }
+
     /// A looping motion that bends a finger, drops the jaw and moves a wrist
     /// out of its place: what Reset pose has to clear.
     fn standin_demo_grimace(&mut self) -> Uuid {
@@ -2590,6 +2910,10 @@ impl App {
         }
         if mode == "dress" || mode == "dress-restore" {
             self.standin_demo_dress(mode == "dress");
+            return;
+        }
+        if mode == "wardrobe" || mode == "wardrobe-restore" {
+            self.standin_demo_wardrobe(mode == "wardrobe");
             return;
         }
         let frame = self.frame_count;
