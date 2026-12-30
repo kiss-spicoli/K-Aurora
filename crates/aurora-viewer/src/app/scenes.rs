@@ -121,6 +121,17 @@ fn to_restore(waiting: &mut Option<Journey>, found: Result<Scene, Refusal>) -> R
     Ok(scene)
 }
 
+/// "Teleport" was pressed. While a teleport is under way the press is refused,
+/// and that one keeps its view. Else it is the newer wish here too: a view
+/// that still waits is given up, also when nothing then starts.
+fn newer_teleport(waiting: &mut Option<Journey>, under_way: bool, sim: &str) -> Result<(), Refusal> {
+    if under_way {
+        return Err(Refusal::busy(sim));
+    }
+    *waiting = None;
+    Ok(())
+}
+
 /// The grid the avatar is on, as a Scene records it; None until it is known.
 fn grid_here(world: &World, settings: &Settings) -> Option<String> {
     let grid = world.grid_of(world.main_region?);
@@ -416,10 +427,8 @@ impl App {
         }
         whereabouts(&self.world, &self.settings, scene)?;
         let scenes::Place { sim, at: [x, y, z] } = scene.place();
-        // the one under way goes on, with the view that waits for it
-        if self.world.teleporting || self.demo_tp_start.is_some() {
-            return Err(Refusal::busy(sim));
-        }
+        let under_way = self.world.teleporting || self.demo_tp_start.is_some();
+        newer_teleport(&mut self.scene_journey, under_way, sim)?;
         // (a change in Preferences first, as `user_teleport_allowed` does)
         self.rlva_sync_settings();
         if let Some(why) = held_in_place(&self.world, sim) {
@@ -1695,6 +1704,20 @@ mod tests {
         let mut journey = waiting();
         assert!(to_restore(&mut journey, Err(Refusal::gone())).is_err());
         assert!(journey.is_some());
+    }
+
+    #[test]
+    fn teleport_gives_up_the_view_that_waits_unless_one_is_under_way() {
+        let waiting = || Some(Journey::new(scenes::tests::scene("First")));
+        let sim = "Never Seen";
+        // after a landing, while the view waits for its camera's sim: this
+        // press may still be refused, and the camera then has to stay
+        let mut journey = waiting();
+        assert_eq!(newer_teleport(&mut journey, false, sim), Ok(()));
+        assert!(journey.is_none());
+        let mut journey = waiting();
+        assert_eq!(newer_teleport(&mut journey, true, sim), Err(Refusal::busy(sim)));
+        assert!(journey.is_some(), "the teleport under way keeps its view");
     }
 
     #[test]
