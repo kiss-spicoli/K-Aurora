@@ -364,6 +364,8 @@ impl App {
             Refusal::MeTwoFit => "two \"Me\" outfits fit".to_owned(),
             Refusal::ListUnread => "not ready: the Current Outfit folder is not read".to_owned(),
             Refusal::TooMuch => "too much for one stand-in".to_owned(),
+            Refusal::OutfitUnread => "not ready: that outfit is not read".to_owned(),
+            Refusal::NotKept => "not every piece of that outfit is kept".to_owned(),
             Refusal::Full => "no room for another stand-in".to_owned(),
             Refusal::NotHere => format!("stand-in n={n} is in another region"),
             Refusal::BadName => "bad name: one word, not a number".to_owned(),
