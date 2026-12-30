@@ -84,7 +84,7 @@ const ANSWER_WAIT: Duration = Duration::from_secs(120);
 pub(super) struct Journey {
     scene: Scene,
     /// When its teleport was asked for.
-    pub(super) begun: Instant,
+    begun: Instant,
     landed: Option<Instant>,
     /// Refused for the region's rating: since when the user is asked whether
     /// to go on.
