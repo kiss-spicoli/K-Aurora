@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// KStorm viewer sources (indra/, built on Firestorm):
+// KStorm viewer sources (indra/, built on AyaneStorm, itself built on Firestorm):
 //   newview/ksbands.cpp, newview/ksbands.h,
 //   newview/skins/default/xui/en/floater_ks_lighting_distance_bands.xml
 //     written by Kissmy Spicoli (KStorm); no copyright line
@@ -184,9 +184,11 @@ impl DistanceBands {
             || self.own != plain.own
     }
 
-    /// Back to the picture without distances; where the edges come from stays.
+    /// Back to the picture without distances, their colours ("Show the
+    /// distances") off; where the edges come from stays.
     pub fn reset_values(&mut self) {
         let plain = DistanceBands::default();
+        self.show = false;
         (self.exposure, self.tint, self.water, self.own, self.rays_exposure) =
             (plain.exposure, plain.tint, plain.water, plain.own, plain.rays_exposure);
     }

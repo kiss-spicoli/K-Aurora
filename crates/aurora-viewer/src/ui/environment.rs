@@ -746,6 +746,8 @@ impl EnvironmentUi {
                             if widgets::flat_button(ui, p, aurora_i18n::tr!("common-yes")).clicked() {
                                 self.confirm_reset = false;
                                 bands.reset_values();
+                                // back at "All": the distances' settings fold away
+                                self.distance_tab = 0;
                                 out = Some(EnvAction::Shared);
                             }
                             if widgets::flat_button(ui, p, aurora_i18n::tr!("common-no")).clicked() {
@@ -1500,6 +1502,90 @@ mod tests {
     }
 
     #[test]
+    fn a_confirmed_reset_leaves_the_distances_folded_away_at_all() {
+        let p = crate::theme::Theme::default().palette();
+        let ctx = egui::Context::default();
+        let mut eep = EnvSelector::default();
+        let mut window = EnvironmentUi::with_distance_tab(2);
+        let mut bands = DistanceBands {
+            show: true,
+            manual_edges: true,
+            ..DistanceBands::default()
+        };
+        bands.own[1].exposure = Some(-1.0);
+        let mut open = true;
+        let mut time = 0.0;
+        let mut frame = |window: &mut EnvironmentUi, bands: &mut DistanceBands, open: &mut bool, events: Vec<egui::Event>| {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                window.show_lighting(ui.ctx(), &p, &mut eep, bands, 256.0, None, open);
+            }))
+        };
+        for _ in 0..4 {
+            frame(&mut window, &mut bands, &mut open, Vec::new());
+        }
+        // to the foot of the window, where the large Reset is
+        let over = ctx
+            .memory(|m| m.area_rect(egui::Id::unique(LIGHTING_WINDOW)))
+            .expect("shown")
+            .center();
+        frame(&mut window, &mut bands, &mut open, vec![egui::Event::PointerMoved(over)]);
+        for label in [aurora_i18n::tr!("common-reset"), aurora_i18n::tr!("common-yes")] {
+            // (the question adds lines below the fold)
+            frame(
+                &mut window,
+                &mut bands,
+                &mut open,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -20000.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Default::default(),
+                }],
+            );
+            let mut out = frame(&mut window, &mut bands, &mut open, Vec::new());
+            for _ in 0..20 {
+                out = frame(&mut window, &mut bands, &mut open, Vec::new());
+            }
+            let pos = out
+                .shapes
+                .iter()
+                .filter_map(|s| text_rect(&s.shape, label))
+                .next_back()
+                .unwrap_or_else(|| panic!("no button {label}"))
+                .center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(&mut window, &mut bands, &mut open, vec![egui::Event::PointerMoved(pos)]);
+            frame(&mut window, &mut bands, &mut open, vec![button(true)]);
+            frame(&mut window, &mut bands, &mut open, vec![button(false)]);
+        }
+        assert!(!open && bands.exposure_of(1) == 0.0, "the Reset was confirmed");
+        assert!(!bands.show && !bands.active(), "the distances' colours are off");
+        assert!(bands.manual_edges);
+        // opened again: "All", with no distance's settings
+        open = true;
+        frame(&mut window, &mut bands, &mut open, Vec::new());
+        assert_eq!(window.distance_tab, 0);
+        assert!(!window.distance_tint_drawn(&ctx, true));
+        // after a restart: neither is saved
+        let saved: DistanceBands = serde_json::from_str(&serde_json::to_string(&bands).expect("written")).expect("read");
+        assert!(!saved.show);
+        assert_eq!(EnvironmentUi::default().distance_tab, 0);
+    }
+
+    #[test]
     fn the_distances_colour_the_view_only_while_their_window_is_up() {
         let ctx = egui::Context::default();
         let lighting = EnvironmentUi::with_distance_tab(2);
@@ -1562,16 +1648,17 @@ mod tests {
         }
     }
 
+    fn text_rect(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text_rect(s, label)),
+            _ => None,
+        }
+    }
+
     /// Clicks the `label` row of an open sky list showing `shown`: what the
     /// list returns.
     fn click_in_open_list(shown: Shown, shared_pickable: bool, label: &str) -> Option<ListPick> {
-        fn text_rect(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
-            match shape {
-                egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
-                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text_rect(s, label)),
-                _ => None,
-            }
-        }
         let theme = crate::theme::Theme::default();
         let p = theme.palette();
         let catalog = SettingsCatalog {

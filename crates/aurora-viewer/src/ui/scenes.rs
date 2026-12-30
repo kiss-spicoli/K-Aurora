@@ -134,6 +134,83 @@ impl ScenesUi {
         if self.exporting.is_none() {
             self.export_shown = None;
         }
+        // ticking Scenes for a test run, the window needs its height for them
+        if self.test_ask.is_none() {
+            action = self.saving(ui, p);
+        }
+        if let Some(ask) = &self.test_ask {
+            let picks = picked(entries, &ask.ticked);
+            ui.label(tr!("scenes-test-pick"));
+            crate::ui::scroll_area::ScrollArea::vertical()
+                .id_salt("test_picks")
+                .max_height(PICKS_HEIGHT)
+                .min_scrolled_height(PICKS_HEIGHT)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    for entry in &picks {
+                        ui.label(RichText::new(picked_line(&entry.scene, hidden)).size(11.5));
+                    }
+                });
+            let items: Vec<_> = picks
+                .iter()
+                .map(|e| crate::test_pictures::Item {
+                    file: e.file.clone(),
+                    region: e.scene.camera_specification.camera_location.sim.clone(),
+                })
+                .collect();
+            ui.label(tr!(
+                "scenes-test-plan",
+                scenes = picks.len(),
+                teleports = crate::test_pictures::teleports(&items, &ask.here),
+                pictures = picks.len() * 3,
+                folder = ask.folder.as_str()
+            ));
+            let (mut start, mut cancel) = (false, false);
+            ui.horizontal(|ui| {
+                start = ui
+                    .add_enabled(!picks.is_empty(), egui::Button::new(tr!("scenes-test-start")))
+                    .clicked();
+                cancel = ui.button(tr!("common-cancel")).clicked();
+            });
+            if start {
+                action = Some(Action::TestStart(items.into_iter().map(|i| i.file).collect()));
+            }
+            if start || cancel {
+                self.test_ask = None;
+            }
+        } else if ui.add_enabled(!entries.is_empty(), egui::Button::new(tr!("scenes-test"))).clicked() {
+            action = Some(Action::TestAsk);
+            self.replace = None;
+            self.renaming = None;
+            self.deleting = None;
+            self.exporting = None;
+        }
+        widgets::divider(ui, p);
+        if entries.is_empty() {
+            ui.label(RichText::new(tr!("scenes-empty")).color(p.muted));
+        }
+        crate::ui::scroll_area::ScrollArea::vertical()
+            .max_height(LIST_HEIGHT)
+            // never less for want of room: a list that takes what is free
+            // made a window taller than its room flip between two layouts
+            // every frame, and no click landed
+            .min_scrolled_height(LIST_HEIGHT)
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                for entry in entries {
+                    ui.push_id(&entry.file, |ui| {
+                        if let Some(done) = self.row(ui, p, entry, own, hidden) {
+                            action = Some(done);
+                        }
+                    });
+                }
+            });
+        action
+    }
+
+    /// The hint, and what saves a Scene or loads one from a file.
+    fn saving(&mut self, ui: &mut egui::Ui, p: &Palette) -> Option<Action> {
+        let mut action = None;
         ui.label(RichText::new(tr!("scenes-hint")).size(11.5).color(p.muted));
         let enter = ui
             .add(
@@ -171,64 +248,6 @@ impl ScenesUi {
         if ui.add_enabled(free, egui::Button::new(tr!("scenes-from-file"))).clicked() {
             action = Some(Action::Import);
         }
-        if let Some(ask) = &self.test_ask {
-            let picks = picked(entries, &ask.ticked);
-            ui.label(tr!("scenes-test-pick"));
-            crate::ui::scroll_area::ScrollArea::vertical()
-                .id_salt("test_picks")
-                .max_height(PICKS_HEIGHT)
-                .auto_shrink([false, true])
-                .show(ui, |ui| {
-                    for entry in &picks {
-                        ui.label(RichText::new(picked_line(&entry.scene, hidden)).size(11.5));
-                    }
-                });
-            let items: Vec<_> = picks
-                .iter()
-                .map(|e| crate::test_pictures::Item {
-                    file: e.file.clone(),
-                    region: e.scene.camera_specification.camera_location.sim.clone(),
-                })
-                .collect();
-            ui.label(tr!(
-                "scenes-test-plan",
-                scenes = picks.len(),
-                teleports = crate::test_pictures::teleports(&items, &ask.here),
-                pictures = picks.len() * 3,
-                folder = ask.folder.as_str()
-            ));
-            let (mut start, mut cancel) = (false, false);
-            ui.horizontal(|ui| {
-                start = ui
-                    .add_enabled(!picks.is_empty(), egui::Button::new(tr!("scenes-test-start")))
-                    .clicked();
-                cancel = ui.button(tr!("common-cancel")).clicked();
-            });
-            if start {
-                action = Some(Action::TestStart(items.into_iter().map(|i| i.file).collect()));
-            }
-            if start || cancel {
-                self.test_ask = None;
-            }
-        } else if ui.add_enabled(!entries.is_empty(), egui::Button::new(tr!("scenes-test"))).clicked() {
-            action = Some(Action::TestAsk);
-        }
-        widgets::divider(ui, p);
-        if entries.is_empty() {
-            ui.label(RichText::new(tr!("scenes-empty")).color(p.muted));
-        }
-        crate::ui::scroll_area::ScrollArea::vertical()
-            .max_height(LIST_HEIGHT)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                for entry in entries {
-                    ui.push_id(&entry.file, |ui| {
-                        if let Some(done) = self.row(ui, p, entry, own, hidden) {
-                            action = Some(done);
-                        }
-                    });
-                }
-            });
         action
     }
 
@@ -262,6 +281,10 @@ impl ScenesUi {
                     .size(11.5)
                     .color(p.muted),
             );
+        }
+        if self.test_ask.is_some() {
+            widgets::divider(ui, p);
+            return action;
         }
         ui.horizontal_wrapped(|ui| {
             if let Some((file, name)) = &mut self.renaming
@@ -407,5 +430,89 @@ mod tests {
         avatar.sim = "Elsewhere else".to_owned();
         scene.local_only_content.me_avatar = Some(avatar);
         assert_eq!(scene.avatar_place(), None);
+    }
+
+    /// The window's rects, and whether its whole body scrolled, over ten
+    /// frames at rest, on a screen `height` points
+    /// high, with eight Scenes saved; `picking`: in the test run's mode.
+    fn at_rest(height: f32, picking: bool) -> (Vec<(egui::Rect, bool)>, egui::Rect) {
+        let entries: Vec<Entry> = ["a", "b", "c", "d", "e", "f", "g", "h"]
+            .iter()
+            .map(|name| Entry {
+                file: (*name).to_owned(),
+                scene: crate::scenes::tests::scene(name),
+            })
+            .collect();
+        let mut ui = ScenesUi::default();
+        if picking {
+            let mut ask = TestAsk::new("Home".to_owned(), "C:/pictures/test".to_owned());
+            ask.ticked.extend(entries.iter().map(|e| e.file.clone()));
+            ui.test_ask = Some(ask);
+        }
+        let p = crate::theme::Theme::default().palette();
+        let ctx = egui::Context::default();
+        // the app's own spacing and text sizes
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, height));
+        // with the island bars the windows are laid out between them and may
+        // be moved over the whole screen
+        let room = egui::Rect::from_min_max(Pos2::new(0.0, 67.0), Pos2::new(1280.0, height - 55.0));
+        crate::ui::layout::set_work_area(&ctx, room);
+        crate::ui::layout::set_move_area(&ctx, screen);
+        let mut rects = Vec::new();
+        for frame in 0..30 {
+            let mut open = true;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |root| {
+                ui.show(root.ctx(), &p, &mut open, &entries, 128.0, &|_| false);
+            });
+            // no renderer takes the font atlas here
+            output.textures_delta.clear();
+            if frame >= 20 {
+                let id = egui::Id::unique(WINDOW);
+                let scrolls = ctx.data(|d| d.get_temp::<bool>(id.with("body_scrolls"))).unwrap_or(false);
+                rects.push((ctx.memory(|m| m.area_rect(id)).expect("shown"), scrolls));
+            }
+        }
+        (rects, crate::ui::layout::work_area(&ctx))
+    }
+
+    /// A list that takes its height from what is free made the window flip
+    /// between two layouts every frame once it was taller than its room, and
+    /// no click landed.
+    #[test]
+    fn the_window_holds_still_however_low_the_viewer() {
+        let mut moving = Vec::new();
+        for picking in [false, true] {
+            for height in (420..=900).step_by(10) {
+                let (rects, room) = at_rest(height as f32, picking);
+                let first = rects[0];
+                if rects.iter().any(|r| *r != first) || first.0.height() > room.height() + 0.5 {
+                    moving.push((
+                        picking,
+                        height,
+                        first.0.height(),
+                        room.height(),
+                        rects.iter().filter(|r| r.1).count(),
+                    ));
+                }
+            }
+        }
+        assert!(moving.is_empty(), "(picking, screen, window, room, frames scrolled): {moving:?}");
+    }
+
+    /// While Scenes are ticked for a test run, the whole window fits a
+    /// 1920x1080 viewer at 150 % without scrolling as a whole.
+    #[test]
+    fn the_test_mode_fits_a_full_screen() {
+        let (rects, room) = at_rest(720.0, true);
+        assert!(
+            !rects[0].1 && rects[0].0.height() < room.height() - 20.0,
+            "{:?} in {room:?}",
+            rects[0]
+        );
     }
 }

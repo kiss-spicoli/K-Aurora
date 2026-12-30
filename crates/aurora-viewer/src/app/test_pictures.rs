@@ -138,7 +138,7 @@ impl App {
     /// Where a run would start from and write to.
     pub(super) fn test_run_ask(&self) -> TestAsk {
         let folder = crate::settings::account_dir(&self.world.agent_id).join(FOLDER);
-        TestAsk::new(self.world.region_name(), folder.display().to_string())
+        TestAsk::new(self.world.region_name(), crate::cache_location::display(&folder))
     }
 
     pub(super) fn test_run_on(&self) -> bool {
@@ -599,7 +599,7 @@ impl App {
         {
             region.name = name;
         }
-        let folder = active.folder.display().to_string();
+        let folder = crate::cache_location::display(&active.folder);
         let (last, text) = match end {
             End::Done => ("Done.", tr!("scenes-test-done", folder = folder)),
             End::Failing => ("Ended: two Scenes in a row failed.", tr!("scenes-test-failing", folder = folder)),
