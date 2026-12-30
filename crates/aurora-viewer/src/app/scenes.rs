@@ -113,22 +113,30 @@ fn held_in_place(world: &World, sim: &str) -> Option<Refusal> {
 }
 
 /// The Scene "Restore" was pressed for, as found in the list. The press is the
-/// newer wish: a view that still waits, for its teleport's landing or for its
-/// camera's sim, is given up, or it would move the camera later.
+/// newer wish: a view that still waits for another Scene, on its teleport or on
+/// its camera's sim, is given up, or it would move the camera later. One that
+/// waits for this very Scene goes on: it is what is asked again.
 fn to_restore(waiting: &mut Option<Journey>, found: Result<Scene, Refusal>) -> Result<Scene, Refusal> {
     let scene = found?;
-    *waiting = None;
+    waiting.take_if(|journey| journey.scene != scene);
     Ok(scene)
 }
 
+/// A view whose teleport has landed and that still waits, for the camera's sim.
+/// One on its way, or whose sim's rating the user is asked about, stays.
+fn give_up_landed(waiting: &mut Option<Journey>) {
+    waiting.take_if(|journey| journey.landed.is_some());
+}
+
 /// "Teleport" was pressed. While a teleport is under way the press is refused,
-/// and that one keeps its view. Else it is the newer wish here too: a view
-/// that still waits is given up, also when nothing then starts.
+/// and that one keeps its view. Else it is the newer wish here too: a landed
+/// view that still waits is given up, also when nothing then starts. (One that
+/// does start gives up every earlier view, `App::begin_teleport`.)
 fn newer_teleport(waiting: &mut Option<Journey>, under_way: bool, sim: &str) -> Result<(), Refusal> {
     if under_way {
         return Err(Refusal::busy(sim));
     }
-    *waiting = None;
+    give_up_landed(waiting);
     Ok(())
 }
 
@@ -387,6 +395,8 @@ impl App {
         // up too)
         let scene = to_restore(&mut self.scene_journey, found)?;
         self.show_scene(&scene)?;
+        // it is shown: a landed wait for it would only show it once more
+        give_up_landed(&mut self.scene_journey);
         log::info!("scenes: restored {file}");
         Ok(())
     }
@@ -1700,6 +1710,10 @@ mod tests {
         let mut journey = waiting();
         assert!(to_restore(&mut journey, Ok(scenes::tests::scene("Second"))).is_ok());
         assert!(journey.is_none());
+        // the very Scene that waits: its view is what was asked, again
+        let mut journey = waiting();
+        assert!(to_restore(&mut journey, Ok(scenes::tests::scene("First"))).is_ok());
+        assert!(journey.is_some(), "it goes on waiting");
         // a Scene that is gone changes nothing
         let mut journey = waiting();
         assert!(to_restore(&mut journey, Err(Refusal::gone())).is_err());
@@ -1709,15 +1723,26 @@ mod tests {
     #[test]
     fn teleport_gives_up_the_view_that_waits_unless_one_is_under_way() {
         let waiting = || Some(Journey::new(scenes::tests::scene("First")));
+        let landed = || {
+            waiting().map(|mut journey| {
+                journey.landed = Some(Instant::now());
+                journey
+            })
+        };
         let sim = "Never Seen";
         // after a landing, while the view waits for its camera's sim: this
         // press may still be refused, and the camera then has to stay
-        let mut journey = waiting();
+        let mut journey = landed();
         assert_eq!(newer_teleport(&mut journey, false, sim), Ok(()));
         assert!(journey.is_none());
-        let mut journey = waiting();
+        let mut journey = landed();
         assert_eq!(newer_teleport(&mut journey, true, sim), Err(Refusal::busy(sim)));
         assert!(journey.is_some(), "the teleport under way keeps its view");
+        // not landed: the user is still asked about the region's rating, and
+        // a yes has to bring the view
+        let mut journey = waiting();
+        assert_eq!(newer_teleport(&mut journey, false, sim), Ok(()));
+        assert!(journey.is_some(), "its question is still open");
     }
 
     #[test]
