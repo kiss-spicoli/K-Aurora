@@ -1032,8 +1032,12 @@ fn slider_in(
     moved.changed()
 }
 
+// (for the tests of My Lights)
 #[cfg(test)]
-pub(crate) mod tests {
+pub(crate) use tests::{ASSET, COPY, ITEM, studio};
+
+#[cfg(test)]
+mod tests {
     use super::*;
 
     /// The photo mode in the world, our avatar at the subject, facing east.
