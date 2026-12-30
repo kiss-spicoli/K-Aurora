@@ -16309,8 +16309,8 @@ impl App {
             sky_zenith: env.zenith,
             sky_horizon: env.horizon,
             ground_color: env.ground,
-            ambient_gain,
-            // (not on the classic skies, as the sun gain)
+            // (neither on the classic skies, as the sun gain)
+            ambient_gain: if env.sky.no_post { 1.0 } else { ambient_gain },
             reflection_gain: if env.sky.no_post { 1.0 } else { reflection_gain },
             fog_color: env.fog_color,
             fog_density: env.fog_density,

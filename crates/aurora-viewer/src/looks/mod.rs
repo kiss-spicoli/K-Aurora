@@ -712,6 +712,21 @@ mod tests {
     }
 
     #[test]
+    fn a_gain_from_the_file_is_held_at_loading() {
+        let settings = crate::settings::Settings {
+            sun_gain: f32::NAN,
+            ambient_gain: -2.0,
+            reflection_gain: 40.0,
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(
+            [settings.sun_gain, settings.ambient_gain, settings.reflection_gain],
+            [1.0, 0.0, 3.0]
+        );
+    }
+
+    #[test]
     fn contrast_is_zero_at_equal_gains() {
         assert_eq!(contrast_stops(1.0, 1.0), Some(0.0));
         assert_eq!(contrast_stops(2.0, 0.5), Some(2.0));
