@@ -32,6 +32,11 @@ fn main() {
             for symbol in ["NvOptimusEnablement", "AmdPowerXpressRequestHighPerformance"] {
                 println!("cargo:rustc-link-arg-bin=aurora-viewer=/EXPORT:{symbol},DATA");
             }
+            // The main thread's stack, 1 MB by default: `App::new` and what it
+            // calls need as much, and the viewer ended at its start with "thread
+            // 'main' has overflowed its stack". 8 MB, as Linux and macOS give it;
+            // only what is used takes memory.
+            println!("cargo:rustc-link-arg-bin=aurora-viewer=/STACK:8388608");
         }
     }
 }
