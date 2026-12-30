@@ -2705,6 +2705,13 @@ pub(super) mod tests {
         }
     }
 
+    fn own_water() -> WaterFrame {
+        WaterFrame {
+            wave1: glam::Vec2::ZERO,
+            ..WaterFrame::default()
+        }
+    }
+
     #[test]
     fn switching_the_reference_off_leaves_a_sky_made_over_midday() {
         // even by a way the lock does not know (`rlva_local_sky` asks nothing)
@@ -2741,8 +2748,11 @@ pub(super) mod tests {
     fn a_time_of_day_under_the_reference_is_refused_and_loses_no_sky() {
         let (mut sel, mut s, mut panels) = (region_selector(), crate::settings::Settings::default(), 0);
         sel.apply_local_sky(own_sky(), SourceRights::Flags(0));
+        sel.apply_local_water(own_water(), SourceRights::Flags(0));
         tod_frame(&mut sel, &mut s, &mut panels);
         assert!(sel.take_local_dirty());
+        // the sky and water as they are written to disk
+        let mine = sel.parcel_form();
         switch_reference(&mut sel, &mut s, &mut panels, true);
         panels = 2;
         tod_frame(&mut sel, &mut s, &mut panels);
@@ -2752,6 +2762,7 @@ pub(super) mod tests {
         assert_eq!(s.to_saved().time_of_day, 0);
         switch_reference(&mut sel, &mut s, &mut panels, false);
         assert_eq!(sel.personal_sky(), Some(own_sky()));
+        assert_eq!(sel.parcel_form(), mine, "the water too");
         assert!(!sel.take_reference_refused(), "the switch itself changes nothing");
     }
 
@@ -2762,6 +2773,8 @@ pub(super) mod tests {
             sun: Some(glam::Quat::IDENTITY),
             ..Default::default()
         };
+        // for the ways that say whether they were carried out
+        let done = std::cell::Cell::new(false);
         let ways: [(&str, &dyn Fn(&mut EnvSelector)); 13] = [
             ("shared", &|e| e.user_clear_local()),
             ("pick", &|e| e.request_local(SKY, SettingsKind::Sky)),
@@ -2771,26 +2784,44 @@ pub(super) mod tests {
                 e.apply_local_water(WaterFrame::default(), SourceRights::Flags(0))
             }),
             ("editor day", &|e| e.apply_local_day(day())),
-            ("look", &|e| assert!(!e.apply_look_sky(SkyFrame::default()))),
+            ("look", &|e| done.set(e.apply_look_sky(SkyFrame::default()))),
             ("preset", &|e| e.set_time_of_day(4)),
             ("lighting opens", &|e| e.capture_personal()),
-            ("lighting edits", &|e| assert!(!e.edit_personal(|_| true))),
+            ("lighting edits", &|e| done.set(e.edit_personal(|_| true))),
             ("photo light", &|e| e.set_photo(choice)),
-            ("keep light", &|e| assert!(!e.keep_photo())),
+            ("keep light", &|e| done.set(e.keep_photo())),
             ("camera preset", &|e| e.apply_saved(&Llsd::Undef)),
         ];
+        // every way is tried before the test fails, so it names each one
+        let mut wrong = Vec::new();
         for (name, way) in ways {
-            let mut sel = region_selector();
-            sel.apply_local_sky(own_sky(), SourceRights::Flags(0));
-            sel.take_local_dirty();
-            sel.reference_held = true;
-            let before = (sel.local_stamp(), sel.personal_sky());
-            way(&mut sel);
-            assert!(sel.take_reference_refused(), "{name}: no notice");
-            assert_eq!((sel.local_stamp(), sel.personal_sky()), before, "{name}");
-            assert!(!sel.take_local_dirty() && !sel.local_loading(), "{name}");
-            assert!(sel.photo_choice().is_empty(), "{name}");
+            // with a sky and water of the user's own, and with none
+            for own in [true, false] {
+                let mut sel = region_selector();
+                if own {
+                    sel.apply_local_sky(own_sky(), SourceRights::Flags(0));
+                    sel.apply_local_water(own_water(), SourceRights::Flags(0));
+                }
+                if name == "keep light" {
+                    // a light chosen before the Reference was switched on
+                    sel.set_photo(choice);
+                }
+                sel.take_local_dirty();
+                sel.reference_held = true;
+                // `parcel_form`: what would be written to disk
+                let before = (sel.parcel_form(), sel.local_stamp(), sel.photo_choice());
+                done.set(false);
+                way(&mut sel);
+                let after = (sel.parcel_form(), sel.local_stamp(), sel.photo_choice());
+                if done.get() || after != before || sel.take_local_dirty() || sel.local_loading() {
+                    wrong.push(format!("{name}, own sky {own}: changed"));
+                }
+                if !sel.take_reference_refused() {
+                    wrong.push(format!("{name}, own sky {own}: no notice"));
+                }
+            }
         }
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 
     #[test]

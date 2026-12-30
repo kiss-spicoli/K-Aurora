@@ -581,12 +581,15 @@ mod tests {
         // loading one of these does nothing: the Reference stays on, and what
         // would be written is what it was
         let saved = read(&s.to_saved());
+        let mut loaded = Vec::new();
         for name in ["Other", "Sky"] {
-            apply(&mut s, name);
-            assert!(reference_on(&s), "{name}");
-            assert_eq!(read(&s.to_saved()), saved, "{name}");
-            assert!(s.look_undo.is_none(), "{name}");
+            let mut t = s.clone();
+            apply(&mut t, name);
+            if !reference_on(&t) || read(&t.to_saved()) != saved || t.look_undo.is_some() {
+                loaded.push(name);
+            }
         }
+        assert!(loaded.is_empty(), "{loaded:?}");
         // one that brings none switches the Reference off, as ever
         apply(&mut s, "Same");
         assert!(!reference_on(&s));
