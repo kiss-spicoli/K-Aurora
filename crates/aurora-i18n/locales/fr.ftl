@@ -10345,6 +10345,7 @@ lighting-reflection-gain-help = L'eau, les flaques, la glace et l'eau sur le sol
 lighting-contrast = Éclairé contre ombré : { $stops } IL
 lighting-reset-balance = Réinitialiser l'équilibre
 lighting-reset-also-balance = Remet aussi l'équilibre de la lumière à 1.
+distance-bands-reset-also = Rétablit aussi les réglages des distances et éteint leurs couleurs.
 common-personal-lighting = Éclairage personnel…
 ui-options-listen = Écouter
 ui-audio-listen-to-parcel-music = Écouter la musique de la parcelle

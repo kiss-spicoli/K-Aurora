@@ -10334,6 +10334,7 @@ lighting-reflection-gain-help = Water, puddles, ice and the water on wet ground 
 lighting-contrast = Lit against shadowed: { $stops } stops
 lighting-reset-balance = Reset balance
 lighting-reset-also-balance = Also sets the light balance back to 1.
+distance-bands-reset-also = Also sets the distances back and switches their colors off.
 common-personal-lighting = Personal lighting…
 ui-options-listen = Listen
 ui-audio-listen-to-parcel-music = Listen to parcel music

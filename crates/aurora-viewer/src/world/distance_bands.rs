@@ -185,9 +185,11 @@ impl DistanceBands {
             || self.own != plain.own
     }
 
-    /// Back to the picture without distances; where the edges come from stays.
+    /// Back to the picture without distances, their colours ("Show the
+    /// distances") off; where the edges come from stays.
     pub fn reset_values(&mut self) {
         let plain = DistanceBands::default();
+        self.show = false;
         (self.exposure, self.tint, self.water, self.own, self.rays_exposure) =
             (plain.exposure, plain.tint, plain.water, plain.own, plain.rays_exposure);
     }

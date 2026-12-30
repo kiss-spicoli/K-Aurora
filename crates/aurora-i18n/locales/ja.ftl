@@ -10197,6 +10197,7 @@ lighting-reflection-gain-help = 水、水たまり、氷、濡れた地面や濡
 lighting-contrast = 日向と日陰の差: { $stops } 段
 lighting-reset-balance = バランスをリセット
 lighting-reset-also-balance = 光のバランスも 1 に戻します。
+distance-bands-reset-also = 距離の設定も元に戻し、色分けを消します。
 common-personal-lighting = 個人的な光源…
 ui-options-listen = 聞く
 ui-audio-listen-to-parcel-music = 区画の音楽を聞く
