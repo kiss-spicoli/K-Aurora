@@ -140,7 +140,9 @@ impl App {
     /// OpenSim's `/RESTART_X_…` (attempt_standard_notification,
     /// process_alert_core).
     pub(super) fn on_region_restart(&mut self, notice: Notice) {
-        self.test_run_stop();
+        // as the user's Stop: the run's own teleport under way is given up,
+        // or said to arrive still
+        self.test_run_user_stop();
         let sound = if notice.opensim {
             UiSound::RestartOpenSim
         } else {

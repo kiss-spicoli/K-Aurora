@@ -18652,13 +18652,31 @@ scenes-refused-name = シーンには名前が必要です。
 scenes-to-file = ファイルに保存…
 scenes-from-file = ファイルから読み込む…
 scenes-test = テスト写真を撮る
-scenes-test-plan = シーン { $scenes } 件、テレポート { $teleports } 回、写真 { $pictures } 枚。保存先: { $folder }。アバターは最後の場所に残ります。
+scenes-test-plan = シーン { $scenes } 件、テレポート { $teleports } 回、写真 { $pictures } 枚。保存先: { $folder }。
+scenes-test-plan-each = 各シーンで3枚撮影します: 校正基準 オフ、オン、オフ。
+scenes-test-plan-avatar =
+    { $teleports ->
+        [0] アバターは移動しません。
+        *[other] アバターは最後の場所に残ります。それが別のリージョンの場合、カメラはアバターが到着した向きになります。
+    }
 scenes-test-start = 開始
-scenes-test-running = テスト実行中: カメラとアバターが移動します。シーン { $scene } / { $scenes }。
+scenes-test-running =
+    { $teleports ->
+        [0] テスト実行中: カメラが移動します。シーン { $scene } / { $scenes }。
+        *[other] テスト実行中: カメラとアバターが移動します。シーン { $scene } / { $scenes }。
+    }
 scenes-test-stop = 停止
-scenes-test-done = テストが完了しました。写真は { $folder } にあります。
-scenes-test-stopped = テストを停止しました。撮影した写真は { $folder } にあります。
-scenes-test-failing = シーンが2件続けて失敗したため、テストを終了しました。撮影した写真は { $folder } にあります。
+scenes-test-done = テストが完了しました。
+scenes-test-stopped = テストを停止しました。
+scenes-test-failing = シーンが2件続けて失敗したため、テストを終了しました。
+scenes-test-count =
+    { $state ->
+        [all] 写真 { $total } 枚すべてが { $folder } にあります。
+        [none] 写真 { $total } 枚のうち { $folder } にあるものはありません。
+        *[some] 写真 { $total } 枚のうち { $written } 枚が { $folder } にあります。残りはありません。
+    }
+scenes-test-write-failed = 写真を書き込めませんでした: { $error }
+scenes-test-log-failed = run.txt を書き込めませんでした: { $error }
 scenes-test-not-started = テストを開始できませんでした: { $error }
 scenes-test-busy = 今はテストを開始できません。
 scenes-test-grid = このシーンは別のグリッドにあります。

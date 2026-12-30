@@ -23,7 +23,7 @@ const LIST_ROW: f32 = 100.0;
 /// The window's frame below its body.
 const BELOW_BODY: f32 = 16.0;
 /// A viewer lower than this between its bars opens the window at their top.
-const LOW_ROOM: f32 = 400.0;
+const LOW_ROOM: f32 = 520.0;
 
 #[derive(Default)]
 pub struct ScenesUi {
@@ -54,6 +54,9 @@ pub struct ScenesUi {
     /// The Scene list's height as last drawn.
     #[cfg(test)]
     list_shown: f32,
+    /// The rows of it that were seen whole.
+    #[cfg(test)]
+    rows_seen: usize,
 }
 
 /// A test run not started yet.
@@ -187,13 +190,17 @@ impl ScenesUi {
                     region: e.scene.camera_specification.camera_location.sim.clone(),
                 })
                 .collect();
-            ui.label(tr!(
+            let teleports = crate::test_pictures::teleports(&items, &ask.here);
+            let plan = tr!(
                 "scenes-test-plan",
                 scenes = picks.len(),
-                teleports = crate::test_pictures::teleports(&items, &ask.here),
+                teleports = teleports,
                 pictures = picks.len() * 3,
                 folder = ask.folder.as_str()
-            ));
+            );
+            let each = tr!("scenes-test-plan-each");
+            let avatar = tr!("scenes-test-plan-avatar", teleports = teleports);
+            ui.label(format!("{plan} {each} {avatar}"));
             let (mut start, mut cancel) = (false, false);
             ui.horizontal(|ui| {
                 start = ui
@@ -218,6 +225,10 @@ impl ScenesUi {
         if entries.is_empty() {
             ui.label(RichText::new(tr!("scenes-empty")).color(p.muted));
         }
+        #[cfg(test)]
+        {
+            self.rows_seen = 0;
+        }
         let shown = crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(list_height)
             // not what is free now (a window taller than its room then
@@ -227,11 +238,15 @@ impl ScenesUi {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for entry in entries {
-                    ui.push_id(&entry.file, |ui| {
+                    let _row = ui.push_id(&entry.file, |ui| {
                         if let Some(done) = self.row(ui, p, entry, own, hidden) {
                             action = Some(done);
                         }
                     });
+                    #[cfg(test)]
+                    if ui.clip_rect().contains_rect(_row.response.rect) {
+                        self.rows_seen += 1;
+                    }
                 }
             });
         lists += shown.inner_rect.height();
@@ -483,7 +498,7 @@ mod tests {
         assert_eq!(scene.avatar_place(), None);
     }
 
-    type Shown = (Vec<(egui::Rect, bool)>, f32);
+    type Shown = (Vec<(egui::Rect, bool)>, (f32, usize));
 
     /// The window's rects, and whether its whole body scrolled, over ten
     /// frames at rest, and the Scene list's height then, for each of `steps`
@@ -536,7 +551,7 @@ mod tests {
                     rects.push((ctx.memory(|m| m.area_rect(id)).expect("shown"), scrolls));
                 }
             }
-            shown.push((rects, ui.list_shown));
+            shown.push((rects, (ui.list_shown, ui.rows_seen)));
         }
         (shown, crate::ui::layout::work_area(&ctx))
     }
@@ -561,16 +576,17 @@ mod tests {
             r"C:\Users\Somebody Longname\AppData\Roaming\Aurora Viewer\accounts\00000000-0000-0000-0000-000000000000\test-pictures";
         let steps = [None, Some(0), Some(1), Some(2), Some(4), Some(12), None];
         let mut out = Vec::new();
-        for (width, height) in [(1280.0, 720.0), (1280.0, 560.0), (853.0, 480.0)] {
+        // (800x560 points is the smallest window the viewer allows)
+        for (width, height) in [(1280.0, 720.0), (1280.0, 560.0), (853.0, 560.0)] {
             let mut ways = vec![steps.to_vec()];
             ways.extend(steps.iter().map(|step| vec![*step]));
             for way in ways {
                 let (shown, room) = shown_steps(width, height, 12, &way, folder);
-                for (ticked, (rects, list)) in way.iter().zip(shown) {
+                for (ticked, (rects, (list, rows))) in way.iter().zip(shown) {
                     let (rect, scrolls) = rects[0];
                     let still = rects.iter().all(|r| *r == rects[0]);
                     let inside = rect.top() >= room.top() - 0.5 && rect.bottom() <= room.bottom() + 0.5;
-                    if !still || scrolls || !inside || list < 84.0 {
+                    if !still || scrolls || !inside || list < 84.0 || rows == 0 {
                         out.push((
                             height,
                             way.len(),
@@ -581,6 +597,7 @@ mod tests {
                             rect.bottom(),
                             room.bottom(),
                             list,
+                            rows,
                         ));
                     }
                 }
@@ -588,7 +605,7 @@ mod tests {
         }
         assert!(
             out.is_empty(),
-            "(screen, steps, ticked, still, scrolls, top, bottom, room's bottom, list): {out:#?}"
+            "(screen, steps, ticked, still, scrolls, top, bottom, room's bottom, list, whole rows): {out:#?}"
         );
     }
 

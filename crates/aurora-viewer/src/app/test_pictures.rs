@@ -16,7 +16,7 @@ use crate::world::teleport_cancel::Cancelled;
 use aurora_i18n::tr;
 use aurora_render::Renderer;
 use glam::Vec3;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 /// The folder of the pictures, in the account's.
@@ -100,6 +100,12 @@ struct Active {
     teleported: bool,
     /// Stop could not be sure the last teleport will not arrive.
     may_arrive: bool,
+    /// How many teleports the plan counted at Start.
+    teleports: usize,
+    /// Pictures saved to the folder.
+    written: usize,
+    /// Why the last picture that could not be saved was not.
+    write_error: Option<String>,
     /// The region the camera kept is placed in.
     region: Option<aurora_net::RegionHandle>,
     /// The Reference was on at Start.
@@ -123,6 +129,8 @@ struct Picture {
     staged: bool,
     asked: bool,
     saved: Option<bool>,
+    /// run.txt's line, said once the file is there.
+    line: String,
 }
 
 fn file_name(scene: usize, shot: Shot, name: &str) -> String {
@@ -178,7 +186,8 @@ impl App {
         let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string();
         let folder = crate::settings::account_dir(&self.world.agent_id).join(FOLDER).join(&stamp);
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        let items = files.iter().zip(&scenes).map(|(file, scene)| item(file, scene)).collect();
+        let items: Vec<Item> = files.iter().zip(&scenes).map(|(file, scene)| item(file, scene)).collect();
+        let teleports = crate::test_pictures::teleports(&items, &self.world.region_name());
         let demo_home = self
             .demo
             .then_some(self.world.main_region)
@@ -204,6 +213,9 @@ impl App {
             environment_touched: false,
             teleported: false,
             may_arrive: false,
+            teleports,
+            written: 0,
+            write_error: None,
             loading: String::new(),
             picture: None,
             landing: None,
@@ -422,15 +434,23 @@ impl App {
             picture.asked = false;
             return;
         }
-        picture.saved = Some(
-            match image::save_buffer(&picture.path, &pixels, w, h, image::ExtendedColorType::Rgba8) {
-                Ok(()) => true,
-                Err(e) => {
-                    log::warn!("test run: picture not saved: {e}");
-                    false
-                }
-            },
-        );
+        let saved = save_picture(&picture.path, &pixels, w, h);
+        picture.saved = Some(saved.is_ok());
+        let line = std::mem::take(&mut picture.line);
+        let Some(active) = self.test_pictures.run.as_mut() else {
+            return;
+        };
+        match saved {
+            Ok(()) => {
+                active.written += 1;
+                active.log.push(line);
+            }
+            Err(e) => {
+                log::warn!("test run: picture not saved: {e}");
+                active.log.push(format!("{line}: not written, {e}"));
+                active.write_error = Some(e);
+            }
+        }
     }
 
     fn test_run_obey(&mut self, mut active: Box<Active>, acts: Vec<Do>) {
@@ -460,8 +480,9 @@ impl App {
                     }
                     let name = &active.scenes[scene].name;
                     let file = file_name(scene, shot, name);
-                    active.log.push(format!("{}. {name}: {file}, exposure {exposure:.3}", scene + 1));
+                    let line = format!("{}. {name}: {file}, exposure {exposure:.3}", scene + 1);
                     active.picture = Some(Picture {
+                        line,
                         path: active.folder.join(file),
                         staged: false,
                         asked: false,
@@ -599,25 +620,31 @@ impl App {
         {
             region.name = name;
         }
-        let folder = crate::cache_location::display(&active.folder);
-        let (last, text) = match end {
-            End::Done => ("Done.", tr!("scenes-test-done", folder = folder)),
-            End::Failing => ("Ended: two Scenes in a row failed.", tr!("scenes-test-failing", folder = folder)),
-            End::Stopped => ("Stopped.", tr!("scenes-test-stopped", folder = folder)),
+        let last = match end {
+            End::Done => "Done.",
+            End::Failing => "Ended: two Scenes in a row failed.",
+            End::Stopped => "Stopped.",
         };
-        let mut text = text;
-        if active.may_arrive {
-            text = format!("{text} {}", tr!("scenes-test-may-arrive"));
-        }
-        if active.teleported {
-            text = format!("{text} {}", tr!("scenes-test-view"));
-        }
         active.log.push(last.to_owned());
         let file = active.folder.join("run.txt");
-        if let Err(e) = crate::atomic_file::write(&file, (active.log.join("\n") + "\n").as_bytes()) {
+        let log_error = crate::atomic_file::write(&file, (active.log.join("\n") + "\n").as_bytes())
+            .err()
+            .map(|e| e.to_string());
+        if let Some(e) = &log_error {
             log::warn!("test run: run.txt not written: {e}");
         }
         log::info!("test run: {last}");
+        let text = end_text(&Ended {
+            end,
+            written: active.written,
+            total: active.run.items().len() * 3,
+            folder: &crate::cache_location::display(&active.folder),
+            write_error: active.write_error.as_deref(),
+            log_error: log_error.as_deref(),
+            may_arrive: active.may_arrive,
+            // (in the region of the start the camera kept is given back)
+            view_turned: active.teleported && self.world.main_region != active.region,
+        });
         self.scene_message(text);
     }
 
@@ -628,10 +655,71 @@ impl App {
         };
         let scenes = active.run.items().len();
         let scene = (active.run.scene() + 1).min(scenes);
-        if run_sign(ctx, p, tr!("scenes-test-running", scene = scene, scenes = scenes)) {
+        let text = tr!("scenes-test-running", teleports = active.teleports, scene = scene, scenes = scenes);
+        if run_sign(ctx, p, text.to_owned()) {
             self.test_run_user_stop();
         }
     }
+}
+
+/// Save one picture. A file half written is not left behind.
+fn save_picture(path: &Path, pixels: &[u8], w: u32, h: u32) -> Result<(), String> {
+    image::save_buffer(path, pixels, w, h, image::ExtendedColorType::Rgba8).map_err(|e| {
+        // (none there: nothing to take away)
+        let _ = std::fs::remove_file(path);
+        e.to_string()
+    })
+}
+
+/// What the end of a run has to tell.
+struct Ended<'a> {
+    end: End,
+    written: usize,
+    total: usize,
+    folder: &'a str,
+    write_error: Option<&'a str>,
+    log_error: Option<&'a str>,
+    may_arrive: bool,
+    view_turned: bool,
+}
+
+/// The message at the end of a run: how it ended, how many of the pictures
+/// are there, and what could not be written.
+fn end_text(ended: &Ended) -> String {
+    let mut text = match ended.end {
+        End::Done => tr!("scenes-test-done").to_owned(),
+        End::Failing => tr!("scenes-test-failing").to_owned(),
+        End::Stopped => tr!("scenes-test-stopped").to_owned(),
+    };
+    let state = match ended.written {
+        0 => "none",
+        n if n >= ended.total => "all",
+        _ => "some",
+    };
+    let mut say = |more: &str| {
+        text.push(' ');
+        text.push_str(more);
+    };
+    say(&tr!(
+        "scenes-test-count",
+        state = state,
+        written = ended.written,
+        total = ended.total,
+        folder = ended.folder
+    ));
+    if let Some(e) = ended.write_error {
+        say(&tr!("scenes-test-write-failed", error = e));
+    }
+    if let Some(e) = ended.log_error {
+        say(&tr!("scenes-test-log-failed", error = e));
+    }
+    if ended.may_arrive {
+        say(tr!("scenes-test-may-arrive"));
+    }
+    if ended.view_turned {
+        say(tr!("scenes-test-view"));
+    }
+    text
 }
 
 /// run.txt's line for a Stop during a teleport: `stays` is whether the avatar
@@ -685,13 +773,55 @@ fn said(why: &Missing) -> &str {
         Missing::NotArrived => "did not arrive",
         Missing::NotLoaded => "not loaded",
         Missing::ExposureNotSettled => "exposure not settled",
-        Missing::NoPicture => "no picture came",
+        Missing::NoPicture => "no picture was written",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_picture_that_cannot_be_written_is_told_at_the_end() {
+        let dir = std::env::temp_dir().join(format!("aurora-test-run-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("a folder");
+        let pixels = [0u8; 16];
+        assert_eq!(save_picture(&dir.join("one.png"), &pixels, 2, 2), Ok(()));
+        // a folder that cannot be written: a file stands where it should be
+        let folder = dir.join("run");
+        std::fs::write(&folder, "").expect("a file");
+        let error = save_picture(&folder.join("two.png"), &pixels, 2, 2).expect_err("not written");
+        assert!(crate::atomic_file::write(&folder.join("run.txt"), b"x").is_err());
+        let ended = |written, write_error, log_error| {
+            end_text(&Ended {
+                end: End::Done,
+                written,
+                total: 6,
+                folder: "F",
+                write_error,
+                log_error,
+                may_arrive: false,
+                view_turned: false,
+            })
+        };
+        let none = ended(0, Some(error.as_str()), Some("denied"));
+        for part in [
+            "None of the",
+            "could not be written: ",
+            error.as_str(),
+            "run.txt could not be written: denied",
+        ] {
+            assert!(none.contains(part), "{part} in {none}");
+        }
+        let some = ended(3, Some("full"), None);
+        assert!(some.contains("others are missing") && some.contains("full"), "{some}");
+        let all = ended(6, None, None);
+        assert!(
+            all.contains("All ") && !all.contains("missing") && !all.contains("could not"),
+            "{all}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn a_run_gives_the_settings_back_and_holds_the_file_meanwhile() {
@@ -761,6 +891,15 @@ mod tests {
                 assert_eq!(s.large_surface_prim_threshold, 33.0, "{on_at_start} {shot}");
             }
         }
+    }
+
+    #[test]
+    fn a_logout_ends_the_run_before_the_settings_are_saved() {
+        let app = include_str!("../app.rs");
+        let logout = app.split("fn back_to_login(").nth(1).expect("the logout");
+        let stop = logout.find("self.test_run_stop();").expect("the run is stopped");
+        let save = logout.find("self.settings.save();").expect("the settings are saved");
+        assert!(stop < save, "what the run holds is given back first");
     }
 
     #[test]

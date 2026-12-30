@@ -18984,13 +18984,31 @@ scenes-test-plan =
     }, { $pictures ->
         [one] { $pictures } picture
        *[other] { $pictures } pictures
-    }, saved to { $folder }. Your avatar stays at the last place.
+    }, saved to { $folder }.
+scenes-test-plan-each = Each Scene gives three pictures: Calibration Reference off, on, off.
+scenes-test-plan-avatar =
+    { $teleports ->
+        [0] Your avatar is not moved.
+        *[other] Your avatar stays at the last place. If that is in another region, the camera there faces the way your avatar arrived.
+    }
 scenes-test-start = Start
-scenes-test-running = Test run: your camera and your avatar are being moved. Scene { $scene } of { $scenes }.
+scenes-test-running =
+    { $teleports ->
+        [0] Test run: your camera is being moved. Scene { $scene } of { $scenes }.
+        *[other] Test run: your camera and your avatar are being moved. Scene { $scene } of { $scenes }.
+    }
 scenes-test-stop = Stop
-scenes-test-done = Test run finished. The pictures are in { $folder }.
-scenes-test-stopped = Test run stopped. The pictures taken are in { $folder }.
-scenes-test-failing = Test run ended: two Scenes in a row failed. The pictures taken are in { $folder }.
+scenes-test-done = Test run finished.
+scenes-test-stopped = Test run stopped.
+scenes-test-failing = Test run ended: two Scenes in a row failed.
+scenes-test-count =
+    { $state ->
+        [all] All { $total } pictures are in { $folder }.
+        [none] None of the { $total } pictures is in { $folder }.
+        *[some] { $written } of { $total } pictures are in { $folder }; the others are missing.
+    }
+scenes-test-write-failed = A picture could not be written: { $error }
+scenes-test-log-failed = run.txt could not be written: { $error }
 scenes-test-not-started = The test run could not start: { $error }
 scenes-test-busy = A test run cannot start now.
 scenes-test-grid = This Scene is on another grid.

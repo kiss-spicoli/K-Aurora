@@ -18999,13 +18999,31 @@ scenes-test-plan =
     }, { $pictures ->
         [one] { $pictures } photo
        *[other] { $pictures } photos
-    }, enregistrées dans { $folder }. Votre avatar reste au dernier endroit.
+    }, enregistrées dans { $folder }.
+scenes-test-plan-each = Chaque scène donne trois photos : Référence d’étalonnage désactivée, activée, désactivée.
+scenes-test-plan-avatar =
+    { $teleports ->
+        [0] Votre avatar n’est pas déplacé.
+        *[other] Votre avatar reste au dernier endroit. Si c’est dans une autre région, la caméra y regarde dans le sens de son arrivée.
+    }
 scenes-test-start = Démarrer
-scenes-test-running = Test en cours : votre caméra et votre avatar sont déplacés. Scène { $scene } sur { $scenes }.
+scenes-test-running =
+    { $teleports ->
+        [0] Test en cours : votre caméra est déplacée. Scène { $scene } sur { $scenes }.
+        *[other] Test en cours : votre caméra et votre avatar sont déplacés. Scène { $scene } sur { $scenes }.
+    }
 scenes-test-stop = Arrêter
-scenes-test-done = Test terminé. Les photos sont dans { $folder }.
-scenes-test-stopped = Test arrêté. Les photos prises sont dans { $folder }.
-scenes-test-failing = Test interrompu : deux scènes de suite ont échoué. Les photos prises sont dans { $folder }.
+scenes-test-done = Test terminé.
+scenes-test-stopped = Test arrêté.
+scenes-test-failing = Test interrompu : deux scènes de suite ont échoué.
+scenes-test-count =
+    { $state ->
+        [all] Les { $total } photos sont dans { $folder }.
+        [none] Aucune des { $total } photos n’est dans { $folder }.
+        *[some] { $written } photos sur { $total } sont dans { $folder } ; les autres manquent.
+    }
+scenes-test-write-failed = Une photo n’a pas pu être écrite : { $error }
+scenes-test-log-failed = run.txt n’a pas pu être écrit : { $error }
 scenes-test-not-started = Le test n’a pas pu démarrer : { $error }
 scenes-test-busy = Un test ne peut pas démarrer maintenant.
 scenes-test-grid = Cette scène est sur une autre grille.
@@ -19014,7 +19032,7 @@ scenes-test-no-place = Aucune position d’avatar enregistrée : une téléporta
 scenes-test-none = Aucune scène n’est cochée.
 scenes-test-may-arrive = Une téléportation déjà envoyée peut encore aboutir.
 scenes-test-view = Votre avatar a été téléporté : la caméra regarde dans le sens de son arrivée.
-scenes-test-no-save = L’environnement de la parcelle n’a pas été enregistré : des photos d’essai sont en cours.
+scenes-test-no-save = L’environnement de la parcelle n’a pas été enregistré : des photos de test sont en cours.
 scenes-file-holds = Le fichier contient la grille, la région, la position et les angles de la caméra, le zoom, les proportions de la fenêtre, la distance d'affichage et le nom de la scène. Qui le reçoit apprend ce lieu.
 scenes-file-with-avatar = Inclure la position de mon avatar
 scenes-file-choose = Choisir le fichier…
