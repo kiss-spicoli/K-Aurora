@@ -17,10 +17,10 @@ fork must not file issues on the Aurora project.
  5 files changed, 41 insertions(+), 23 deletions(-)
 
 diff --git a/crates/aurora-viewer/src/app.rs b/crates/aurora-viewer/src/app.rs
-index 58df7c277..423c2776b 100644
+index 5c233ce33166b44f259e88d75808d07bea5ebae4..002c8eb7202001bc610059ed20e5d83529f72f90 100644
 --- a/crates/aurora-viewer/src/app.rs
 +++ b/crates/aurora-viewer/src/app.rs
-@@ -18201,6 +18201,10 @@ impl App {
+@@ -19980,6 +19980,10 @@ impl App {
      /// template chooser in the browser, in place of the built-in form
      /// (disabled, see main.rs).
      fn open_issue_chooser(&self) {
@@ -31,8 +31,8 @@ index 58df7c277..423c2776b 100644
          log::info!("bug report: opening the GitHub issue chooser");
          self.egui_ctx.open_url(egui::OpenUrl::new_tab(crate::links::NEW_ISSUE));
      }
-@@ -20993,9 +20997,10 @@ impl App {
-                 }
+@@ -22956,11 +22960,12 @@ impl App {
+                 self.perf.fps_target = self.fps_target(renderer);
                  let status = ui::bars::StatusInfo {
                      location_hidden: self.world.rlva.has("showloc"),
 -                    show_bug_report: if self.demo {
@@ -47,8 +47,10 @@ index 58df7c277..423c2776b 100644
 +                            self.settings.show_bug_report
 +                        },
                      show_huds: self.settings.show_huds,
+                     hud_keys: self.settings.keybinds.menu_keys(Action::ShowHuds),
+                     hud_zoom: self.world.hud_zoom,
 diff --git a/crates/aurora-viewer/src/crash/window.rs b/crates/aurora-viewer/src/crash/window.rs
-index 60ce95714..ab66086fc 100644
+index d6689e5f6e5af5f444c19e83a799b12edd7e66a7..b9cffe803639cda9ecd74e4b3c039225e90c9685 100644
 --- a/crates/aurora-viewer/src/crash/window.rs
 +++ b/crates/aurora-viewer/src/crash/window.rs
 @@ -143,6 +143,10 @@ impl Sending {
@@ -62,7 +64,7 @@ index 60ce95714..ab66086fc 100644
          Self {
              mode,
              github,
-@@ -745,13 +749,13 @@ mod tests {
+@@ -744,13 +748,13 @@ mod tests {
          ))
          .unwrap();
          let fresh = Sending::new(&dir, &record);
@@ -82,7 +84,7 @@ index 60ce95714..ab66086fc 100644
      }
  }
 diff --git a/crates/aurora-viewer/src/links.rs b/crates/aurora-viewer/src/links.rs
-index 8e6e25927..3f381452a 100644
+index 81207ce77cb0c223b37d3c9838de13133ad2ffd7..835f6e9af5e3f3e4ccde0ae959bd022125fdee60 100644
 --- a/crates/aurora-viewer/src/links.rs
 +++ b/crates/aurora-viewer/src/links.rs
 @@ -4,6 +4,12 @@
@@ -99,10 +101,10 @@ index 8e6e25927..3f381452a 100644
  /// screen, top bar, Help menu) and by the crash window.
  pub const NEW_ISSUE: &str = "https://github.com/Aurora-Viewer/Aurora-Viewer/issues/new/choose";
 diff --git a/crates/aurora-viewer/src/ui/bars.rs b/crates/aurora-viewer/src/ui/bars.rs
-index 23de0e8cb..787bbaf6b 100644
+index 9fdddd32f080128eeac1ad462945b404e5886e0b..3f5660cb1180036447bbd76f337d0e998587afe6 100644
 --- a/crates/aurora-viewer/src/ui/bars.rs
 +++ b/crates/aurora-viewer/src/ui/bars.rs
-@@ -2032,7 +2032,7 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
+@@ -2059,7 +2059,7 @@ pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st
          {
              *action = BarAction::CheckUpdates;
          }
@@ -112,10 +114,10 @@ index 23de0e8cb..787bbaf6b 100644
          }
          if menu::command(ui, p, "report-abuse-title").item("flag-filled", aurora_i18n::tr!("report-abuse-title")) {
 diff --git a/crates/aurora-viewer/src/ui/login/chrome.rs b/crates/aurora-viewer/src/ui/login/chrome.rs
-index 41b6b020c..7c1e57abb 100644
+index 1c3c3b25d49feafb1dea7662bd776713fadc70d2..eac7d57de5222f10ad63bffa69506a60c7898235 100644
 --- a/crates/aurora-viewer/src/ui/login/chrome.rs
 +++ b/crates/aurora-viewer/src/ui/login/chrome.rs
-@@ -125,18 +125,21 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
+@@ -131,18 +131,21 @@ pub fn footer(ctx: &Context, p: &Palette, icons: &Icons, info: &LoginInfo, sideb
                  super::link_button(ui, p, "brand-discord-filled", "Discord", crate::links::DISCORD);
                  super::link_button(ui, p, "brand-github-filled", "GitHub", crate::links::GITHUB);
                  super::link_button(ui, p, "world-filled", aurora_i18n::tr!("ui-login-website"), crate::links::WEBSITE);
