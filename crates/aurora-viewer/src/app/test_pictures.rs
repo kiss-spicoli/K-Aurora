@@ -903,6 +903,15 @@ mod tests {
     }
 
     #[test]
+    fn the_menu_logout_ends_the_run_before_the_request_is_sent() {
+        let app = include_str!("../app.rs");
+        let arm = app.split("BarAction::Logout => {").nth(1).expect("the menu's entry");
+        let send = arm.find("self.net.send(NetCommand::Logout);").expect("the request");
+        let stop = arm[..send].find("self.test_run_user_stop();");
+        assert!(stop.is_some(), "the run goes on until the grid's answer");
+    }
+
+    #[test]
     fn run_txt_says_given_up_only_when_the_avatar_stays() {
         assert!(super::stop_line(true).ends_with("the teleport was given up"));
         assert!(super::stop_line(false).ends_with("the teleport may still arrive"));

@@ -20686,6 +20686,8 @@ impl App {
                 self.flush_build();
             }
             BarAction::Logout => {
+                // the grid's answer comes later: no run moves anything meanwhile
+                self.test_run_user_stop();
                 self.ik_editor.stop_editing();
                 self.want_scene_capture = true;
                 self.release_bridge();
