@@ -41,7 +41,7 @@ impl App {
                 if sky_applied {
                     self.panels.time_of_day = 0;
                 }
-                self.look_env = Some(Box::new(before));
+                self.look_env = Some(before);
                 if reference_off {
                     self.world.notifications.push(
                         Kind::Info,

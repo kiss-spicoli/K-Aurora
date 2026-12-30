@@ -476,7 +476,7 @@ pub enum Loaded {
     Refused,
     Done {
         /// The local environment as it was, for the load's undo.
-        before: LocalAside,
+        before: Box<LocalAside>,
         /// The look's stored sky took the time of day preset's place.
         sky_applied: bool,
         /// The Calibration Reference was on and is off now.
@@ -494,7 +494,7 @@ pub fn load(s: &mut Settings, eep: &mut EnvSelector, name: &str, sky_locked: boo
         return Loaded::Refused;
     }
     let reference_off = reference_on(s);
-    let before = eep.aside();
+    let before = Box::new(eep.aside());
     let sky = kept_sky(s, name);
     apply(s, name);
     let sky_applied = !sky_locked && sky.is_some_and(|sky| eep.apply_look_sky(sky));
