@@ -3769,6 +3769,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     }
     // local lights
     lamps_taken = vec3<f32>(0.0);
+    lamps_left = 1.0;
     var local = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
@@ -4552,6 +4553,9 @@ fn lamp_glint(color: vec3<f32>) -> f32 {
 
 // What the lights below zero take, of the lights summed last (`lamp_given`).
 var<private> lamps_taken: vec3<f32> = vec3<f32>(0.0);
+// What the last `lamps_leave` left of a surface's light: the lamps that the
+// distance bands keep aside (`band_split`) are dimmed by as much.
+var<private> lamps_left: f32 = 1.0;
 
 // What one local light adds to the others'. One below zero adds nothing: what
 // it takes is counted apart, for `darkened`. Taken here, the same from each
@@ -4569,10 +4573,11 @@ fn lamp_given(light: vec3<f32>) -> vec3<f32> {
 fn lamps_leave(lit: vec3<f32>) -> f32 {
     let luminance = vec3<f32>(0.2126, 0.7152, 0.0722);
     let taken = dot(lamps_taken, luminance);
-    if (!(taken > 0.0)) {
-        return 1.0;
+    lamps_left = 1.0;
+    if (taken > 0.0) {
+        lamps_left = max(1.0 - taken / max(dot(lit, luminance), 1e-6), 0.0);
     }
-    return max(1.0 - taken / max(dot(lit, luminance), 1e-6), 0.0);
+    return lamps_left;
 }
 
 // The light `lit` of a surface, its own `glow` in it, without what the lights

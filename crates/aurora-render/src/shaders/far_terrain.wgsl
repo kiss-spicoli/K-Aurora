@@ -141,7 +141,7 @@ fn far_lit(albedo: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, pixel: vec2<f3
         if (softbox_on()) { softbox_prepare(world_pos, n, pixel, vec3<f32>(0.0), false); }
         let lit = shade_pbr(albedo, 0.0, 0.95, 0.95, 1.0, n, v, world_pos, 1.0, pixel, true);
         let gain = band_gain(world_pos);
-        out.color = band_haze(apply_fog(band_split(lit, shade_pbr_local, gain), world_pos), world_pos, gain);
+        out.color = band_haze(apply_fog(band_split(lit, shade_pbr_local * lamps_left, gain), world_pos), world_pos, gain);
     }
     out.color = band_show(out.color, world_pos);
     out.albedo = albedo;

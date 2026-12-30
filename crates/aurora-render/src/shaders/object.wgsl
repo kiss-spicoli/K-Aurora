@@ -3626,6 +3626,8 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     // the local lights' share of `col`, which the distance bands leave as it
     // is (common.wgsl `band_split`)
     var lamps = vec3<f32>(0.0);
+    // what a light below zero took of them: `col` does not hold it
+    var lamps_gone = vec3<f32>(0.0);
     let classic = is_classic_sky();
     var hazed = false;
     if ((rec.flags.x & FLAG_FULLBRIGHT) != 0u) {
@@ -3670,6 +3672,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         // (ll_haze scales what it is given by a.atten, then adds its glow)
         own = (local + m.emissive * ll_final_scale()) * a.atten;
         lamps = (local + wet_lamps * ll_final_scale()) * a.atten;
+        lamps_gone = local * (1.0 - lamps_left) * a.atten;
         col = ll_haze(col + caustic_light, a);
         hazed = true;
     } else {
@@ -3688,6 +3691,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
         col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, seen.n, seen.v, seen.at, sh, in.clip.xy, legacy) + m.emissive;
         own += shade_pbr_local;
         lamps = shade_pbr_local;
+        lamps_gone = shade_pbr_local * (1.0 - lamps_left);
         if (m.legacy_spec.a > 0.0 || m.legacy_env > 0.0 || m.unlit > 0.0) {
             // legacy_light mixes the local lights' share toward the
             // emissive mask and the environment as the rest
@@ -3700,6 +3704,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             col += local_spec + m.emissive;
             lamps = shade_pbr_local * (1.0 - clamp(m.unlit, 0.0, 1.0)) * (1.0 - clamp(m.legacy_env, 0.0, 1.0)) + local_spec;
             own = m.emissive + lamps;
+            lamps_gone *= (1.0 - clamp(m.unlit, 0.0, 1.0)) * (1.0 - clamp(m.legacy_env, 0.0, 1.0));
         }
         lamps += wet_lamps;
         // the snow's glints on an avatar, in the sun only (avatar_snow_on)
@@ -3709,7 +3714,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     // emissive surfaces included (KStorm leaves its fullbright ones as they
     // are; here the whole scene follows its band).
     let gain = band_gain(in.world_pos);
-    col = band_split(col, lamps, gain);
+    col = band_split(col, lamps - lamps_gone, gain);
     own = band_split(own, lamps, gain);
     if ((rec.flags.x & FLAG_HIGHLIGHT) != 0u) {
         col = mix(col, vec3<f32>(0.55, 0.36, 0.96), 0.35);
