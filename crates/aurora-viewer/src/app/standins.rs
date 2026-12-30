@@ -2086,6 +2086,10 @@ impl App {
     /// what we wear, and the "Dress like..." window, left open.
     fn standin_demo_dress(&mut self) {
         let Some(start) = self.standins.demo.start else {
+            // early, so that what we wear has settled when it is asked about
+            if self.frame_count == 300 {
+                self.world.demo_me_outfit();
+            }
             if self.frame_count < 600 || !self.world.standins_loaded() {
                 return;
             }
@@ -2093,7 +2097,6 @@ impl App {
             let Ok(number) = self.world.new_standin(false) else {
                 return;
             };
-            self.world.demo_me_outfit();
             let word = self.settings.standin_me_word.clone();
             self.standins.dress_like = Some((number, word, f64::MIN));
             self.standins.demo.start = Some(self.frame_count);

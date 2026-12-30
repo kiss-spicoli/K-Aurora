@@ -58,7 +58,41 @@ impl World {
 
     /// Demo only: an outfit "Me" under My Outfits, linking what we wear.
     pub fn demo_me_outfit(&mut self) {
+        // the demo avatar may wear nothing out of inventory: give it one
+        if self.outfit_attachment_items().is_empty() {
+            let item = Uuid::from_u128(0x57a9_f000);
+            let (owner, root) = (self.agent_id, self.inventory.root);
+            self.inventory.items.insert(
+                item,
+                aurora_net::inventory::InvItem {
+                    id: item,
+                    parent: root,
+                    name: "Demo brooch".into(),
+                    asset_type: 6,
+                    inv_type: 6,
+                    owner,
+                    ..Default::default()
+                },
+            );
+            let object = crate::demo::outfit_attachment(&aurora_net::AttachRequest {
+                item_id: item,
+                owner_id: owner,
+                point: 1,
+                add: true,
+                flags: 0,
+                group_mask: 0,
+                everyone_mask: 0,
+                next_owner_mask: 0,
+                name: "Demo brooch".into(),
+                desc: String::new(),
+            });
+            self.apply(aurora_net::NetEvent::ObjectUpdates {
+                handle: self.main_region.unwrap_or_default(),
+                objects: vec![object],
+            });
+        }
         let worn = self.outfit_attachment_items();
+        log::info!("demo standins: the Me outfit links {} worn items", worn.len());
         let inv = &mut self.inventory;
         let folder = |id: u128, parent: Uuid, name: &str, kind| Folder {
             info: aurora_net::inventory::InvFolder {
