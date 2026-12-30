@@ -14,6 +14,29 @@ pub const ME_WORD: &str = "me";
 pub const DEMO_YELLOW: u128 = 0x57a9_f000;
 pub const DEMO_BLUE: u128 = 0x57a9_f001;
 pub const DEMO_RED: u128 = 0x57a9_f002;
+/// A HUD of the "Me" outfit that we have off.
+const DEMO_HUD: u128 = 0x57a9_f003;
+/// A piece the "Me" outfit gets later, worn by neither.
+const DEMO_OLD: u128 = 0x57a9_f004;
+
+/// What "What you wear now" asks before it dresses: the pieces that would be
+/// gone from the stand-in without being asked for.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct DressQuestion {
+    /// Listed in our outfit and not on us.
+    pub unlisted: Vec<Uuid>,
+    /// Of the "Me" outfit, on neither the stand-in nor us.
+    pub me_missing: Vec<Uuid>,
+    /// What the stand-in then loses that we do not wear.
+    pub comes_off: Vec<Uuid>,
+}
+
+impl DressQuestion {
+    /// The missing pieces: what an answer "Go on without them" accepts.
+    pub fn pieces(&self) -> impl Iterator<Item = &Uuid> {
+        self.unlisted.iter().chain(&self.me_missing)
+    }
+}
 
 /// "me" and "Me - summer" begin with the word; "Medieval gown" does not.
 fn is_me_name(name: &str, word: &str) -> bool {
@@ -49,14 +72,50 @@ impl World {
             .or_else(|| noted.filter(|id| self.me_outfits().any(|f| f.info.id == *id)))
     }
 
-    /// The one "Me" outfit all of whose attachments are among `worn`.
+    /// An item known to be a HUD: worn by us on a HUD point, or last worn on
+    /// one. A stand-in never wears it.
+    fn is_hud_item(&self, item: Uuid) -> bool {
+        let worn = self.outfit_attachment_points().get(&item).copied();
+        let saved = self
+            .inventory
+            .items
+            .get(&item)
+            .filter(|i| i.asset_type == 6)
+            .map(|i| (i.flags & 0xff) as u8);
+        worn.or(saved).is_some_and(crate::scene::complexity::is_hud_point)
+    }
+
+    /// The attachments of an outfit a stand-in can wear.
+    fn me_pieces(&self, outfit: Uuid) -> Vec<Uuid> {
+        let mut pieces = outfit::cof_objects(&self.inventory, outfit);
+        pieces.retain(|item| !self.is_hud_item(*item));
+        pieces
+    }
+
+    /// The "Me" outfits all of whose attachments are among `worn`: those
+    /// worn with their HUDs, or else those worn but for HUDs.
+    fn me_fits(&self, worn: &[Uuid]) -> Vec<Uuid> {
+        let fits = |pieces: &dyn Fn(Uuid) -> Vec<Uuid>| {
+            self.me_outfits()
+                .filter(|f| {
+                    let objects = pieces(f.info.id);
+                    f.state == FetchState::Fetched && !objects.is_empty() && objects.iter().all(|item| worn.contains(item))
+                })
+                .map(|f| f.info.id)
+                .collect::<Vec<_>>()
+        };
+        let strict = fits(&|id| outfit::cof_objects(&self.inventory, id));
+        if strict.is_empty() {
+            fits(&|id| self.me_pieces(id))
+        } else {
+            strict
+        }
+    }
+
+    /// The one "Me" outfit that is worn in `worn`.
     fn only_me_outfit_in(&self, worn: &[Uuid]) -> Option<Uuid> {
-        let mut fits = self.me_outfits().filter(|f| {
-            let objects = outfit::cof_objects(&self.inventory, f.info.id);
-            f.state == FetchState::Fetched && !objects.is_empty() && objects.iter().all(|item| worn.contains(item))
-        });
-        match (fits.next(), fits.next()) {
-            (Some(one), None) => Some(one.info.id),
+        match self.me_fits(worn)[..] {
+            [one] => Some(one),
             _ => None,
         }
     }
@@ -95,7 +154,61 @@ impl World {
         });
     }
 
-    /// Demo only: the blue piece comes off us and a red one goes on.
+    /// Demo only: a piece in the inventory that nobody wears, linked in the
+    /// "Me" outfit.
+    fn demo_link_unworn(&mut self, id: u128, name: &str, point: u32) {
+        let (item, link) = (Uuid::from_u128(id), Uuid::from_u128(id + 0x1000));
+        let me = Uuid::from_u128(0x57a9_d001);
+        let entry = aurora_net::inventory::InvItem {
+            id: item,
+            parent: self.inventory.root,
+            name: name.into(),
+            asset_type: 6,
+            inv_type: 6,
+            owner: self.agent_id,
+            flags: point,
+            ..Default::default()
+        };
+        let mut to = entry.clone();
+        (to.id, to.parent, to.asset_type, to.asset_id) = (link, me, 24, item);
+        self.inventory.items.insert(item, entry);
+        self.inventory.items.insert(link, to);
+        if let Some(f) = self.inventory.folders.get_mut(&me) {
+            f.items.push(link);
+        }
+    }
+
+    /// Demo only: the Current Outfit folder lists what we wear now.
+    fn demo_list_worn(&mut self) {
+        let cof = Uuid::from_u128(0x57a9_d002);
+        let worn = self.outfit_attachment_items();
+        let mut links = Vec::new();
+        for (n, target) in worn.into_iter().enumerate() {
+            let Some(mut link) = self.inventory.items.get(&target).cloned() else {
+                continue;
+            };
+            (link.id, link.parent, link.asset_type, link.asset_id) = (Uuid::from_u128(0x57a9_c000 + n as u128), cof, 24, target);
+            links.push(link.id);
+            self.inventory.items.insert(link.id, link);
+        }
+        let folder = Folder {
+            info: aurora_net::inventory::InvFolder {
+                id: cof,
+                parent: self.inventory.root,
+                name: "Current Outfit".into(),
+                type_default: outfit::FT_CURRENT_OUTFIT,
+                ..Default::default()
+            },
+            children: Vec::new(),
+            items: links,
+            state: FetchState::Fetched,
+            library: false,
+        };
+        self.inventory.folders.insert(cof, folder);
+    }
+
+    /// Demo only: the blue piece comes off us and a red one goes on, and the
+    /// "Me" outfit gets a piece neither of us wears.
     pub fn demo_change_worn(&mut self) {
         let blue = Uuid::from_u128(DEMO_BLUE);
         let found = self.objects.index_of_uuid(&self.agent_id).and_then(|own| {
@@ -110,6 +223,8 @@ impl World {
             self.kill_objects(handle, &[local]);
         }
         self.demo_wear(DEMO_RED, "Demo red hat", 2, [0.9, 0.1, 0.1, 1.0]);
+        self.demo_list_worn();
+        self.demo_link_unworn(DEMO_OLD, "Demo old head", 2);
     }
 
     /// Demo only: an outfit "Me" under My Outfits, linking what we wear, and
@@ -158,7 +273,9 @@ impl World {
             inv.items.insert(link.id, link);
         }
         inv.folders.insert(me.info.id, me);
+        self.demo_link_unworn(DEMO_HUD, "Demo HUD", 31);
         self.demo_wear(DEMO_BLUE, "Demo blue band", 5, [0.1, 0.3, 0.95, 1.0]);
+        self.demo_list_worn();
     }
 
     /// The "Me" outfit to note on a stand-in made like us now, which had
@@ -169,7 +286,7 @@ impl World {
         self.only_me_outfit_in(&worn).or_else(|| {
             old.filter(|id| {
                 self.me_outfits().any(|f| {
-                    let objects = outfit::cof_objects(&self.inventory, f.info.id);
+                    let objects = self.me_pieces(f.info.id);
                     f.info.id == *id
                         && (f.state != FetchState::Fetched || !objects.is_empty() && objects.iter().all(|item| worn.contains(item)))
                 })
@@ -184,8 +301,14 @@ impl World {
 
     /// Ask for the "Me" outfits not read yet.
     pub fn fetch_me_outfits(&mut self) -> Vec<NetCommand> {
+        let list = self
+            .inventory
+            .folders
+            .values()
+            .filter(|f| f.info.type_default == outfit::FT_CURRENT_OUTFIT && !f.library);
         let unread: Vec<Uuid> = self
             .me_outfits()
+            .chain(list)
             .filter(|f| f.state != FetchState::Fetched)
             .map(|f| f.info.id)
             .collect();
@@ -234,13 +357,8 @@ impl World {
         match found {
             // what it is said to keep has to be there to be kept
             Some(f) => {
-                let keep = outfit::cof_objects(&self.inventory, f.info.id);
-                if keep.is_empty() {
+                if self.me_pieces(f.info.id).is_empty() {
                     return Err(Refusal::MeEmpty);
-                }
-                let (its, ours) = (outfit.parts.worn_items(), self.outfit_attachment_items());
-                if keep.iter().any(|item| !its.contains(item) && !ours.contains(item)) {
-                    return Err(Refusal::MePiece);
                 }
                 Ok((f.info.id, f.info.name.clone()))
             }
@@ -250,30 +368,53 @@ impl World {
             {
                 Err(Refusal::MeFailed)
             }
+            None if self.me_fits(&outfit.parts.worn_items()).len() > 1
+                || self.me_fits(&self.outfit_attachment_items().into_iter().collect::<Vec<_>>()).len() > 1 =>
+            {
+                Err(Refusal::MeTwoFit)
+            }
             None => Err(Refusal::NoMeOutfit),
         }
     }
 
-    /// The attachments our outfit lists that are not on us, so that dressing
-    /// the stand-in now would leave them out; what it keeps of its own is not
-    /// counted.
-    pub fn standin_dress_missing(&self, number: u32) -> Vec<Uuid> {
-        let Some(listed) = outfit::current_outfit_objects(&self.inventory) else {
-            return Vec::new();
-        };
-        let kept: Vec<Uuid> = match (self.standin_me_outfit(number), self.standins.position_of(number)) {
-            (Ok((me, _)), Some(index)) => {
-                let keep = outfit::cof_objects(&self.inventory, me);
-                let its = self.standins.list[index].outfit.as_ref().map(|o| o.parts.worn_items());
-                its.unwrap_or_default().into_iter().filter(|item| keep.contains(item)).collect()
-            }
-            _ => Vec::new(),
-        };
+    /// The name of the "Me" outfit a refusal is about.
+    pub fn standin_me_name(&self, number: u32) -> Option<String> {
+        let standin = &self.standins.list[self.standins.position_of(number)?];
+        let its = standin.outfit.as_ref().map(|o| o.parts.worn_items()).unwrap_or_default();
+        let id = self.current_me_outfit(standin.me).or_else(|| self.only_me_outfit_in(&its))?;
+        self.inventory.folders.get(&id).map(|f| f.info.name.clone())
+    }
+
+    /// What dressing the stand-in now has to ask about; all empty when
+    /// nothing would be lost unasked. HUDs are left out.
+    pub fn standin_dress_question(&self, number: u32) -> Result<DressQuestion, Refusal> {
+        let (me, _) = self.standin_me_outfit(number)?;
+        let listed = outfit::current_outfit_objects(&self.inventory).ok_or(Refusal::ListUnread)?;
+        let its = self.standin_worn_items(number);
         let ours = self.outfit_attachment_items();
-        listed
+        let keep = self.me_pieces(me);
+        let me_missing: Vec<Uuid> = keep
+            .iter()
+            .copied()
+            .filter(|item| !its.contains(item) && !ours.contains(item))
+            .collect();
+        let unlisted = listed
             .into_iter()
-            .filter(|item| !ours.contains(item) && !kept.contains(item))
-            .collect()
+            .filter(|item| !self.is_hud_item(*item) && !ours.contains(item) && !me_missing.contains(item))
+            .filter(|item| !(keep.contains(item) && its.contains(item)))
+            .collect();
+        let comes_off = if me_missing.is_empty() {
+            Vec::new()
+        } else {
+            its.into_iter()
+                .filter(|item| !item.is_nil() && !keep.contains(item) && !ours.contains(item))
+                .collect()
+        };
+        Ok(DressQuestion {
+            unlisted,
+            me_missing,
+            comes_off,
+        })
     }
 
     /// The inventory items a stand-in wears.
@@ -289,8 +430,13 @@ impl World {
     }
 
     /// "What you wear now": it keeps its shape and its "Me" outfit's
-    /// attachments, and puts on the rest of ours, with our skin.
-    pub fn dress_standin_in_worn(&mut self, number: u32) -> Result<(), Refusal> {
+    /// attachments, and puts on the rest of ours, with our skin. A missing
+    /// piece not among `accepted` changes nothing and is returned to be asked.
+    pub fn dress_standin_in_worn(&mut self, number: u32, accepted: &[Uuid]) -> Result<Option<DressQuestion>, Refusal> {
+        let question = self.standin_dress_question(number)?;
+        if question.pieces().any(|item| !accepted.contains(item)) {
+            return Ok(Some(question));
+        }
         let (me, _) = self.standin_me_outfit(number)?;
         let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
         let old = self.standins.list[index].outfit.clone().ok_or(Refusal::OutfitLoading)?;
@@ -311,7 +457,7 @@ impl World {
         };
         // (kept with the outfit, which is on even when it cannot be drawn here)
         self.standins.list[index].me = Some(me);
-        self.put_on(index, Arc::new(dressed))
+        self.put_on(index, Arc::new(dressed)).map(|()| None)
     }
 }
 
@@ -336,6 +482,76 @@ mod tests {
     const HAT_ITEM: u128 = 500;
     const SCARF_ITEM: u128 = 501;
     const SCARF: u32 = 9101;
+    const COF: u128 = 40;
+    const HUD_ITEM: u128 = 600;
+    const NEW_HEAD: u128 = 601;
+
+    /// Add to `folder` a link to an object item last worn on `point`.
+    fn link_piece(w: &mut World, folder: Uuid, item: u128, point: u32) {
+        let mut link = w.inventory.items[&w.inventory.folders[&folder].items[0]].clone();
+        link.id = Uuid::from_u128(item + 1000);
+        link.parent = folder;
+        link.asset_id = Uuid::from_u128(item);
+        let mut target = link.clone();
+        target.id = link.asset_id;
+        target.asset_type = 6;
+        target.asset_id = Uuid::nil();
+        target.flags = point;
+        w.inventory.folders.get_mut(&folder).expect("folder").items.push(link.id);
+        w.inventory.items.insert(link.id, link);
+        w.inventory.items.insert(target.id, target);
+    }
+
+    #[test]
+    fn a_hud_of_the_me_outfit_that_is_off_does_not_count() {
+        // off when the stand-in was made, so that nothing was noted on it
+        let mut w = crate::world::standins::tests::world();
+        take_off(&mut w, crate::world::standins::tests::HAT);
+        wear(&mut w, crate::world::standins::tests::HAT, HAT_ITEM);
+        let me = me_outfit(&mut w, FetchState::Fetched);
+        link_piece(&mut w, me, HUD_ITEM, 31);
+        let n = w.new_standin(false).expect("made");
+        wear(&mut w, SCARF, SCARF_ITEM);
+        assert_eq!(w.dress_standin_in_worn(n, &[]), Ok(None));
+        assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM), Uuid::from_u128(SCARF_ITEM)]);
+    }
+
+    #[test]
+    fn a_hud_added_to_the_me_outfit_later_does_not_count() {
+        let (mut w, n, me) = made_as_me();
+        link_piece(&mut w, me, HUD_ITEM, 38);
+        wear(&mut w, SCARF, SCARF_ITEM);
+        assert_eq!(w.dress_standin_in_worn(n, &[]), Ok(None));
+        assert_eq!(items(&w, n).len(), 2);
+    }
+
+    #[test]
+    fn an_old_head_on_the_stand_in_is_asked_about_not_refused() {
+        let (mut w, n, me) = made_as_me();
+        take_off(&mut w, crate::world::standins::tests::HAT);
+        wear(&mut w, SCARF, SCARF_ITEM);
+        link_piece(&mut w, me, NEW_HEAD, 2);
+        // the new head stands in the outfit where the old one did
+        w.inventory.folders.get_mut(&me).expect("me").items.remove(0);
+        let asked = DressQuestion {
+            unlisted: Vec::new(),
+            me_missing: vec![Uuid::from_u128(NEW_HEAD)],
+            comes_off: vec![Uuid::from_u128(HAT_ITEM)],
+        };
+        assert_eq!(w.dress_standin_in_worn(n, &[]), Ok(Some(asked)));
+        assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM)], "nothing changed before the answer");
+        assert_eq!(w.dress_standin_in_worn(n, &[Uuid::from_u128(NEW_HEAD)]), Ok(None));
+        assert_eq!(items(&w, n), [Uuid::from_u128(SCARF_ITEM)]);
+    }
+
+    #[test]
+    fn an_unread_current_outfit_changes_nothing() {
+        let (mut w, n, _) = made_as_me();
+        wear(&mut w, SCARF, SCARF_ITEM);
+        w.inventory.folders.get_mut(&Uuid::from_u128(COF)).expect("cof").state = FetchState::Unknown;
+        assert_eq!(w.dress_standin_in_worn(n, &[]), Err(Refusal::ListUnread));
+        assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM)]);
+    }
 
     /// Put `item` on us as object `local`.
     fn wear(w: &mut World, local: u32, item: u128) {
@@ -365,6 +581,20 @@ mod tests {
         let (root, my) = (Uuid::from_u128(1), Uuid::from_u128(2));
         let (me, link) = (Uuid::from_u128(at), Uuid::from_u128(at + 1));
         w.inventory.root = root;
+        let cof = Uuid::from_u128(COF);
+        w.inventory.folders.entry(cof).or_insert_with(|| Folder {
+            info: InvFolder {
+                id: cof,
+                parent: root,
+                name: "Current Outfit".into(),
+                type_default: outfit::FT_CURRENT_OUTFIT,
+                ..Default::default()
+            },
+            children: Vec::new(),
+            items: Vec::new(),
+            state: FetchState::Fetched,
+            library: false,
+        });
         for (id, parent, name, kind) in [
             (root, Uuid::nil(), "My Inventory", 8),
             (my, root, "My Outfits", appearance::FT_MY_OUTFITS),
@@ -446,10 +676,10 @@ mod tests {
         take_off(&mut w, crate::world::standins::tests::HAT);
         wear(&mut w, SCARF, SCARF_ITEM);
         assert_eq!(w.standin_me_outfit(n).map(|(id, _)| id), Ok(me), "the one noted");
-        w.dress_standin_in_worn(n).expect("dressed");
+        w.dress_standin_in_worn(n, &[]).expect("dressed");
         assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM), Uuid::from_u128(SCARF_ITEM)]);
         // twice over wears each thing once
-        w.dress_standin_in_worn(n).expect("dressed again");
+        w.dress_standin_in_worn(n, &[]).expect("dressed again");
         assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM), Uuid::from_u128(SCARF_ITEM)]);
     }
 
@@ -457,9 +687,9 @@ mod tests {
     fn what_is_not_of_the_me_outfit_comes_off() {
         let (mut w, n, _) = made_as_me();
         wear(&mut w, SCARF, SCARF_ITEM);
-        w.dress_standin_in_worn(n).expect("dressed");
+        w.dress_standin_in_worn(n, &[]).expect("dressed");
         take_off(&mut w, SCARF);
-        w.dress_standin_in_worn(n).expect("dressed");
+        w.dress_standin_in_worn(n, &[]).expect("dressed");
         assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM)]);
     }
 
@@ -468,9 +698,9 @@ mod tests {
         let mut w = crate::world::standins::tests::world();
         let n = w.new_standin(false).expect("made");
         let before = items(&w, n);
-        assert_eq!(w.dress_standin_in_worn(n), Err(Refusal::NoMeOutfit));
+        assert_eq!(w.dress_standin_in_worn(n, &[]), Err(Refusal::NoMeOutfit));
         me_outfit(&mut w, FetchState::Fetched);
-        assert_eq!(w.dress_standin_in_worn(n), Err(Refusal::NoMeOutfit), "not worn");
+        assert_eq!(w.dress_standin_in_worn(n, &[]), Err(Refusal::NoMeOutfit), "not worn");
         assert_eq!(items(&w, n), before);
     }
 
@@ -515,7 +745,7 @@ mod tests {
         let (mut w, n, _) = made_as_me();
         take_off(&mut w, crate::world::standins::tests::HAT);
         w.dress_standin_as_me(n).expect("made like us");
-        assert_eq!(w.dress_standin_in_worn(n), Err(Refusal::NoMeOutfit));
+        assert_eq!(w.dress_standin_in_worn(n, &[]), Err(Refusal::NoMeOutfit));
     }
 
     #[test]
@@ -555,7 +785,7 @@ mod tests {
         let (mut w, n, _) = made_as_me();
         wear(&mut w, SCARF, 0);
         wear(&mut w, SCARF + 1, 0);
-        w.dress_standin_in_worn(n).expect("dressed");
+        w.dress_standin_in_worn(n, &[]).expect("dressed");
         assert_eq!(items(&w, n).len(), 3);
     }
 
@@ -565,7 +795,7 @@ mod tests {
         let index = w.standins.position_of(n).expect("listed");
         let before = w.standins.list[index].outfit.clone().expect("dressed");
         wear(&mut w, SCARF, SCARF_ITEM);
-        w.dress_standin_in_worn(n).expect("dressed");
+        w.dress_standin_in_worn(n, &[]).expect("dressed");
         let after = w.standins.list[index].outfit.clone().expect("dressed");
         assert_eq!(
             (&after.params, after.half, after.hover),
@@ -602,19 +832,20 @@ mod tests {
         take_off(&mut w, crate::world::standins::tests::HAT);
         wear(&mut w, SCARF, SCARF_ITEM);
         w.inventory.folders.get_mut(&me).expect("me").items.clear();
-        assert_eq!(w.dress_standin_in_worn(n), Err(Refusal::MeEmpty));
+        assert_eq!(w.dress_standin_in_worn(n, &[]), Err(Refusal::MeEmpty));
         assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM)]);
     }
 
     #[test]
-    fn a_me_piece_on_neither_of_the_two_takes_nothing_off() {
+    fn a_me_piece_on_neither_of_the_two_is_asked_about() {
         let (mut w, n, me) = made_as_me();
         take_off(&mut w, crate::world::standins::tests::HAT);
         wear(&mut w, SCARF, SCARF_ITEM);
         // the outfit got another head since: its link points elsewhere
         let link = w.inventory.folders.get(&me).expect("me").items[0];
         w.inventory.items.get_mut(&link).expect("link").asset_id = Uuid::from_u128(777);
-        assert_eq!(w.dress_standin_in_worn(n), Err(Refusal::MePiece));
+        let asked = w.dress_standin_in_worn(n, &[]).expect("asked").expect("a question");
+        assert_eq!(asked.me_missing, [Uuid::from_u128(777)]);
         assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM)]);
     }
 
@@ -629,34 +860,64 @@ mod tests {
             (serde_json::to_value(&parts).expect("written"), worn, w.inventory.items.len())
         };
         let before = us(&w);
-        w.dress_standin_in_worn(n).expect("dressed");
+        w.dress_standin_in_worn(n, &[]).expect("dressed");
         assert_eq!(us(&w), before);
     }
 
     #[test]
     fn a_listed_piece_that_is_not_here_is_told() {
         let (mut w, n, _) = made_as_me();
-        assert!(w.standin_dress_missing(n).is_empty());
-        let (cof, link, target) = (Uuid::from_u128(40), Uuid::from_u128(41), Uuid::from_u128(42));
-        let root = w.inventory.root;
-        let mut listed = w.inventory.folders.get(&root).expect("root").clone();
-        listed.info.id = cof;
-        listed.info.parent = root;
-        listed.info.type_default = outfit::FT_CURRENT_OUTFIT;
-        listed.items = vec![link];
-        w.inventory.folders.insert(cof, listed);
+        assert_eq!(w.standin_dress_question(n), Ok(DressQuestion::default()));
+        let (cof, link, target) = (Uuid::from_u128(COF), Uuid::from_u128(41), Uuid::from_u128(42));
+        w.inventory.folders.get_mut(&cof).expect("cof").items = vec![link];
         let mut entry = w.inventory.items.values().next().expect("a link").clone();
         entry.id = link;
         entry.parent = cof;
         entry.asset_id = target;
         w.inventory.items.insert(link, entry);
-        assert_eq!(w.standin_dress_missing(n), [target]);
+        assert_eq!(w.standin_dress_question(n).expect("asked").unlisted, [target]);
     }
 
     #[test]
     fn a_me_outfit_not_read_yet_is_said_to_be_read_not_missing() {
         let (mut w, n, me) = made_as_me();
         w.inventory.folders.get_mut(&me).expect("me").state = FetchState::Unknown;
-        assert_eq!(w.dress_standin_in_worn(n), Err(Refusal::MeReading));
+        assert_eq!(w.dress_standin_in_worn(n, &[]), Err(Refusal::MeReading));
+    }
+
+    /// Shape, skin, hair and eyes: the shape is the stand-in's own values,
+    /// the rest is painted as on us. The press changes the source of none.
+    #[test]
+    fn shape_skin_hair_and_eyes_come_from_where_they_did() {
+        let (mut w, n, _) = made_as_me();
+        let index = w.standins.position_of(n).expect("listed");
+        let of = |w: &World| {
+            let o = w.standins.list[index].outfit.clone().expect("dressed");
+            let body = serde_json::to_value(&o.parts).expect("written")[0]["update"]["texture_entry"].clone();
+            (o.params.clone(), o.bakes.clone(), body)
+        };
+        let before = of(&w);
+        wear(&mut w, SCARF, SCARF_ITEM);
+        assert_eq!(w.dress_standin_in_worn(n, &[]), Ok(None));
+        assert_eq!(of(&w), before);
+    }
+
+    #[test]
+    fn two_me_outfits_that_fit_are_said_to_be_two() {
+        let mut w = crate::world::standins::tests::world();
+        take_off(&mut w, crate::world::standins::tests::HAT);
+        wear(&mut w, crate::world::standins::tests::HAT, HAT_ITEM);
+        me_outfit(&mut w, FetchState::Fetched);
+        named_me_outfit(&mut w, FetchState::Fetched, "me - again", 13);
+        let n = w.new_standin(false).expect("made");
+        assert_eq!(w.standin_me_outfit(n), Err(Refusal::MeTwoFit));
+    }
+
+    #[test]
+    fn a_me_outfit_of_huds_alone_keeps_nothing() {
+        let (mut w, n, me) = made_as_me();
+        link_piece(&mut w, me, HUD_ITEM, 31);
+        w.inventory.folders.get_mut(&me).expect("me").items.remove(0);
+        assert_eq!(w.dress_standin_in_worn(n, &[]), Err(Refusal::MeEmpty));
     }
 }

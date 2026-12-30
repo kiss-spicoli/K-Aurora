@@ -217,8 +217,10 @@ pub enum Refusal {
     NoMeOutfit,
     /// The "Me" outfit has no attachments, so there is nothing to keep.
     MeEmpty,
-    /// A piece of the "Me" outfit is neither on it nor on us.
-    MePiece,
+    /// Several "Me" outfits fit and none is noted on it.
+    MeTwoFit,
+    /// Our Current Outfit folder is not read, so what is missing is not known.
+    ListUnread,
     /// More than a stand-in can wear.
     TooMuch,
     Full,
