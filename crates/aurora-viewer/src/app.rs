@@ -1360,10 +1360,6 @@ pub struct App {
     demo_bands: Option<crate::world::distance_bands::DistanceBands>,
     /// Distance bands' edges found from the scene, while that way is chosen.
     band_finder: crate::world::distance_bands::auto::Finder,
-    /// The point `bands focus` set in the demo.
-    demo_band_focus: Option<Vec3>,
-    /// A Scene was restored: the finder forgets once the camera is there.
-    band_forget: bool,
     map_tiles: ui::map_tiles::MapTiles,
     /// Far terrain while it is on (app/far_terrain.rs).
     far_terrain: Option<Box<crate::far_terrain::FarTerrain>>,
@@ -3015,8 +3011,6 @@ impl App {
             region_tracker_ui: Default::default(),
             demo_bands: crate::world::distance_bands::demo_bands(),
             band_finder: Default::default(),
-            demo_band_focus: None,
-            band_forget: false,
             map_tiles: ui::map_tiles::MapTiles::new(),
             far_terrain: None,
             far_limits: None,
@@ -7243,7 +7237,7 @@ impl App {
         if self.camera.mouselook() {
             return None;
         }
-        let focus = self.demo_band_focus.or_else(|| self.camera.picked_focus_point());
+        let focus = self.camera.picked_focus_point();
         if let Some(point) = focus.filter(|p| grid.sees(*p)) {
             return Some((Who::Focus, point.distance(grid.camera)));
         }
@@ -15905,10 +15899,6 @@ impl App {
         let read_back = gfx.renderer.take_depth_grid();
         // (and while "Personal lighting" tells the distances)
         let tells = self.panels.personal_lighting && bands.from_scene && !bands.manual_edges;
-        if self.band_forget && !self.camera.still_coming() {
-            self.band_forget = false;
-            self.band_finder.forget(self.camera.position);
-        }
         let depth_grid = if bands.reads_scene() || tells {
             // (a photo in parts, a 360° snapshot, a film: not "Freeze the
             // world", where the camera flies on and the edges go with it)
