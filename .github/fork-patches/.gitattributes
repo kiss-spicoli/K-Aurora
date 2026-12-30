@@ -1,2 +1,5 @@
 # applied with git apply on every runner: never converted to CRLF
 *.patch -text
+# run on every runner, Windows' checkout included
+*.sh text eol=lf
+*.py text eol=lf
