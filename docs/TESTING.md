@@ -12394,9 +12394,10 @@ Viewer's upload window.
   where the avatar stands (800), again once the neighbour is gone from the
   list (960), and after a teleport from "Demo Elsewhere" (1130), the question
   shown from 1040. The log gives the view each time, the Scene with the way to
-  the neighbour, and where the avatar lands; the viewer quits at 1510. Run it
-  with `AURORA_FPS_LIMIT=60` or less. Stills:
-  `AURORA_CAPTURE_FRAMES=790,870,1030,1120,1490`.
+  the neighbour, and where the avatar lands. The window closes at 1505, so
+  that the last still shows the avatar in the middle of the view; the viewer
+  quits at 1560. Run it with `AURORA_FPS_LIMIT=60` or less. Stills:
+  `AURORA_CAPTURE_FRAMES=790,870,1030,1120,1490,1540`.
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
   `ui/spelling.rs`): `1` puts "Helo, I will teleport to the sandbox with
   my frends" in the chat bar and "Teh avatar is waiting at the landng

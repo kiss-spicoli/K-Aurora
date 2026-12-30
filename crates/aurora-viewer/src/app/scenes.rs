@@ -1184,7 +1184,8 @@ impl App {
     /// avatar's place. It is restored where the avatar stands; again once the
     /// neighbour is gone from the list; and after a teleport from "Demo
     /// Elsewhere" (the offline one lands in the same region, which gets its
-    /// name back meanwhile), the neighbour still gone.
+    /// name back meanwhile), the neighbour still gone. Then the window closes,
+    /// so that the avatar is seen in the view.
     fn scenes_neighbour_demo(&mut self, size: (u32, u32)) {
         const NAME: &str = "Over the neighbour";
         const NEIGHBOUR: &str = "Demo Neighbour";
@@ -1268,7 +1269,9 @@ impl App {
                 self.log_demo_view("teleport arrived without the neighbour", size);
                 log::info!("demo scenes: the avatar landed at {:?}", self.world.agent.position);
             }
-            1510 => {
+            // away for the last still: it lies over the middle of the view
+            1505 => self.panels.scenes = false,
+            1560 => {
                 log::info!("demo scenes: quitting");
                 self.confirm_exit(crate::ui::exit::Action::Quit);
             }
