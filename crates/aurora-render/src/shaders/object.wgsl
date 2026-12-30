@@ -2976,6 +2976,7 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
     // occlusion leaves alone
     gloss_sky *= specular_occlusion(frag, r, 1.0 - spec.a, 1.0);
     // the looks' reflection gain, on the reflected surroundings
+    let env_plain = env_sky;
     env_sky *= frame.sky_horizon.w;
     glare_sky *= frame.sky_horizon.w;
     if (spec.a > 0.0) {
@@ -2998,7 +2999,10 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
         // applyLegacyEnv
         var fresnel = 1.0 - dot(v, n);
         fresnel = min(fresnel * fresnel + env, 1.0);
-        col = mix(col, env_sky * env * fresnel * 0.5, env);
+        // a reflection gain below 1 takes that much less of the face's own
+        // colour, which a face of full environment would otherwise lose whole
+        let gain = frame.sky_horizon.w;
+        col = mix(col, select(env_sky, env_plain, gain < 1.0) * env * fresnel * 0.5, env * min(gain, 1.0));
         legacy_glare += clamp(max(max(glare_sky.r, glare_sky.g), glare_sky.b), 0.0, 1.0) * env;
     }
     return col;
@@ -6173,7 +6177,8 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
     var alpha = tex.a * opacity;
     if ((in.flags & PART_EMISSIVE) == 0u) {
         // lit by the environment: ambient plus a share of the sun
-        let light = frame.sky_zenith.rgb * 0.6 + frame.sky_horizon.rgb * 0.4
+        // (Light balance's ambient gain: `ground_color`'s w)
+        let light = (frame.sky_zenith.rgb * 0.6 + frame.sky_horizon.rgb * 0.4) * frame.ground_color.w
                   + frame.sun_color.rgb * max(frame.sun_dir.z, 0.0) * 0.25;
         col *= light;
     }

@@ -889,8 +889,7 @@ fn light_balance(ui: &mut egui::Ui, p: &Palette, gains: &mut [f32; 3], classic_s
     let [sun, ambient, reflection] = gains;
     let range = crate::looks::GAIN_RANGE;
     ui.add_enabled_ui(!classic_sky, |ui| {
-        slider(ui, p, aurora_i18n::tr!("looks-sun-gain"), sun, range.clone())
-            .on_hover_text(aurora_i18n::tr!("looks-sun-gain-help"));
+        slider(ui, p, aurora_i18n::tr!("looks-sun-gain"), sun, range.clone()).on_hover_text(aurora_i18n::tr!("looks-sun-gain-help"));
         // (the sky has an "Ambient" of its own further down)
         slider(ui, p, aurora_i18n::tr!("looks-ambient-gain"), ambient, range.clone())
             .on_hover_text(aurora_i18n::tr!("looks-ambient-gain-help"));
