@@ -131,6 +131,10 @@ impl ScenesUi {
         }
         crate::ui::scroll_area::ScrollArea::vertical()
             .max_height(LIST_HEIGHT)
+            // never less for want of room: a list that takes what is free
+            // made a window taller than its room flip between two layouts
+            // every frame, and no click landed
+            .min_scrolled_height(LIST_HEIGHT)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 for entry in entries {
@@ -257,5 +261,61 @@ mod tests {
         scene.camera_specification.frustum_draw_distance = 128.4;
         assert_eq!(other_draw_distance(&scene, 128.0), None);
         assert_eq!(other_draw_distance(&scene, 200.0), Some((128, 200)));
+    }
+
+    /// The window's rect, and whether its whole body scrolled, over ten
+    /// frames at rest, and the room between the bars.
+    fn at_rest(height: f32) -> (Vec<(egui::Rect, bool)>, egui::Rect) {
+        let entries: Vec<Entry> = ["a", "b", "c", "d", "e", "f", "g", "h"]
+            .iter()
+            .map(|name| Entry {
+                file: (*name).to_owned(),
+                scene: crate::scenes::tests::scene(name),
+            })
+            .collect();
+        let mut ui = ScenesUi::default();
+        let p = crate::theme::Theme::default().palette();
+        let ctx = egui::Context::default();
+        // the app's own spacing and text sizes
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let screen = egui::Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, height));
+        // with the island bars the windows are laid out between them and may
+        // be moved over the whole screen
+        let room = egui::Rect::from_min_max(Pos2::new(0.0, 67.0), Pos2::new(1280.0, height - 55.0));
+        crate::ui::layout::set_work_area(&ctx, room);
+        crate::ui::layout::set_move_area(&ctx, screen);
+        let mut rects = Vec::new();
+        for frame in 0..30 {
+            let mut open = true;
+            let input = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |root| {
+                ui.show(root.ctx(), &p, &mut open, &entries, 128.0, &|_| false);
+            });
+            // no renderer takes the font atlas here
+            output.textures_delta.clear();
+            if frame >= 20 {
+                let id = egui::Id::unique(WINDOW);
+                let scrolls = ctx.data(|d| d.get_temp::<bool>(id.with("body_scrolls"))).unwrap_or(false);
+                rects.push((ctx.memory(|m| m.area_rect(id)).expect("shown"), scrolls));
+            }
+        }
+        (rects, room)
+    }
+
+    /// Taller than its room, the window scrolls as a whole and stays so.
+    #[test]
+    fn the_window_holds_still_however_low_the_viewer() {
+        let mut moving = Vec::new();
+        for height in (420..=900).step_by(10) {
+            let (rects, room) = at_rest(height as f32);
+            let first = rects[0];
+            if rects.iter().any(|r| *r != first) || first.0.height() > room.height() + 0.5 {
+                moving.push((height, first.0.height(), room.height(), rects.iter().filter(|r| r.1).count()));
+            }
+        }
+        assert!(moving.is_empty(), "(screen, window, room, frames scrolled): {moving:?}");
     }
 }
