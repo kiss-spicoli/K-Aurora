@@ -2369,7 +2369,7 @@ mod tests {
         w.objects.children_of(&w.objects.get(idx).expect("object").key).len()
     }
 
-    fn appearance(values: Vec<u8>) -> (aurora_net::AvatarAppearance, u64) {
+    pub(super) fn appearance(values: Vec<u8>) -> (aurora_net::AvatarAppearance, u64) {
         (
             aurora_net::AvatarAppearance {
                 avatar_id: Uuid::nil(),

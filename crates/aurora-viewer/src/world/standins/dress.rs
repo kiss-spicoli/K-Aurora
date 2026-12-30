@@ -886,20 +886,35 @@ mod tests {
     }
 
     /// Shape, skin, hair and eyes: the shape is the stand-in's own values,
-    /// the rest is painted as on us. The press changes the source of none.
+    /// the rest is painted as on us. Both bodies differ here, so that the
+    /// source of each is told apart.
     #[test]
     fn shape_skin_hair_and_eyes_come_from_where_they_did() {
         let (mut w, n, _) = made_as_me();
         let index = w.standins.position_of(n).expect("listed");
         let of = |w: &World| {
             let o = w.standins.list[index].outfit.clone().expect("dressed");
-            let body = serde_json::to_value(&o.parts).expect("written")[0]["update"]["texture_entry"].clone();
+            let body = o.parts.clone();
+            let body = serde_json::to_value(&body).expect("written")[0]["update"]["texture_entry"].clone();
             (o.params.clone(), o.bakes.clone(), body)
         };
         let before = of(&w);
+        // we become another body: another shape, skin and bake
+        let me = w.agent_id;
+        let painted = Uuid::from_u128(0xB0D7);
+        w.appearances.insert(me, crate::world::standins::tests::appearance(vec![9, 9]));
+        w.local_bakes.insert(8, painted);
+        let own = w.objects.index_of_uuid(&me).expect("us");
+        let mut te = aurora_prim::te::TextureEntry::default();
+        te.faces[0].texture = painted;
+        w.objects.get_mut(own).expect("us").te = Some(Arc::new(te.clone()));
         wear(&mut w, SCARF, SCARF_ITEM);
         assert_eq!(w.dress_standin_in_worn(n, &[]), Ok(None));
-        assert_eq!(of(&w), before);
+        let after = of(&w);
+        assert_eq!(after.0, before.0, "the shape stays the stand-in's");
+        assert_eq!(after.1[8], Some(painted), "the bakes are ours now");
+        assert_ne!(after.1, before.1);
+        assert_eq!(after.2, serde_json::to_value(Some(te)).expect("written"), "and so is the skin");
     }
 
     #[test]
