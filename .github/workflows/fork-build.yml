@@ -1,6 +1,6 @@
 name: Fork build
 # names the ref, so that a script can find the run it started
-run-name: Fork build of ${{ inputs.ref }}
+run-name: ${{ startsWith(inputs.ref, 'test/sync-') && 'Join of the night, ' || '' }}Fork build of ${{ inputs.ref }}
 
 # Test builds of this fork for outside testers. Started by hand from the
 # Actions tab and never by a push, a tag or a pull request. It lives on the

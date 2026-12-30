@@ -1,6 +1,6 @@
 name: Fork check
 # names the ref, so that a script can find the run it started
-run-name: Fork check of ${{ inputs.ref }}
+run-name: ${{ startsWith(inputs.ref, 'test/sync-') && 'Join of the night, ' || '' }}Fork check of ${{ inputs.ref }}
 
 # The checks of scripts/check.ps1, on GitHub's runners instead of the
 # owner's PC: formatting, clippy with warnings as errors (Windows; Linux
