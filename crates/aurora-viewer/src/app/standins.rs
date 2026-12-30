@@ -14,7 +14,7 @@ use crate::ui::{menu, widgets};
 use crate::world::standins::dress::ME_WORD;
 use crate::world::standins::store::{self, Loaded, Saved};
 use crate::world::standins::{Change, Refusal, STAND};
-use crate::world::standins::{backup, outfits};
+use crate::world::standins::{backup, outfits, pieces};
 
 /// How far a stand-in steps up (m above its feet), and how far ahead it
 /// looks for the next tread.
@@ -170,6 +170,9 @@ pub(super) struct StandInSession {
     dress_like: Option<(u32, String, f64)>,
     /// The stand-in whose question about missing pieces its window shows.
     dress_asking: Option<u32>,
+    /// Keeping what we wear, piece by piece (boxed: the main thread's stack
+    /// is nearly full).
+    keeping: Box<pieces::Keeping>,
     /// The camera as it was before adopting.
     pub home: Option<crate::camera::Camera>,
     /// The stand-in the camera is on.
@@ -1098,6 +1101,8 @@ impl App {
             .collect();
         let typed_already = word != self.settings.standin_me_word;
         let mut entered = false;
+        let mut keep = self.settings.standin_keep_pieces;
+        let mut forget = false;
         egui::Area::new(egui::Id::unique("standin_dress_like"))
             .order(egui::Order::Foreground)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -1131,11 +1136,24 @@ impl App {
                         egui::TextEdit::singleline(b).desired_width(f32::INFINITY).char_limit(32)
                     });
                     entered = field.lost_focus();
+                    widgets::divider(ui, p);
+                    widgets::checkbox(ui, p, &mut keep, aurora_i18n::tr!("standin-pieces-keep"));
+                    ui.label(aurora_i18n::tr!("standin-pieces-keep-note"));
+                    forget = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-pieces-forget")).clicked();
                     if question.is_none() {
                         cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();
                     }
                 });
             });
+        // (the switch and "Forget" act at once, whatever is picked after)
+        if keep != self.settings.standin_keep_pieces {
+            self.settings.standin_keep_pieces = keep;
+            self.settings.save();
+            self.standins.keeping = Default::default();
+        }
+        if forget {
+            self.standin_forget_pieces();
+        }
         // Cancel leaves everything as it was, the word too
         if entered && !cancel && word != self.settings.standin_me_word {
             self.settings.standin_me_word = word.clone();
@@ -1605,6 +1623,7 @@ impl App {
 
     /// Nothing of an earlier login's stays.
     fn standin_forget_login(&mut self) {
+        self.standins.keeping = Default::default();
         self.standin_written(true);
         self.standins.unwritten = false;
         self.standins.failed_at = None;
@@ -1810,6 +1829,44 @@ impl App {
         self.standins.seals.get_or_insert_with(store::Seals::installation).clone()
     }
 
+    /// While the switch is on: keep what we wear, so that a stand-in can be
+    /// dressed in it later without our wearing it.
+    fn standin_keep(&mut self, elapsed: f32) {
+        if !self.settings.standin_keep_pieces || !self.standin_persists() || !self.world.standins_loaded() {
+            return;
+        }
+        let seals = self.standin_seals();
+        let ended = if seals.kept {
+            let agent = self.world.agent_id;
+            let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
+            self.standins.keeping.tick(&self.world, elapsed, || {
+                let folder = pieces::folder(&crate::settings::account_dir(&agent), &grid);
+                pieces::PieceStore::new(folder, seals.key, true)
+            })
+        } else {
+            // (no key kept: nothing is written)
+            Some(Err(std::io::Error::other("no key is kept")))
+        };
+        if let Some(Err(e)) = ended
+            && !std::mem::replace(&mut self.standins.keeping.said, true)
+        {
+            log::warn!("pieces for stand-ins not kept: {e}");
+            self.standin_say(aurora_i18n::tr!("standin-pieces-unsaved"));
+        }
+    }
+
+    /// "Forget kept pieces": all of this account's, on every grid.
+    fn standin_forget_pieces(&mut self) {
+        let _ = self.standins.keeping.wait();
+        match pieces::forget(&crate::settings::account_dir(&self.world.agent_id)) {
+            Ok(()) => self.standin_say(aurora_i18n::tr!("standin-pieces-forgotten")),
+            Err(e) => {
+                log::warn!("the kept pieces not removed: {e}");
+                self.standin_say(aurora_i18n::tr!("standin-pieces-not-forgotten"));
+            }
+        }
+    }
+
     fn standin_remove_copy(&mut self) {
         let account = crate::settings::account_dir(&self.world.agent_id);
         match backup::remove(&account) {
@@ -1940,6 +1997,7 @@ impl App {
         if self.standins.since_save >= 1.0 {
             self.standins.since_save = 0.0;
             self.standin_save();
+            self.standin_keep(1.0);
         }
     }
 

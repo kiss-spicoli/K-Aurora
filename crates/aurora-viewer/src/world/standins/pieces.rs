@@ -127,6 +127,8 @@ pub struct Keeping {
     worn: HashSet<Uuid>,
     since: f32,
     writing: Option<JoinHandle<io::Result<()>>>,
+    /// Said already that it could not be kept.
+    pub said: bool,
 }
 
 impl Keeping {
