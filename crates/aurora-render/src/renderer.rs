@@ -18492,6 +18492,8 @@ impl Backend {
             tex_lod_x: main.tex_lod[0],
             mirror_normal: [main.mirror_plane[0], main.mirror_plane[1], main.mirror_plane[2]],
             probes_enabled: 0,
+            // (set above from `f.bands`: none, and the sets leave the code out)
+            bands: main.band_mid[3] > 0.5 || main.band_light[0][3] > 0.5,
         };
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];

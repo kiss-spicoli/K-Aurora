@@ -1698,6 +1698,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
                 ("DEPTH_FACE_CULL", 1.0),
                 ("FOLD_AVATAR_NO_WATER", 1.0),
                 ("FOLD_AVATAR_NO_SNOW", 1.0),
+                ("FOLD_NO_BANDS", 1.0),
             ];
             crate::shader_prune::staged(&module, &info, stage, entry, &constants);
         }

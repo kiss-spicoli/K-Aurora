@@ -399,6 +399,10 @@ const FOLD_PROBES_ENABLED: u32 = 0u;
 // No water or snow marked in any of this frame's joint palettes.
 const FOLD_AVATAR_NO_WATER: bool = false;
 const FOLD_AVATAR_NO_SNOW: bool = false;
+// No distance has a value of its own this frame (Distance Bands, the light
+// balance's gains and colours with them): the bands' functions return what
+// they are given, and their code is left out. Off, the uniforms are read.
+const FOLD_NO_BANDS: bool = false;
 // The water's own, in its sets alone (pipeline_fold.rs `WaterSwitches`): the
 // eye is over the water, and no rain falls on it. Off, the uniforms are read.
 const FOLD_WATER_ABOVE: bool = false;
@@ -943,10 +947,18 @@ fn in_reflection_pass() -> bool {
 // add to it; here each surface keeps their share (`lamps`) aside. Off, every
 // function returns what it was given.
 fn bands_on() -> bool {
+    if (FOLD_NO_BANDS) { return false; }
     return frame.band_mid.w > 0.5;
 }
 
+// Show bands, which is never set without the bands.
+fn bands_shown() -> bool {
+    if (FOLD_NO_BANDS) { return false; }
+    return frame.band_mid.w > 1.5;
+}
+
 fn band_light_on() -> bool {
+    if (FOLD_NO_BANDS) { return false; }
     return frame.band_light[0].w > 0.5;
 }
 
@@ -1048,19 +1060,19 @@ fn band_water_gain(world_pos: vec3<f32>) -> f32 {
 // Show bands: water marks itself in a colour of its own, the bands' colours
 // over it (linear of waterF.glsl's 0.1, 0.9, 0.5).
 fn band_water_show(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
-    if (frame.band_mid.w < 1.5) { return col; }
+    if (!bands_shown()) { return col; }
     return band_show(mix(col, vec3<f32>(0.01, 0.79, 0.21), 0.5), world_pos);
 }
 
 // The Show bands colours (Mid amber, Far blue, Near clear).
 fn band_shown(col: vec3<f32>, w: vec2<f32>) -> vec3<f32> {
-    if (frame.band_mid.w < 1.5) { return col; }
+    if (!bands_shown()) { return col; }
     let tint = mix(vec3<f32>(1.0, 0.32, 0.01), vec3<f32>(0.03, 0.21, 1.0), w.y);
     return mix(col, tint, 0.4 * max(w.x, w.y));
 }
 
 fn band_show(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
-    if (frame.band_mid.w < 1.5) { return col; }
+    if (!bands_shown()) { return col; }
     return band_shown(col, band_weights(world_pos));
 }
 
@@ -1321,7 +1333,10 @@ fn sample_probes_ex(pos: vec3<f32>, dir: vec3<f32>, lod: f32, irradiance: bool, 
         }
     }
     walk_lit = probe_mix(lit0, lit1, w0, w1, dw1, sample_automatic).rgb;
-    probe_mixed_plain = probe_mix(plain0, plain1, w0, w1, dw1, sample_automatic).rgb;
+    // (without bands the plain sums are the sums themselves, and are left out)
+    if (!FOLD_NO_BANDS) {
+        probe_mixed_plain = probe_mix(plain0, plain1, w0, w1, dw1, sample_automatic).rgb;
+    }
     // mix automatic and manual probes
     if (sample_automatic && w0 > 0.0) {
         col0 /= w0;
@@ -1507,7 +1522,11 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
         out.lit = walk_lit;
         if (want_b) {
             out.b = sample_probes_ex(pos, b.dir, b.lod, b.irradiance, amblit, !automatic, outside);
-            out.b_plain = probe_mixed_plain;
+            if (FOLD_NO_BANDS) {
+                out.b_plain = out.b.rgb;
+            } else {
+                out.b_plain = probe_mixed_plain;
+            }
         }
         return out;
     }
@@ -1628,7 +1647,11 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
     out.lit = probe_mix(lit0, lit1, w0, w1, dw1, sample_automatic).rgb;
     if (want_b) {
         out.b = probe_mix(b0, b1, w0, w1, dw1, sample_automatic);
-        out.b_plain = probe_mix(plain0, plain1, w0, w1, dw1, sample_automatic).rgb;
+        if (FOLD_NO_BANDS) {
+            out.b_plain = out.b.rgb;
+        } else {
+            out.b_plain = probe_mix(plain0, plain1, w0, w1, dw1, sample_automatic).rgb;
+        }
     }
     return out;
 }

@@ -30,6 +30,7 @@ fn run_in(source: &str, functions: &[&str], cases: &[String]) -> Option<Vec<[f32
         "struct Frame {{ band_origin: vec4<f32>, band_edges: vec4<f32>, band_near: vec4<f32>,
             band_mid: vec4<f32>, band_far: vec4<f32>, band_water: vec4<f32> }}
         var<private> frame: Frame;
+        const FOLD_NO_BANDS: bool = false;
         @group(0) @binding(0) var<storage, read_write> results: array<vec4<f32>>;
         {body}
         @compute @workgroup_size(1)

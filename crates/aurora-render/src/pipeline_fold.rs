@@ -266,6 +266,9 @@ pub(super) struct Words {
     pub mirror_normal: [f32; 3],
     /// The `enabled` of the probes' set, as `Probes::upload` writes it.
     pub probes_enabled: u32,
+    /// A distance has a value of its own: `band_mid.w` (Distance Bands) or
+    /// `band_light[0].w` (their ambient and sun colour) is set.
+    pub bands: bool,
 }
 
 /// The folded elements of the float words: the constant's name and where it
@@ -389,6 +392,8 @@ fn extra_values(words: &Words) -> [Option<u32>; EXTRA.len()] {
 pub(super) struct Switches {
     blend: Blend,
     avatars: AvatarMarks,
+    /// [`Words::bands`]: without it the sets have no code for the bands.
+    bands: bool,
     light_mode_w: u32,
     /// The bits of [`FLOATS`]' values.
     floats: [u32; FLOATS.len()],
@@ -441,6 +446,7 @@ impl Switches {
         Some(Self {
             blend: words.blend,
             avatars: words.avatars,
+            bands: words.bands,
             light_mode_w: words.light_mode_w,
             floats,
             more,
@@ -473,6 +479,7 @@ impl Switches {
         let mut constants = vec![("FOLD_FRAME", 1.0), ("FOLD_LIGHT_MODE_W", f64::from(self.light_mode_w))];
         constants.push(("FOLD_AVATAR_NO_WATER", f64::from(u8::from(!self.avatars.water))));
         constants.push(("FOLD_AVATAR_NO_SNOW", f64::from(u8::from(!self.avatars.snow))));
+        constants.push(("FOLD_NO_BANDS", f64::from(u8::from(!self.bands))));
         constants.extend(
             FLOATS
                 .iter()
@@ -1162,10 +1169,11 @@ impl<P> Fold<P> {
                 }
                 // (how long it took: pipeline_batch's line before this one)
                 log::info!(
-                    "pipeline fold: a set made for the frame's switches ({} kept), avatars: {:?}, blend: {:?}",
+                    "pipeline fold: a set made for the frame's switches ({} kept), avatars: {:?}, blend: {:?}, distance bands: {}",
                     self.made.len(),
                     switches.avatars,
-                    switches.water.is_none().then_some(switches.blend)
+                    switches.water.is_none().then_some(switches.blend),
+                    switches.bands
                 );
                 self.pending = None;
             }
@@ -1511,6 +1519,7 @@ mod tests {
             tex_lod_x: -0.5,
             mirror_normal: [0.0, 0.0, 1.0],
             probes_enabled: 1,
+            bands: false,
         }
     }
 
@@ -1666,7 +1675,8 @@ mod tests {
         assert_eq!(value("FOLD_WATER_AIR_X"), 1.0);
         assert_eq!(value("FOLD_AVATAR_NO_WATER"), 0.0);
         assert_eq!(value("FOLD_AVATAR_NO_SNOW"), 0.0);
-        assert_eq!(constants.len(), 5 + FLOATS.len() + EXTRA.len() + WATER.len());
+        assert_eq!(value("FOLD_NO_BANDS"), 1.0);
+        assert_eq!(constants.len(), 6 + FLOATS.len() + EXTRA.len() + WATER.len());
         // the other switches: words whole, floats by their value
         assert_eq!(value("FOLD_MORE"), f64::from(more::ALL));
         assert_eq!(value("FOLD_LIGHT_MODE_Y"), 0.0);
@@ -1931,6 +1941,33 @@ mod tests {
                 assert!(left.iter().any(|f| f == "eval_material_base"));
             }
         }
+    }
+
+    #[test]
+    fn a_set_without_distance_bands_has_no_code_for_them() {
+        use crate::shader_prune::{functions_of, prune, prune_given};
+        let source = super::super::scene_shader_source(crate::blend_exact::EARLY_TEST, super::super::ShaderPaths::ALL);
+        let mut generic = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        prune(&mut generic);
+        for bands in [false, true] {
+            let switches = of(&Words { bands, ..words() }).unwrap();
+            let constants = switches.constants();
+            let mut module = generic.clone();
+            prune_given(&mut module, &constants);
+            for entry in ["fs_terrain", "fs_opaque", "fs_mask_g", "fs_blend_once", "fs_blend", "fs_water"] {
+                let left = functions_of(&module, naga::ShaderStage::Fragment, entry, &constants);
+                assert_eq!(left.iter().any(|f| f == "band_weights"), bands, "{entry} bands {bands}");
+            }
+            // the water's set is made for the same
+            let water = switches.with_water(WaterSwitches::default()).constants();
+            assert!(water.contains(&("FOLD_NO_BANDS", f64::from(u8::from(!bands)))));
+        }
+        // a frame with bands never draws with a set made without them
+        assert_ne!(of(&Words { bands: true, ..words() }), of(&words()));
+        assert_ne!(
+            of(&Words { bands: true, ..words() }).map(|s| s.with_water(WaterSwitches::default())),
+            of(&words()).map(|s| s.with_water(WaterSwitches::default()))
+        );
     }
 
     /// The water's own fragment module, for a dry day seen from above: no
@@ -2657,6 +2694,13 @@ mod tests {
                     "{file} reads {read} itself: a folded pipeline would not, use {accessor}"
                 );
             }
+        }
+        // the bands' switches: read by their three accessors alone
+        assert_eq!(shaders[0].1.matches("frame.band_mid.w").count(), 2);
+        assert_eq!(shaders[0].1.matches("frame.band_light[0].w").count(), 1);
+        for (file, src) in &shaders[1..] {
+            assert!(!src.contains("frame.band_mid.w"), "{file}: use bands_on() or bands_shown()");
+            assert!(!src.contains("frame.band_light[0].w"), "{file}: use band_light_on()");
         }
         // and the accessors are in use
         assert!(shaders[1].1.contains("frame_light_mode_w()") && shaders[2].1.contains("frame_misc()"));
