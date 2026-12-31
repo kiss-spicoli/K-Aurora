@@ -12281,7 +12281,7 @@ impl App {
         }
         // walking is the newer wish, whatever the camera does with it: a
         // Scene's view that landed and still waits is not wanted
-        if moving {
+        if moving && scenes::walks(&i, self.crouch_toggle.latched()) {
             self.leave_waiting_view();
         }
         // "Keep the camera still while posing" keeps the camera where the
