@@ -64,12 +64,10 @@ pub struct Own {
     pub water: Option<f32>,
 }
 
-/// The distances' settings (read and written below). Kept outside the sky, so they work in the shared
+/// The distances' settings. Kept outside the sky, so they work in the shared
 /// environment too. Ambient and sun colour of "All" are the sky's.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-// `remote`: the derived code is `Self::serialize` and `Self::deserialize`,
-// which the two impls below call
-#[serde(default, remote = "Self")]
+#[serde(default)]
 pub struct DistanceBands {
     /// Colour the bands on screen: for this session only.
     #[serde(skip)]
@@ -94,46 +92,6 @@ pub struct DistanceBands {
     /// The sun's and the moon's rays' own brightness in stops, while the
     /// distances are drawn: they no longer fade with Far (Aurora's own).
     pub rays_exposure: f32,
-}
-
-impl Serialize for DistanceBands {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        DistanceBands::serialize(self, serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for DistanceBands {
-    /// Also reads what the version before saved: a switch and one brightness,
-    /// tint and water brightness per distance.
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let saved = serde_json::Value::deserialize(deserializer)?;
-        let mut bands = DistanceBands::deserialize(&saved).map_err(serde::de::Error::custom)?;
-        if let Some(on) = saved.get("enabled").and_then(serde_json::Value::as_bool) {
-            bands.take_older(&saved, on);
-        }
-        Ok(bands)
-    }
-}
-
-impl DistanceBands {
-    /// The values of a file of the version before. Switched off there: none
-    /// of them was drawn, so none is taken.
-    fn take_older(&mut self, saved: &serde_json::Value, on: bool) {
-        if !on {
-            self.rays_exposure = 0.0;
-            return;
-        }
-        let number = |name: &str| saved.get(name).and_then(serde_json::Value::as_f64).map(|v| v as f32);
-        for (band, name) in ["near", "mid", "far"].into_iter().enumerate() {
-            let own = &mut self.own[band];
-            own.exposure = number(&format!("{name}_exposure")).filter(|v| *v != 0.0);
-            own.water = number(&format!("water_{name}_exposure")).filter(|v| *v != 0.0);
-            own.tint = saved
-                .get(format!("{name}_tint"))
-                .and_then(|v| serde_json::from_value::<[f32; 3]>(v.clone()).ok())
-                .filter(|t| *t != [1.0; 3]);
-        }
-    }
 }
 
 impl Default for DistanceBands {
@@ -363,8 +321,11 @@ impl DistanceBands {
     }
 }
 
-/// `AURORA_DEMO_BANDS`, empty when unset.
+/// `AURORA_DEMO_BANDS` in an `AURORA_DEMO` launch, else empty.
 pub fn demo_mode() -> String {
+    if std::env::var_os("AURORA_DEMO").is_none() {
+        return String::new();
+    }
     std::env::var("AURORA_DEMO_BANDS").map(|m| m.trim().to_owned()).unwrap_or_default()
 }
 
@@ -545,27 +506,19 @@ mod tests {
     }
 
     #[test]
-    fn a_file_of_the_version_before_keeps_its_distances() {
-        let older = r#"{"enabled":true,"far_exposure":-2.0,"far_tint":[0.5,0.6,1.0],"mid_exposure":0.0,
-            "mid_tint":[1.0,1.0,1.0],"water_far_exposure":-1.0,"rays_exposure":-0.5}"#;
-        let bands: DistanceBands = serde_json::from_str(older).unwrap();
-        assert_eq!(
-            bands.own[FAR],
-            Own {
-                exposure: Some(-2.0),
-                tint: Some([0.5, 0.6, 1.0]),
-                water: Some(-1.0),
-                ..Own::default()
-            }
-        );
-        assert_eq!((bands.own[NEAR], bands.own[MID]), (Own::default(), Own::default()));
-        // the edges are the preset's, from the scene; hand-set ones stay
-        assert_eq!((bands.rays_exposure, bands.from_scene, bands.manual_edges), (-0.5, true, false));
-        let off: DistanceBands = serde_json::from_str(&older.replace("\"enabled\":true", "\"enabled\":false")).unwrap();
-        assert!(!off.active() && off.from_scene);
-        let by_hand: DistanceBands = serde_json::from_str(r#"{"enabled":true,"manual_edges":true,"inner":7.0}"#).unwrap();
-        assert!(by_hand.manual_edges && by_hand.inner == 7.0);
-        // what is written now reads back as it is
+    fn what_is_written_reads_back_as_it_is() {
+        let mut bands = DistanceBands {
+            manual_edges: true,
+            inner: 7.0,
+            rays_exposure: -0.5,
+            ..DistanceBands::default()
+        };
+        bands.own[FAR] = Own {
+            exposure: Some(-2.0),
+            tint: Some([0.5, 0.6, 1.0]),
+            water: Some(-1.0),
+            ..Own::default()
+        };
         let again: DistanceBands = serde_json::from_str(&serde_json::to_string(&bands).unwrap()).unwrap();
         assert_eq!(again, bands);
     }

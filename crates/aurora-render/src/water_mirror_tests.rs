@@ -74,7 +74,10 @@ fn a_waves_ray_finds_what_it_truly_meets_on_gpu() {
     // the picture's own sky has Far's distance band, so has the sky given
     // where the picture hides it
     const BAND: &str = " * select(vec3<f32>(1.0), frame.band_far.rgb, bands_on())";
-    assert!(env[start..end].contains(&format!("return sky_color(dir){BAND};")), "the far sky in the water");
+    assert!(
+        env[start..end].contains(&format!("return sky_color(dir){BAND};")),
+        "the far sky in the water"
+    );
     let body = env[start..end]
         .replace("textureDimensions(water_refl_depth)", "SIZE")
         .replace("textureLoad(water_refl_depth, ", "picture_depth(")

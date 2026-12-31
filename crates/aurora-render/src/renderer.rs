@@ -18443,7 +18443,10 @@ impl Backend {
         let bands_shown = main.band_mid[3] > 1.5;
         // (the readers of last frame's picture take its tint out, not this
         // frame's: `scene_tinted` is set where that picture is copied)
-        let traced_bands = crate::gtao::bands_read([main.band_edges, main.band_near, main.band_mid, main.band_far], self.targets.scene_tinted.get());
+        let traced_bands = crate::gtao::bands_read(
+            [main.band_edges, main.band_near, main.band_mid, main.band_far],
+            self.targets.scene_tinted.get(),
+        );
         // what the indirect light takes out of the frame before, and the
         // light by distance at the traced hits
         let unbanded = f.bands.map_or(traced_bands, |b| b.unband_uniform(traced_bands));

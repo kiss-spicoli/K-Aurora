@@ -977,4 +977,3 @@ distance-bands-show-director = Grey while the Director is open: the colours woul
 distance-bands-reset-also = Also sets the distances back and switches their colours off.
 distance-bands-tint-help = Tint of the band. White leaves the colour alone.
 distance-bands-sun-color = Sun colour
-ui-environment-return-to-shared-environment-2-distances = Return to shared environment? Your sky changes go, and everything set for the distances' light and colour (brightness, tint, water, rays, ambient and sun colour). Light balance and where the distances start stay.

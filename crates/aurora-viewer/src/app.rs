@@ -1605,7 +1605,6 @@ pub struct App {
     env_ui: ui::environment::EnvironmentUi,
     /// The selector's folder fetches started (the selector was opened).
     env_scan: bool,
-    /// "Personal lighting" was open last frame (captures on opening).
     /// Personal Lighting changed a setting (the night sky's place, the light
     /// balance, the distances): saved once the mouse button is up.
     lighting_unsaved: bool,
