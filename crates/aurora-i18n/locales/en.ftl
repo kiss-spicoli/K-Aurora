@@ -2844,7 +2844,6 @@ ui-contacts-no-other-contact-sets = No other contact sets
 app-chat-commands-no-nearby-avatar-matches = No results for “{ $name }” among nearby residents.
 ui-contacts-no-contact-sets = No contact sets yet
 ui-options-no-group-chats = No group chats
-ui-environment-no-local-sky-to-edit = No local sky to edit.
 ui-land-media-no-contents = No contents
 ui-contacts-no-group-containing-was-found = No group containing “{ $value0 }” was found.
 ui-contacts-none-no-group-tag = None (no group tag)
