@@ -973,6 +973,12 @@ distance-bands-sun-color = Sun colour
 ui-environment-return-to-shared-environment-2-distances = Return to shared environment? Your sky changes go, and everything set for the distances' light and colour (brightness, tint, water, rays, ambient and sun colour). Light balance and where the distances start stay.
 
 
+command-search-asks-colors = Press Enter again to reset all colours
+command-search-asks-interface-colors = Press Enter again to reset all interface colours
+
+# (a measuring device is a meter here too)
+menu-keywords-perf = lag, fps, frame rate, framerate, slow, improve performance, complexity, show fps, fps counter, lag meter, statistics, stats, ping, benchmark
+menu-keywords-toolbar-interface-edit = toolbars, customise toolbar, edit toolbar
 menu-keywords-ui-bars-reset-camera-esc = camera stuck, recentre camera, camera behind avatar
 menu-keywords-world-land-owners = land owner colours, owned land overlay, who owns this land
 prefs-keywords-ui-options-accent-color = theme, ui colour, colour theme
