@@ -133,7 +133,6 @@ pub mod monitor;
 pub mod mouselook_combat;
 pub mod movelock;
 pub mod movement;
-pub mod my_lights;
 pub mod nameplate;
 pub mod nearby_media;
 pub mod news;
@@ -246,8 +245,6 @@ pub struct Panels {
     /// World map (Ctrl+M).
     pub world_map: bool,
     pub region_tracker: bool,
-    /// My Lights (`ui/my_lights.rs`).
-    pub my_lights: bool,
     pub beacons: bool,
     pub owned_land: bool,
     pub settings: bool,
@@ -390,7 +387,6 @@ impl Panels {
             minimap: settings.show_minimap,
             world_map: false,
             region_tracker: false,
-            my_lights: false,
             beacons: false,
             owned_land: false,
             settings: false,

@@ -17994,8 +17994,7 @@ impl Backend {
         // which lamps cast traced shadows, before the uniforms and the
         // projectors' maps ask
         if self.traces_lamps() {
-            // (none past the first light that casts no shadow)
-            let most = crate::rt_shadows::traced_of(self.settings.rt_tuning, &f.lights);
+            let most = crate::rt_shadows::traced_count(self.settings.rt_tuning);
             if (snapshot.is_some() || f.photo_tile != Mat4::IDENTITY) && f.film_job.is_none() {
                 self.lamp_casters.still(&f.lights, most);
             } else {

@@ -722,7 +722,6 @@ impl PlacedLight {
                 projector,
                 source_radius: 0.0,
                 source_id: self.source_id(),
-                no_shadows: false,
             },
             texture,
         })
@@ -742,10 +741,9 @@ pub fn harden(projector: &mut Projector) {
     projector.light_radius = 0.0;
 }
 
-/// Whether a frame's light is a studio light's, whatever its number: My
-/// Lights' ids begin where theirs end.
+/// Whether a frame's light is a studio light's, whatever its number.
 pub fn is_placed(light: &PointLight) -> bool {
-    (SOURCE_ID..crate::scene::MINE_SOURCE_ID).contains(&light.source_id)
+    light.source_id >= SOURCE_ID
 }
 
 /// Every studio light of the session, wherever it stays, and what the page
@@ -1958,8 +1956,7 @@ mod tests {
     }
 
     /// The numbers of the studio lights go past the first [`MAX`]: every one
-    /// a light can have is known as a studio light's, and none of My Lights'
-    /// or of a prim's is.
+    /// a light can have is known as a studio light's, and none of a prim's is.
     #[test]
     fn every_studio_light_is_known_by_its_number() {
         let mut l = one();
@@ -1968,7 +1965,7 @@ mod tests {
             assert!(is_placed(&drawn(&l).expect("on")), "{slot}");
         }
         let mut other = drawn(&l).expect("on");
-        for id in [1, SOURCE_ID - 1, crate::scene::MINE_SOURCE_ID, crate::scene::MINE_SOURCE_ID + 7] {
+        for id in [1, SOURCE_ID - 1] {
             other.source_id = id;
             assert!(!is_placed(&other), "{id}");
         }

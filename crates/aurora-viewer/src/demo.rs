@@ -320,8 +320,6 @@ pub mod mirror;
 pub mod missing_texture;
 #[path = "demo_muted_chat.rs"]
 pub mod muted_chat;
-#[path = "demo_my_lights.rs"]
-pub mod my_lights;
 /// A blocked resident talks in nearby chat, the history hiding, folding or
 /// greying the lines (AURORA_DEMO_MUTED_CHAT).
 /// A room lit by the sun through a doorway and by emissive strips, for the
@@ -10787,10 +10785,7 @@ pub fn sun_override() -> Option<Vec3> {
     static SUN: std::sync::OnceLock<Option<Vec3>> = std::sync::OnceLock::new();
     *SUN.get_or_init(|| match std::env::var("AURORA_DEMO_SUN").ok() {
         Some(v) => parse_sun(&v),
-        None => fog::sun()
-            .or_else(light_pillars::sun)
-            .or_else(soft_shadows::sun)
-            .or_else(my_lights::sun),
+        None => fog::sun().or_else(light_pillars::sun).or_else(soft_shadows::sun),
     })
 }
 

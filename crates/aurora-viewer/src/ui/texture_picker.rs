@@ -149,8 +149,6 @@ pub struct TexturePicker {
     drop_copy_transfer: bool,
     dropped_slot: Option<usize>,
     pub open: bool,
-    /// Over the full-frame photo view: above the overlay's controls.
-    pub over_viewfinder: bool,
     pipette_id: Option<egui::Id>,
     pipette_error: bool,
     /// The eyedropper's miss is a copyable item the list greys out.
@@ -445,16 +443,14 @@ impl TexturePicker {
     /// its asset: the gobos of the viewer, the inventory's textures with the
     /// rights `required`, the images of this PC, and "None". No other preset,
     /// no bake and no UUID field: nothing without a gobo, an item or a local
-    /// image behind it. My Lights' too (`over_photo` false), without the
-    /// gobos and this PC's images: its lights are saved, and the ids of both
-    /// are gone with the session.
-    pub(crate) fn open_items(&mut self, title: &str, current: Uuid, required: u32, over_photo: bool) {
+    /// image behind it.
+    pub(crate) fn open_items(&mut self, title: &str, current: Uuid, required: u32) {
         self.open(title, current);
         self.allow_none = true;
-        self.allow_local = over_photo;
-        self.allow_gobos = over_photo;
+        self.allow_local = true;
+        self.allow_gobos = true;
         self.required_permissions = required;
-        self.over_photo = over_photo;
+        self.over_photo = true;
     }
 
     /// PICK_MATERIAL: the inventory's materials, "Blank" = blank material.
@@ -783,7 +779,7 @@ impl TexturePicker {
         }
         let mut floater = Floater::new(window, self.title.clone(), corner, size);
         floater.min_size = Vec2::new(320.0, 480.0);
-        if self.over_viewfinder || self.over_photo {
+        if self.over_photo {
             floater.order = egui::Order::Foreground;
         }
         let preview_texture = self.preview_texture();

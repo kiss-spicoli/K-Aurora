@@ -8473,31 +8473,11 @@ pub(crate) fn traced_count(tuning: crate::RtTuning) -> usize {
     (tuning.lamps as usize).clamp(1, MAX_TRACED_LIGHTS)
 }
 
-/// The frame's lights up to the first that casts no shadow (`no_shadows`,
-/// put last in the list by the viewer).
-fn casting(lights: &[crate::types::PointLight]) -> &[crate::types::PointLight] {
-    let count = lights.iter().take_while(|l| !l.no_shadows).count();
-    &lights[..count]
-}
-
-/// How many of `lights`, the frame's first, cast traced shadows: those of
-/// [`traced_count`], up to the first that casts none ([`casting`]). The
-/// others still light the view, unshadowed (common.wgsl `shared_light`).
-pub(crate) fn traced_of(tuning: crate::RtTuning, lights: &[crate::types::PointLight]) -> usize {
-    let casting = casting(lights).len();
-    if casting == lights.len() {
-        // as before: the count asked for, whatever the list's length
-        traced_count(tuning)
-    } else {
-        casting.min(traced_count(tuning))
-    }
-}
-
 /// Where a light is, where a projector points and the top of its image.
 type LampPlace = (glam::Vec3, glam::Vec3, glam::Vec3);
 
 /// The frame's lights as the traced passes read them, in the frame uniform's
-/// order, all of those that cast ([`casting`]): the hits of the indirect light and of the reflections
+/// order, all of them: the hits of the indirect light and of the reflections
 /// are lit by each (rt_hit_plan.wgsl sends one ray at a hit, or four, however
 /// many lamps there are), and the view's own shadows take some of them
 /// ([`shadow_casters`]). With as many as cast traced shadows, a room of
@@ -8508,7 +8488,7 @@ type LampPlace = (glam::Vec3, glam::Vec3, glam::Vec3);
 /// rt_lights.wgsl `light_target`).
 fn traced_lights(lights: &[crate::types::PointLight], places: &mut HashMap<u32, LampPlace>, tuning: crate::RtTuning) -> Vec<TracedLightU> {
     let before = std::mem::take(places);
-    casting(lights)
+    lights
         .iter()
         .take(MAX_TRACED_LIGHTS)
         .map(|l| {
@@ -8748,7 +8728,7 @@ impl RtShadows {
         let tinted = l.points && lt.tinted;
         // (every listed lamp's, among the view's casters or not: one that
         // joins them did not come)
-        let traced = if l.points { casting(point_lights) } else { &[] };
+        let traced = if l.points { point_lights } else { &[] };
         let changed = l
             .changes
             .update(traced, light.sky(), clip_from_world, camera, 1.0 / LIGHTS_HISTORY, valid);
@@ -14372,29 +14352,6 @@ fn rule(v: vec4<f32>) -> f32 {{
     }
 
     #[test]
-    fn rt_shadows_lights_without_shadows_end_the_traced_ones() {
-        let lamp = |no_shadows: bool| crate::types::PointLight {
-            position: glam::Vec3::ZERO,
-            radius: 10.0,
-            color: glam::Vec3::ONE,
-            falloff: 0.5,
-            projector: None,
-            source_radius: 0.0,
-            source_id: 0,
-            no_shadows,
-        };
-        let tuning = crate::RtTuning::default();
-        let all = traced_count(tuning);
-        // every light casts: the count asked for, as before
-        assert_eq!(traced_of(tuning, &[lamp(false), lamp(false)]), all);
-        assert_eq!(traced_of(tuning, &[]), all);
-        // the traced ones stop at the first that casts none
-        assert_eq!(traced_of(tuning, &[lamp(false), lamp(false), lamp(true)]), 2.min(all));
-        assert_eq!(traced_of(tuning, &[lamp(true), lamp(true)]), 0);
-        assert_eq!(traced_lights(&[lamp(false), lamp(true)], &mut HashMap::new(), tuning).len(), 1);
-    }
-
-    #[test]
     fn rt_shadows_a_light_says_how_far_it_moved() {
         let lamp = |id: u32, x: f32| crate::types::PointLight {
             position: glam::Vec3::new(x, 0.0, 2.0),
@@ -14404,7 +14361,6 @@ fn rule(v: vec4<f32>) -> f32 {{
             projector: None,
             source_radius: 0.2,
             source_id: id,
-            no_shadows: false,
         };
         let mut places = HashMap::new();
         // a light seen for the first time has not moved
@@ -14444,7 +14400,6 @@ fn rule(v: vec4<f32>) -> f32 {{
             projector,
             source_radius: 0.4,
             source_id: 3,
-            no_shadows: false,
         };
         let listed = traced_lights(&[light(Some(beam)), light(None)], &mut HashMap::new(), crate::RtTuning::default());
         // the projector: flagged, its frustum's matrix and apex as the
@@ -14604,7 +14559,6 @@ fn rule(v: vec4<f32>) -> f32 {{
             projector: Some(Projector { light_radius, ..beam }),
             source_radius: 0.4,
             source_id: 3,
-            no_shadows: false,
         };
         let (sized, plain) = (light(0.5), light(0.0));
         let listed = traced_lights(&[sized, plain], &mut HashMap::new(), crate::RtTuning::default());
@@ -14630,7 +14584,6 @@ fn rule(v: vec4<f32>) -> f32 {{
             }),
             source_radius: 0.4,
             source_id: 3,
-            no_shadows: false,
         };
         let rest = glam::Quat::IDENTITY;
         let mut places = HashMap::new();
@@ -14705,7 +14658,6 @@ fn rule(v: vec4<f32>) -> f32 {{
                 projector: Some(beam),
                 source_radius: 0.0,
                 source_id: 0,
-                no_shadows: false,
             };
             let listed = traced_lights(&[light], &mut HashMap::new(), crate::RtTuning::default());
             let [x, y, z, _] = listed[0].beam.map(|column| column[3]);

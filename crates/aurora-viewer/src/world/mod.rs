@@ -220,7 +220,6 @@ pub mod maturity;
 pub mod mirror;
 pub mod motion;
 pub mod mutes;
-pub mod my_lights;
 pub mod names;
 pub mod night_sky;
 pub mod notice_topics;
@@ -715,8 +714,6 @@ pub struct World {
     pub hud_zoom: f32,
     pub hud_scales: hud_scale::HudScales,
     pub hud_locks: hud_lock::HudLocks,
-    /// My Lights: viewer-local photography lights (my_lights.rs).
-    pub my_lights: my_lights::Store,
     /// Names of our temporary attachments (temp_attachments.rs).
     pub temp_attachment_names: temp_attachments::TempAttachmentNames,
     pub hover_height: hover_height::HoverHeight,
@@ -1487,7 +1484,6 @@ impl World {
             hud_zoom: 1.0,
             hud_scales: Default::default(),
             hud_locks: Default::default(),
-            my_lights: Default::default(),
             temp_attachment_names: Default::default(),
             hover_height: Default::default(),
             favorites: Default::default(),
@@ -4059,7 +4055,6 @@ impl World {
                 self.tp_storage = tphistory::HistoryStorage::load(account.join(tphistory::TELEPORT_HISTORY_FILE));
                 self.hud_scales = hud_scale::HudScales::load(account.join(hud_scale::FILE));
                 self.hud_locks = hud_lock::HudLocks::load(account.join(hud_lock::FILE));
-                self.my_lights = my_lights::Store::load(&account.join(my_lights::FILE));
                 self.derender = derender::Derender::load(account.join(derender::FILE));
                 self.friends_only.reload = true;
                 self.media_filter = crate::media::filter::MediaFilter::load(account.join(crate::media::filter::FILE));
