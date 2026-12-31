@@ -19053,6 +19053,7 @@ scenes-teleport-busy = No teleport to { $region } now: another one is under way.
 scenes-teleport-refused = The teleport to { $region } was refused. The camera stays where it is.
 scenes-teleport-failed = "{ $name }" was not restored: the teleport to { $region } failed or was cancelled.
 scenes-teleport-elsewhere = "{ $name }" was not restored: the teleport did not end in { $region }.
+scenes-restore-waits = "{ $name }" is waiting for { $region } to come into view. The camera moves to it if that happens shortly.
 scenes-camera-region-unseen = The camera was over { $region } when this Scene was saved, and that region is not in view from here. The camera stays where it is.
 scenes-restore-held = A Scene cannot be restored while the camera is restricted.
 scenes-restore-headset = A Scene cannot be restored in the VR headset.

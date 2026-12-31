@@ -12559,9 +12559,11 @@ Viewer's upload window.
   where the avatar stands (800), again once the neighbour is gone from the
   list (960), and after a teleport from "Demo Elsewhere" (1130), the question
   shown from 1040. The log gives the view each time, the Scene with the way to
-  the neighbour, and where the avatar lands. The window closes at 1505, so
-  that the last still shows the avatar in the middle of the view; the viewer
-  quits at 1560. Run it with `AURORA_FPS_LIMIT=60` or less. Stills:
+  the neighbour, and where the avatar lands. The window closes at 1505, for a
+  last still of the view alone; the viewer quits at 1560. At the demo's own
+  start a block of the plaza stands between that view and the avatar: add
+  `AURORA_DEMO_POS=100,100` to see the avatar in the middle of the picture.
+  Run it with `AURORA_FPS_LIMIT=60` or less. Stills:
   `AURORA_CAPTURE_FRAMES=790,870,1030,1120,1490,1540`.
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
   `ui/spelling.rs`): `1` puts "Helo, I will teleport to the sandbox with

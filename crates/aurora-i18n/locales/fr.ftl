@@ -19066,6 +19066,7 @@ scenes-teleport-busy = Pas de téléportation vers { $region } pour l'instant : 
 scenes-teleport-refused = La téléportation vers { $region } a été refusée. La caméra reste où elle est.
 scenes-teleport-failed = « { $name } » n'a pas été restaurée : la téléportation vers { $region } a échoué ou a été annulée.
 scenes-teleport-elsewhere = « { $name } » n'a pas été restaurée : la téléportation ne s'est pas terminée à { $region }.
+scenes-restore-waits = « { $name } » attend que { $region } soit visible. La caméra s'y placera si cela se produit sous peu.
 scenes-camera-region-unseen = La caméra se trouvait au-dessus de { $region } lors de l'enregistrement de cette Scène, et cette région n'est pas visible d'ici. La caméra reste où elle est.
 scenes-restore-held = Impossible de restaurer une Scène tant que la caméra est restreinte.
 scenes-restore-headset = Impossible de restaurer une Scène dans le casque VR.

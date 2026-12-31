@@ -340,6 +340,16 @@ pub enum Refused {
     Io(String),
 }
 
+impl Refused {
+    /// What the log gets: a taken name is a Scene's, and may be a place's.
+    pub fn logged(&self) -> String {
+        match self {
+            Refused::NameTaken(_) => "the name is taken".to_owned(),
+            other => format!("{other:?}"),
+        }
+    }
+}
+
 impl From<io::Error> for Refused {
     fn from(e: io::Error) -> Self {
         Refused::Io(e.to_string())
@@ -365,7 +375,8 @@ pub fn load(dir: &Path) -> io::Result<Vec<Entry>> {
         };
         match read(&path) {
             Ok(scene) => entries.push(Entry { file, scene }),
-            Err(why) => log::warn!("scenes: {file} is not read: {why}"),
+            // (no file name: it is made from the Scene's, often a place)
+            Err(why) => log::warn!("scenes: a file is not read: {why}"),
         }
     }
     entries.sort_by_cached_key(|e| (e.scene.name.to_lowercase(), e.file.clone()));
@@ -950,6 +961,12 @@ pub(crate) mod tests {
         value["later"] = serde_json::json!(1);
         value["local_only_content"]["my_lights"] = serde_json::json!([]);
         assert_eq!(parse(&serde_json::to_vec(&value).unwrap()), Ok(scene("a")));
+    }
+
+    #[test]
+    fn the_log_does_not_get_a_taken_name() {
+        assert!(!Refused::NameTaken("Harbour".to_owned()).logged().contains("Harbour"));
+        assert!(Refused::Gone.logged().contains("Gone"));
     }
 
     #[test]

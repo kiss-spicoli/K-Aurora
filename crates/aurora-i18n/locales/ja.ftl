@@ -18723,6 +18723,7 @@ scenes-teleport-busy = 別のテレポート中のため、今は { $region } �
 scenes-teleport-refused = { $region } へのテレポートが拒否されました。カメラは動きません。
 scenes-teleport-failed = 「{ $name }」は復元されませんでした。{ $region } へのテレポートが失敗したか、中止されました。
 scenes-teleport-elsewhere = 「{ $name }」は復元されませんでした。到着したのは { $region } ではありませんでした。
+scenes-restore-waits = 「{ $name }」は { $region } が見えるようになるのを待っています。まもなく見えれば、カメラがそのビューに移動します。
 scenes-camera-region-unseen = このシーンを保存したとき、カメラは { $region } の上にありました。そのリージョンはここからは見えません。カメラは動きません。
 scenes-restore-held = カメラが制限されている間はシーンを復元できません。
 scenes-restore-headset = ＶＲヘッドセットの使用中はシーンを復元できません。

@@ -11491,8 +11491,11 @@ impl App {
 
     fn begin_teleport(&mut self, dest: String, show_progress: bool) {
         self.portal_journey = None;
-        // another teleport: the view waiting for the last one is given up
-        self.scene_journey = None;
+        // another teleport: the view waiting for the last one is given up, and
+        // the window no longer says that it waits
+        if self.scene_journey.take().is_some() {
+            self.scenes_ui.refusal = None;
+        }
         self.drop_clicks();
         self.stop_autopilot(true);
         if self.hud_drag.is_some() {
