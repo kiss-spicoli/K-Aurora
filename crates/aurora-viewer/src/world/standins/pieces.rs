@@ -635,9 +635,18 @@ mod tests {
             keeping.tick(&mut w, elapsed, &account, make);
             assert!(keeping.wait().is_none());
         }
-        // a write begun before it was switched off
         keep_all(&make(), &w.worn_pieces().expect("us"), false).expect("nothing to do");
         assert!(!account.exists(), "not even a folder");
+        // switched off again, with the folder of earlier pieces still there
+        set_on(&account, true).expect("switched");
+        std::fs::create_dir(folder(&account, "agni")).expect("folder");
+        set_on(&account, false).expect("switched");
+        keeping.tick(&mut w, AGAIN, &account, make);
+        assert!(keeping.wait().is_none(), "no write is begun");
+        // nor does one begun before it was switched off write anything
+        keep_all(&make(), &w.worn_pieces().expect("us"), false).expect("nothing to do");
+        assert!(files(&account).is_empty());
+        let _ = std::fs::remove_dir_all(account);
     }
 
     #[test]
