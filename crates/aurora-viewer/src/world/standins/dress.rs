@@ -1119,6 +1119,8 @@ mod tests {
                     _ => Vec::new(),
                 })
                 .map(|item| item.as_u128())
+                // (the hat that every outfit links to is asked for too)
+                .filter(|item| *item >= 10_000)
                 .collect()
         };
         assert_eq!(look(&mut w, &rows), (10_000..10_064).collect());
