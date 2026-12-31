@@ -72,7 +72,7 @@ pub fn section(
     }
     match tab.checked_sub(1) {
         None => {
-            colors(ui, p, &mut sky.ambient, &mut sky.sunlight, scale);
+            colors(ui, p, &mut sky.ambient, &mut sky.sunlight, scale, false);
             let mut tint = bands.tint;
             values(ui, p, &mut bands.exposure, &mut tint, &mut bands.water);
             bands.tint = tint;
@@ -85,7 +85,7 @@ pub fn section(
             let before = (ambient, sunlight);
             let (mut exposure, mut tint, mut water) = (bands.exposure_of(band), bands.tint_of(band), bands.water_of(band));
             let was = (exposure, tint, water);
-            colors(ui, p, &mut ambient, &mut sunlight, scale);
+            colors(ui, p, &mut ambient, &mut sunlight, scale, true);
             values(ui, p, &mut exposure, &mut tint, &mut water);
             // a value is the distance's own only once it is moved
             let own = &mut bands.own[band];
@@ -167,12 +167,17 @@ fn tuning(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands, draw_distan
     });
 }
 
-fn colors(ui: &mut egui::Ui, p: &Palette, ambient: &mut Vec3, sunlight: &mut Vec3, scale: f32) {
+fn colors(ui: &mut egui::Ui, p: &Palette, ambient: &mut Vec3, sunlight: &mut Vec3, scale: f32, distance: bool) {
     egui::Grid::new("personal_lighting_by_distance")
         .num_columns(4)
         .spacing(Vec2::new(8.0, 4.0))
         .show(ui, |ui| {
-            super::environment::color(ui, p, aurora_i18n::tr!("common-ambient"), ambient, scale);
+            let row = super::environment::color(ui, p, aurora_i18n::tr!("common-ambient"), ambient, scale);
+            // a distance takes its light over All's, not the colour itself
+            // (`DistanceBands::light`)
+            if distance {
+                row.on_hover_text(aurora_i18n::tr!("distance-bands-ambient-help"));
+            }
             super::environment::color(ui, p, aurora_i18n::tr!("distance-bands-sun-color"), sunlight, scale);
             ui.end_row();
         });
@@ -288,6 +293,62 @@ mod tests {
             assert_eq!(selector.distance_tint_drawn(&ctx, true), at != 0);
             // the switch keeps its state while it is out of sight
             assert!(bands.show);
+        }
+    }
+
+    #[test]
+    fn a_distance_says_what_its_ambient_does_and_all_does_not() {
+        fn texts(shape: &egui::Shape, out: &mut Vec<(String, egui::Rect)>) {
+            match shape {
+                egui::Shape::Text(t) => out.push((t.galley.text().to_owned(), shape.visual_bounding_rect())),
+                egui::Shape::Vec(v) => v.iter().for_each(|s| texts(s, out)),
+                _ => {}
+            }
+        }
+        let p = crate::theme::Theme::default().palette();
+        for tab in 0..4 {
+            let ctx = egui::Context::default();
+            ctx.all_styles_mut(|style| {
+                style.interaction.tooltip_delay = 0.0;
+                style.interaction.show_tooltips_only_when_still = false;
+            });
+            let mut bands = DistanceBands::default();
+            let mut sky = SkyFrame::default();
+            let mut time = 0.0;
+            // what is on the screen once the pointer has rested at `at`
+            let mut drawn = |at: Option<egui::Pos2>| {
+                let mut seen = Vec::new();
+                for frame in 0..4 {
+                    time += 0.5;
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 900.0))),
+                        time: Some(time),
+                        events: at.filter(|_| frame == 0).map(egui::Event::PointerMoved).into_iter().collect(),
+                        ..Default::default()
+                    };
+                    let mut chosen = tab;
+                    let output = crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                        section(ui, &p, &mut bands, &mut chosen, &mut sky, 3.0, 256.0, None, false);
+                    }));
+                    seen.clear();
+                    output.shapes.iter().for_each(|s| texts(&s.shape, &mut seen));
+                }
+                seen
+            };
+            let first = drawn(None);
+            let word = |label: &str| first.iter().find(|(t, _)| t == label).expect("drawn").1;
+            let ambient = word(aurora_i18n::tr!("common-ambient"));
+            let sun = word(aurora_i18n::tr!("distance-bands-sun-color"));
+            // the swatch's middle: past the label's column and the gap
+            let swatch = egui::pos2(ambient.left() + 122.0 + 8.0 + 22.0, ambient.center().y);
+            let hint = aurora_i18n::tr!("distance-bands-ambient-help");
+            for (at, on_swatch) in [(ambient.center(), false), (swatch, true)] {
+                let seen = drawn(Some(at));
+                let says = |text: &str| seen.iter().any(|(t, _)| t == text);
+                assert_eq!(says(hint), tab != 0, "tab {tab}, on the swatch: {on_swatch}");
+                assert_eq!(says(aurora_i18n::tr!("color-picker-open")), on_swatch, "tab {tab}");
+            }
+            assert!(!drawn(Some(sun.center())).iter().any(|(t, _)| t == hint), "tab {tab}: sun color");
         }
     }
 }

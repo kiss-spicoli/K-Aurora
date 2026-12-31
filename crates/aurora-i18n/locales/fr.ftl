@@ -18403,6 +18403,7 @@ distance-bands-far = Arrière-plan
 distance-bands-brightness = Luminosité (IL)
 distance-bands-brightness-help = En IL : -1 donne moitié moins de lumière. Tout ce qui est à cette distance sauf les lumières locales, surfaces lumineuses et pleine luminosité comprises.
 distance-bands-tint-help = Teinte de la zone. Le blanc ne change pas la couleur.
+distance-bands-ambient-help = Sauf avec un ciel classique, ceci rend la zone plus claire ou plus sombre sans la colorer ; pour la couleur, utilisez Teinte ou activez Ambiance du ciel colorée (Préférences › Graphismes › Ciel et environnement).
 # Instruments des véhicules (menu du loup › Véhicules)
 vehicle-menu = Véhicules
 vehicle-mode-boating = Bateau

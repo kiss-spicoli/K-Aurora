@@ -18102,6 +18102,7 @@ distance-bands-far = 遠景
 distance-bands-brightness = 明るさ (EV)
 distance-bands-brightness-help = 段数で指定します。-1 で半分です。ローカルライトを除く、その距離のすべて(発光面とフルブライトを含む)が対象です。
 distance-bands-tint-help = 距離帯の色合いです。白は色を変えません。
+distance-bands-ambient-help = クラシックな空以外では、距離帯の明るさが変わるだけで色は付きません。色を付けるには「色合い」を使うか、「空の環境光をカラーに」をオンにしてください（初期設定 › グラフィック › 空と環境）。
 # 乗り物の計器（オオカミメニュー › 乗り物）
 vehicle-menu = 乗り物
 vehicle-mode-boating = ボート

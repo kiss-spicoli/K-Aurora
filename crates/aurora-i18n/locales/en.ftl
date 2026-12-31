@@ -18389,6 +18389,7 @@ distance-bands-far = Background
 distance-bands-brightness = Brightness (EV)
 distance-bands-brightness-help = In stops: -1 is half as bright. Everything at that distance but the local lights, glowing and full-bright surfaces included.
 distance-bands-tint-help = Tint of the band. White leaves the color alone.
+distance-bands-ambient-help = Except under a classic sky, this makes the distance brighter or darker, not colored; for color use Tint, or turn on Colored sky ambient (Preferences › Graphics › Sky and environment).
 # Vehicle instruments (wolf menu › Vehicles)
 vehicle-menu = Vehicles
 vehicle-mode-boating = Boating

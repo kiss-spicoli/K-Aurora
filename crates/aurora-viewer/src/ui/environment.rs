@@ -991,14 +991,14 @@ fn labelled_slider(
 }
 
 /// A label and its color swatch (LLColorSwatchCtrl) showing `value / scale`,
-/// two grid cells.
-pub(super) fn color(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut Vec3, scale: f32) {
-    color_w(ui, p, label, value, scale, 122.0);
+/// two grid cells. The response covers both, for a hover text.
+pub(super) fn color(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut Vec3, scale: f32) -> egui::Response {
+    color_w(ui, p, label, value, scale, 122.0)
 }
 
 /// [`color`] with a wider label column (the sky and water editors).
-pub(super) fn color_w(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut Vec3, scale: f32, label_w: f32) {
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(label_w, 20.0), egui::Sense::hover());
+pub(super) fn color_w(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut Vec3, scale: f32, label_w: f32) -> egui::Response {
+    let (rect, name) = ui.allocate_exact_size(Vec2::new(label_w, 20.0), egui::Sense::hover());
     ui.painter().text(
         rect.left_center(),
         egui::Align2::LEFT_CENTER,
@@ -1010,10 +1010,13 @@ pub(super) fn color_w(ui: &mut egui::Ui, p: &Palette, label: &str, value: &mut V
     let [r, g, b] = (*value / scale).clamp(Vec3::ZERO, Vec3::ONE).to_array();
     let mut srgba = egui::Color32::from(egui::Rgba::from_rgb(r, g, b)).to_srgba_unmultiplied();
     ui.spacing_mut().interact_size = Vec2::new(44.0, 18.0);
-    if super::widgets::color_button(ui, p, ("sky_color", label), &mut srgba, false).changed() {
+    let swatch = super::widgets::color_button(ui, p, ("sky_color", label), &mut srgba, false);
+    if swatch.changed() {
         let linear = egui::Rgba::from(egui::Color32::from_rgb(srgba[0], srgba[1], srgba[2]));
         *value = Vec3::new(linear.r(), linear.g(), linear.b()) * scale;
     }
+    // the swatch first: a hover text then shows under the swatch's own
+    swatch | name
 }
 
 fn same_sky(a: &SkyFrame, b: &SkyFrame) -> bool {
