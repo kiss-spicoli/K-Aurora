@@ -12279,6 +12279,11 @@ impl App {
         {
             self.world.agent.yaw = yaw;
         }
+        // walking is the newer wish, whatever the camera does with it: a
+        // Scene's view that landed and still waits is not wanted
+        if moving {
+            self.leave_waiting_view();
+        }
         // "Keep the camera still while posing" keeps the camera where the
         // user put it: moving still walks, only the camera reset is skipped.
         let movement_resets_camera = moving && !self.settings.camera.keeps_still(self.ik_editor.posing());
@@ -12286,8 +12291,6 @@ impl App {
             // A stick held to look up/down keeps its aim while walking,
             // like held mouse steering, instead of fighting the pitch fade.
             let steering = self.mouse_mode == MouseMode::Steer || i.joystick_pitch != 0.0 || gamepad_movement;
-            // and a Scene's view that landed and still waits is not wanted
-            self.leave_waiting_view();
             let tilt = self.camera.tilt();
             self.camera.reset_view(
                 &mut self.world.agent,

@@ -124,10 +124,13 @@ fn give_up_landed(waiting: &mut Option<Journey>) {
 /// Another teleport gives up any (`landed_only` false); Escape, "Reset camera"
 /// and walking only one whose teleport has landed (`landed_only`). Moving the
 /// camera by hand gives up none: people look around after landing.
-pub(super) fn give_up_wait(waiting: &mut Option<Journey>, notice: &mut Option<String>, landed_only: bool) {
-    if waiting.take_if(|journey| !landed_only || journey.landed.is_some()).is_some() {
+/// True: one was given up.
+pub(super) fn give_up_wait(waiting: &mut Option<Journey>, notice: &mut Option<String>, landed_only: bool) -> bool {
+    let given_up = waiting.take_if(|journey| !landed_only || journey.landed.is_some()).is_some();
+    if given_up {
         *notice = None;
     }
+    given_up
 }
 
 /// Where the camera of a saved Scene goes, from where the avatar is. Err: why
@@ -468,7 +471,10 @@ impl App {
     /// Scene's view that landed and still waits, for its camera's sim, would
     /// undo it later.
     pub(super) fn leave_waiting_view(&mut self) {
-        give_up_wait(&mut self.scene_journey, &mut self.scenes_ui.refusal, true);
+        if give_up_wait(&mut self.scene_journey, &mut self.scenes_ui.refusal, true) {
+            // else a view that never came would look like a fault
+            log::info!("scenes: the waiting view is given up");
+        }
     }
 
     /// The camera goes to a saved Scene, with its lens, as if moved there by
@@ -1852,7 +1858,7 @@ mod tests {
     #[test]
     fn escape_and_walking_give_up_a_landed_view_and_its_notice() {
         let (mut journey, mut notice) = (waiting(true), said());
-        give_up_wait(&mut journey, &mut notice, true);
+        assert!(give_up_wait(&mut journey, &mut notice, true));
         assert!(journey.is_none());
         assert_eq!(notice, None);
     }
@@ -1860,7 +1866,7 @@ mod tests {
     #[test]
     fn escape_and_walking_leave_a_view_that_has_not_landed() {
         let (mut journey, mut notice) = (waiting(false), said());
-        give_up_wait(&mut journey, &mut notice, true);
+        assert!(!give_up_wait(&mut journey, &mut notice, true));
         assert!(journey.is_some(), "on its way, or its sim's rating is asked about");
         assert_eq!(notice, said());
     }
