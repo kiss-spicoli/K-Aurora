@@ -2763,7 +2763,6 @@ ui-contacts-no-other-contact-sets = 他のコンタクトセットはありま�
 app-chat-commands-no-nearby-avatar-matches = 「{ $name }」に一致する近くのアバターはいません。
 ui-contacts-no-contact-sets = コンタクトセットはありません
 ui-options-no-group-chats = グループチャットはありません
-ui-environment-no-local-sky-to-edit = 編集するローカルの空がありません。
 ui-land-media-no-contents = コンテンツなし
 ui-contacts-no-group-containing-was-found = 「{ $value0 }」を含むグループは見つかりませんでした。
 ui-contacts-none-no-group-tag = なし (グループタグなし)

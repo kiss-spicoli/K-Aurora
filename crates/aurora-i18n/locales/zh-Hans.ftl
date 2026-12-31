@@ -2396,7 +2396,6 @@ ui-contacts-no-other-contact-sets = 无其他联系人分组
 app-chat-commands-no-nearby-avatar-matches = 附近没有匹配“{ $name }”的化身。
 ui-contacts-no-contact-sets = 无联系人分组
 ui-options-no-group-chats = 无群组聊天
-ui-environment-no-local-sky-to-edit = 没有可编辑的本地天空。
 ui-land-media-no-contents = 无内容
 ui-contacts-no-group-containing-was-found = 未找到包含“{ $value0 }”的群组。
 ui-contacts-none-no-group-tag = 无（无群组头衔）

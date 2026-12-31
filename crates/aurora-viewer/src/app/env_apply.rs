@@ -215,11 +215,6 @@ impl App {
         p: &crate::theme::Palette,
         mut open: bool,
     ) -> Option<crate::ui::environment::EnvAction> {
-        // captureCurrentEnvironment: on opening, and again when another
-        // local change left no fixed sky to edit (onEnvironmentUpdated)
-        if open && (!self.lighting_was_open || self.world.eep.personal_sky().is_none()) {
-            self.world.eep.capture_personal();
-        }
         self.env_ui.beacons = [self.settings.sun_beacon, self.settings.moon_beacon];
         self.env_ui.night =
             (self.settings.night_sky == crate::world::night_sky::NightSky::Real).then_some(crate::ui::environment::NightSkyPick {
@@ -233,6 +228,8 @@ impl App {
         let balance = [s.sun_gain, s.ambient_gain, s.reflection_gain];
         self.env_ui.balance = balance;
         self.env_ui.classic_sky = !self.options_ui.sky_tone_mapped;
+        // (the sky is captured as the local one at the first change of it,
+        // not on opening)
         let reset = self.env_ui.show_lighting(ctx, p, &mut self.world.eep, &mut open);
         if self.env_ui.balance != balance {
             let s = &mut self.settings;
@@ -255,7 +252,6 @@ impl App {
             self.lighting_unsaved = false;
             self.settings.save();
         }
-        self.lighting_was_open = open;
         self.panels.personal_lighting = open;
         reset
     }
@@ -273,16 +269,12 @@ impl App {
                 EnvAction::Pick(kind, asset) => self.world.eep.request_local(asset, kind),
                 EnvAction::Shared => {
                     // LLFloaterEnvironmentAdjust::onButtonReset closes "Personal
-                    // lighting" before it clears the local environment: an open
-                    // one captures any local change that is not its own again
-                    // (onEnvironmentUpdated), so the shared sky would come back
-                    // at once as a frozen personal copy. Same here, for every
-                    // way back to the shared environment (Firestorm and the
-                    // Second Life viewer share that code); the notice is
-                    // Aurora's, so that the closing window is not a surprise.
+                    // lighting" before it clears the local environment. Same
+                    // here, for every way back to the shared environment; the
+                    // notice is Aurora's, so that the closing window is not a
+                    // surprise.
                     if self.panels.personal_lighting {
                         self.panels.personal_lighting = false;
-                        self.lighting_was_open = false;
                         self.env_ui.forget_reset_question();
                         self.world.notifications.push(
                             Kind::Info,

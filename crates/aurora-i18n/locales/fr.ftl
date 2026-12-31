@@ -2838,7 +2838,6 @@ ui-contacts-no-other-contact-sets = Aucun autre cercle
 app-chat-commands-no-nearby-avatar-matches = { "Aucun avatar à proximité ne correspond à « " }{ $name }{ " »." }
 ui-contacts-no-contact-sets = Aucun cercle
 ui-options-no-group-chats = Aucun chat de groupe
-ui-environment-no-local-sky-to-edit = Aucun ciel local à modifier.
 ui-land-media-no-contents = Aucun contenu
 ui-contacts-no-group-containing-was-found = { "Aucun groupe contenant « " }{ $value0 }{ " » n'a été trouvé." }
 ui-contacts-none-no-group-tag = Aucun (sans tag de groupe)

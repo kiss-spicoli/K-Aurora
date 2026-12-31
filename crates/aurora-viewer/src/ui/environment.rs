@@ -551,14 +551,10 @@ impl EnvironmentUi {
             // first and without a local sky: it acts on whatever sky is shown
             light_balance(ui, p, &mut self.balance, self.classic_sky);
             widgets::divider(ui, p);
-            let Some(mut s) = eep.personal_sky() else {
-                ui.label(
-                    RichText::new(aurora_i18n::tr!("ui-environment-no-local-sky-to-edit"))
-                        .size(12.0)
-                        .color(p.muted),
-                );
-                return;
-            };
+            // without a local sky the one shown is edited, and becomes the
+            // local one at the first change: opening the window does not
+            // leave the shared environment
+            let (mut s, local) = edited_sky(eep);
             let before = s;
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
             ui.spacing_mut().slider_width = 160.0;
@@ -684,10 +680,7 @@ impl EnvironmentUi {
             ui.add_space(4.0);
             out = foot_reset(ui, p, &mut self.confirm_reset, &mut self.balance);
             if !same_sky(&before, &s) {
-                eep.edit_personal(|sky| {
-                    *sky = s;
-                    true
-                });
+                write_sky(eep, local, s);
             }
         });
         if out.is_some() {
@@ -1297,10 +1290,75 @@ pub(crate) fn colour_names() -> [&'static str; 4] {
     ]
 }
 
+/// The sky "Personal lighting" shows, and whether it is the local one already.
+/// A photo light chosen (a photo window's, the Director's sun) is what the user
+/// sees: it is shown, and drawing it keeps nothing of it.
+fn edited_sky(eep: &EnvSelector) -> (SkyFrame, bool) {
+    if !eep.photo_choice().is_empty() {
+        return (eep.photo_sky(), false);
+    }
+    match eep.personal_sky() {
+        Some(sky) => (sky, true),
+        None => (eep.shown_sky(), false),
+    }
+}
+
+/// A change in the window: `sky` becomes the local sky (`local`: it is edited
+/// already), the light shown becoming the user's first.
+fn write_sky(eep: &mut EnvSelector, local: bool, sky: SkyFrame) {
+    if !local {
+        eep.capture_personal();
+    }
+    eep.edit_personal(|own| {
+        *own = sky;
+        true
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::widgets::elide_tests::{Frames, painted};
+
+    #[test]
+    fn a_photos_light_is_shown_and_kept_only_at_a_change() {
+        use crate::world::eep_env::FrameInput;
+        use crate::world::eep_photo::PhotoChoice;
+        let input = |now| FrameInput {
+            main_region: None,
+            eep_region: Some(false),
+            legacy_sun: Vec3::Z,
+            unix_secs: 1000.0,
+            now,
+            altitude: 25.0,
+        };
+        let sun = rotation_from(45.0, 10.0);
+        let mut eep = EnvSelector::default();
+        // as the app does, every frame the Director's sun is up
+        eep.set_photo(PhotoChoice {
+            sun: Some(sun),
+            ..PhotoChoice::default()
+        });
+        eep.frame(&input(1.0));
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut window = EnvironmentUi::default();
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                window.show_lighting(ui.ctx(), &p, &mut eep, &mut true);
+            });
+            output.textures_delta.clear();
+        }
+        assert!(eep.personal_sky().is_none(), "drawing keeps nothing");
+        assert!(!eep.photo_choice().is_empty());
+        assert!(!eep.take_local_dirty());
+        let (mut sky, local) = edited_sky(&eep);
+        assert!(!local && sky.sun_rotation.abs_diff_eq(sun, 1e-6), "the photo's sun is shown");
+        sky.gamma = 3.0;
+        write_sky(&mut eep, local, sky);
+        let kept = eep.personal_sky().expect("a change keeps the light");
+        assert!((kept.gamma - 3.0).abs() < 1e-6 && kept.sun_rotation.abs_diff_eq(sun, 1e-6));
+    }
 
     #[test]
     fn scrolling_environment_popup_keeps_its_width_across_frames_and_filtering() {
