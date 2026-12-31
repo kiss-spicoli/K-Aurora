@@ -144,8 +144,14 @@ impl App {
                 self.photo_free_camera();
             }
             ControlAction::Preset(preset) => self.switch_camera_view(preset),
-            ControlAction::ResetOrbit => self.reset_camera_view(),
-            ControlAction::ResetCamera => self.reset_camera_to_rear_view(),
+            ControlAction::ResetOrbit => {
+                self.leave_waiting_view();
+                self.reset_camera_view();
+            }
+            ControlAction::ResetCamera => {
+                self.leave_waiting_view();
+                self.reset_camera_to_rear_view();
+            }
             ControlAction::RollBy(delta) => {
                 if self.in_world() && !self.camera.mouselook() && self.camera.free().is_none() && self.camera.flycam.is_none() {
                     self.camera.roll += delta;

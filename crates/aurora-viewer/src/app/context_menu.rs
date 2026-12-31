@@ -1029,7 +1029,10 @@ impl App {
             CtxAction::StandUp => self.send(NetCommand::OneShotControl(control::STAND_UP)),
             CtxAction::SitGround => self.send(NetCommand::OneShotControl(control::SIT_ON_GROUND)),
             CtxAction::ToggleFly => self.toggle_fly(),
-            CtxAction::ResetCamera => self.reset_camera_view(),
+            CtxAction::ResetCamera => {
+                self.leave_waiting_view();
+                self.reset_camera_view();
+            }
             CtxAction::Im(id) => {
                 self.open_conversation_to_type(id);
             }

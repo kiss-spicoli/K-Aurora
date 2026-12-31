@@ -7328,6 +7328,7 @@ impl App {
             }
             Action::ResetCamera => {
                 if !self.photo_escape() {
+                    self.leave_waiting_view();
                     self.escape_reset_camera_view();
                 }
             }
@@ -11491,11 +11492,8 @@ impl App {
 
     fn begin_teleport(&mut self, dest: String, show_progress: bool) {
         self.portal_journey = None;
-        // another teleport: the view waiting for the last one is given up, and
-        // the window no longer says that it waits
-        if self.scene_journey.take().is_some() {
-            self.scenes_ui.refusal = None;
-        }
+        // another teleport: the view waiting for the last one is given up
+        scenes::give_up_wait(&mut self.scene_journey, &mut self.scenes_ui.refusal, false);
         self.drop_clicks();
         self.stop_autopilot(true);
         if self.hud_drag.is_some() {
@@ -12288,6 +12286,8 @@ impl App {
             // A stick held to look up/down keeps its aim while walking,
             // like held mouse steering, instead of fighting the pitch fade.
             let steering = self.mouse_mode == MouseMode::Steer || i.joystick_pitch != 0.0 || gamepad_movement;
+            // and a Scene's view that landed and still waits is not wanted
+            self.leave_waiting_view();
             let tilt = self.camera.tilt();
             self.camera.reset_view(
                 &mut self.world.agent,
@@ -20920,7 +20920,10 @@ impl App {
             BarAction::ToggleMouselook => self.toggle_mouselook(),
             BarAction::SitGround => self.toggle_ground_sit(),
             BarAction::StandUp => self.send(NetCommand::OneShotControl(control::STAND_UP)),
-            BarAction::ResetCamera => self.reset_camera_view(),
+            BarAction::ResetCamera => {
+                self.leave_waiting_view();
+                self.reset_camera_view();
+            }
             BarAction::BanLines(v) => self.settings.maps.ban_lines = v,
             BarAction::VehicleHud(action) => self.vehicle_hud_action(action),
             BarAction::WorldOverlays(overlays) => {

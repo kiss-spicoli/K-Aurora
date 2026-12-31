@@ -120,6 +120,16 @@ fn give_up_landed(waiting: &mut Option<Journey>) {
     waiting.take_if(|journey| journey.landed.is_some());
 }
 
+/// A view that waits is given up, and the window no longer says that it waits.
+/// Another teleport gives up any (`landed_only` false); Escape, "Reset camera"
+/// and walking only one whose teleport has landed (`landed_only`). Moving the
+/// camera by hand gives up none: people look around after landing.
+pub(super) fn give_up_wait(waiting: &mut Option<Journey>, notice: &mut Option<String>, landed_only: bool) {
+    if waiting.take_if(|journey| !landed_only || journey.landed.is_some()).is_some() {
+        *notice = None;
+    }
+}
+
 /// Where the camera of a saved Scene goes, from where the avatar is. Err: why
 /// it cannot be shown now.
 fn view_point(world: &World, settings: &Settings, headset: Option<crate::camera::VrView>, scene: &Scene) -> Result<Vec3, Refusal> {
@@ -452,6 +462,12 @@ impl App {
         if let Err(e) = self.scene_store.ask(request) {
             self.scene_message(tr!("scenes-failed", error = e.to_string()));
         }
+    }
+
+    /// Escape, "Reset camera" or walking: the newer wish. A Scene's view that
+    /// landed and still waits, for its camera's sim, would undo it later.
+    pub(super) fn leave_waiting_view(&mut self) {
+        give_up_wait(&mut self.scene_journey, &mut self.scenes_ui.refusal, true);
     }
 
     /// The camera goes to a saved Scene, with its lens, as if moved there by
@@ -1813,6 +1829,39 @@ mod tests {
         let mut journey = waiting(false);
         assert_eq!(press(&mut journey, Some(VrView::Flycam), false), Err(Refusal::headset()));
         assert!(journey.is_some());
+    }
+
+    /// The window's notice, as a press left it.
+    fn said() -> Option<String> {
+        Some("said".to_owned())
+    }
+
+    #[test]
+    fn another_teleport_gives_up_any_waiting_view_and_its_notice() {
+        let (mut journey, mut notice) = (waiting(false), said());
+        give_up_wait(&mut journey, &mut notice, false);
+        assert!(journey.is_none());
+        assert_eq!(notice, None);
+        // nothing waits: what the window says is of something else
+        let mut notice = said();
+        give_up_wait(&mut None, &mut notice, false);
+        assert_eq!(notice, said());
+    }
+
+    #[test]
+    fn escape_and_walking_give_up_a_landed_view_and_its_notice() {
+        let (mut journey, mut notice) = (waiting(true), said());
+        give_up_wait(&mut journey, &mut notice, true);
+        assert!(journey.is_none());
+        assert_eq!(notice, None);
+    }
+
+    #[test]
+    fn escape_and_walking_leave_a_view_that_has_not_landed() {
+        let (mut journey, mut notice) = (waiting(false), said());
+        give_up_wait(&mut journey, &mut notice, true);
+        assert!(journey.is_some(), "on its way, or its sim's rating is asked about");
+        assert_eq!(notice, said());
     }
 
     #[test]
