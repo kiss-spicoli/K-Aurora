@@ -3727,7 +3727,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     let in_water = water_fogs_source(in.world_pos);
     shaded_in_water = in_water;
     if (!hazed || in_water) {
-        col = band_haze(apply_fog_known(col, in.world_pos, in_water), in.world_pos, gain);
+        col = band_haze(apply_fog_known(col, in.world_pos, in_water), in.world_pos, gain, in_water);
     } else {
         // a classic sky's haze is ll_haze's: the weather's fog over it
         col = weather_fog(col, in.world_pos);
@@ -3969,7 +3969,9 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
         let surface = portal_surface(records[in.record], in.uv, portal_aa);
         if (surface.alpha < 0.004) { discard; }
         let gain = band_gain(in.world_pos);
-        let color = rain_veiled(band_show(band_haze(apply_fog(surface.color * frame.sky_cloud_pd2.w * gain, in.world_pos), in.world_pos, gain), in.world_pos), in.world_pos, true);
+        let in_water = water_fogs_source(in.world_pos);
+        let fogged = apply_fog_known(surface.color * frame.sky_cloud_pd2.w * gain, in.world_pos, in_water);
+        let color = rain_veiled(band_show(band_haze(fogged, in.world_pos, gain, in_water), in.world_pos), in.world_pos, true);
         return vec4<f32>(color * surface.alpha, surface.alpha);
     }
     // (not the portal surfaces above: they are not split by the water, and
@@ -4678,7 +4680,9 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
             let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
             let surface = portal_surface(rec, in.uv, portal_aa);
             let gain = band_gain(in.world_pos);
-            light = rain_veiled(band_show(band_haze(apply_fog(surface.color * frame.sky_cloud_pd2.w * gain, in.world_pos), in.world_pos, gain), in.world_pos), in.world_pos, true) * surface.alpha;
+            let in_water = water_fogs_source(in.world_pos);
+            let fogged = apply_fog_known(surface.color * frame.sky_cloud_pd2.w * gain, in.world_pos, in_water);
+            light = rain_veiled(band_show(band_haze(fogged, in.world_pos, gain, in_water), in.world_pos), in.world_pos, true) * surface.alpha;
         } else {
             let c = shade_material(in, m).color;
             let lit = clamp(c.a * rez, 0.0, 1.0);
@@ -6345,7 +6349,7 @@ fn impostor_color(in: SpriteOut) -> vec4<f32> {
     // the whole card takes the depth's dimming)
     col*=select(vec3<f32>(1.0),water_scene_light(in.world_pos),in.fullbright==0u);
     let in_water=water_fogs_source(in.world_pos);
-    if(!is_classic_sky() || in_water){col=band_haze(apply_fog_known(col,in.world_pos,in_water),in.world_pos,gain);}
+    if(!is_classic_sky() || in_water){col=band_haze(apply_fog_known(col,in.world_pos,in_water),in.world_pos,gain,in_water);}
     else{col=weather_fog(col,in.world_pos);}
     return vec4<f32>(band_show(col, in.world_pos), 1.0);
 }

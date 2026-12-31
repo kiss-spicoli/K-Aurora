@@ -859,7 +859,7 @@ mod shader_tests {
             "fs_blend must veil portals with portal=true and ordinary faces with false"
         );
         assert!(
-            object.contains("rain_veiled(band_show(band_haze(apply_fog(surface.color * frame.sky_cloud_pd2.w * gain, in.world_pos), in.world_pos, gain), in.world_pos), in.world_pos, true)")
+            object.contains("rain_veiled(band_show(band_haze(fogged, in.world_pos, gain, in_water), in.world_pos), in.world_pos, true)")
                 && object.contains("rain_veiled(c.rgb, in.world_pos, false)"),
             "portal and ordinary rain_veiled call sites keep the portal flag"
         );

@@ -1061,7 +1061,7 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
     let col = shade_pbr(albedo, 0.0, mix(0.92,0.4,wet), mix(0.92,0.4,wet), 1.0, n, v, in.world_pos, sh, in.clip.xy, true) + wet_light + albedo*water_caustic_light(in.world_pos,n)*sh;
     let gain = band_gain(in.world_pos);
     let lit = water_scene_lit(band_split(col, shade_pbr_local * lamps_left, gain), shade_pbr_local, in.world_pos);
-    let color = band_show(band_haze(apply_fog_known(lit, in.world_pos, in_water), in.world_pos, gain), in.world_pos);
+    let color = band_show(band_haze(apply_fog_known(lit, in.world_pos, in_water), in.world_pos, gain, in_water), in.world_pos);
     return light_tiles_checked(debug_view(color, in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
 }
 
@@ -1125,7 +1125,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
             let own = band_split(shade_pbr_local + emissive, shade_pbr_local, gain);
             color += material.color.rgb * water_caustic_light(in.world_pos, n) * sh;
             color = band_split(color, shade_pbr_local * lamps_left, gain);
-            color = band_haze(apply_fog_known(water_scene_lit(color, own, in.world_pos), in.world_pos, in_water), in.world_pos, gain);
+            color = band_haze(apply_fog_known(water_scene_lit(color, own, in.world_pos), in.world_pos, in_water), in.world_pos, gain, in_water);
         }
         color = band_show(color, in.world_pos);
         color = debug_view(color, in.world_pos, n, dist, in.clip.xy);
