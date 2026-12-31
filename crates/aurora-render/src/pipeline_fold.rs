@@ -266,8 +266,9 @@ pub(super) struct Words {
     pub mirror_normal: [f32; 3],
     /// The `enabled` of the probes' set, as `Probes::upload` writes it.
     pub probes_enabled: u32,
-    /// A distance has a value of its own: `band_mid.w` (Distance Bands) or
-    /// `band_light[0].w` (their ambient and sun colour) is set.
+    /// Something of the distances is drawn: `band_mid.w` (any value of theirs,
+    /// All's too, or "Show the distances") or `band_light[0].w` (ambient and
+    /// sun colour by distance) is set.
     pub bands: bool,
 }
 
