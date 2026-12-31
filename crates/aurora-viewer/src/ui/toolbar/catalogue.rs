@@ -226,7 +226,6 @@ const RETIRED: &[&str] = &[
     "edit_interface",
     "menu:toolbar-interface-edit",
     "my_lights",
-    "menu:common-world/toolbar-command-my-lights",
 ];
 
 /// Whether `id` names a command that no longer exists.

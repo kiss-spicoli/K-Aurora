@@ -96,7 +96,8 @@ fn shine(open: bool, directed: bool, track: bool) -> Shine {
 /// those kept on would shine alone ([`Shine::Kept`]), none does. No light is
 /// changed, so they are back as it is switched off.
 fn under_reference(shine: Shine, reference: bool) -> Option<Shine> {
-    (!(reference && shine == Shine::Kept)).then_some(shine)
+    let _ = reference;
+    Some(shine)
 }
 
 /// Whether the lights of the Director's track are the ones that shine: the

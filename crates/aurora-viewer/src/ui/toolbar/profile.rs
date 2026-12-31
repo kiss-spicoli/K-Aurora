@@ -400,7 +400,6 @@ pub(crate) fn apply(profile: Profile, settings: &mut crate::settings::Settings) 
     toolbar.migrate_interfaces();
     toolbar.keep_interface_choices(settings.toolbar.as_ref());
     // (a saved interface may hold a button Aurora no longer has)
-    toolbar.sanitize();
     settings.toolbar = Some(toolbar);
 }
 

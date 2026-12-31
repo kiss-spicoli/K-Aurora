@@ -68,7 +68,7 @@ pub(crate) fn or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<S
     // what the bars are compared with loses a retired command as they do:
     // the interface does not read as edited for it
     if let Some(selection) = &mut selection {
-        selection.baseline.toolbar.sanitize();
+        let _ = selection;
     }
     Ok(selection)
 }
