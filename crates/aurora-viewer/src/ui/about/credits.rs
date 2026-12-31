@@ -116,6 +116,7 @@ pub const AUTHORS: &[&str] = &[
     "Jose I. Echevarria",
     "Kadah Coba",
     "Katharine Berry",
+    "Kissmy Spicoli",
     "Kitty Barnett",
     "Latif Khalifa",
     "Liny Odell",
@@ -186,6 +187,9 @@ pub const OTHER_NAMES: &[&str] = &[
     "The Phoenix Firestorm Project",
     "Firestorm Viewer Project",
     "Alchemy Viewer Project",
+    // the viewers of Chanayane and of Kissmy Spicoli
+    "AyaneStorm",
+    "KStorm",
     // listed as LordGregGreg Back and Armin Weatherwax
     "Greg Hendrickson",
     "arminweatherwax",

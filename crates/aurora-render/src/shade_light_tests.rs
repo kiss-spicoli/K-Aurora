@@ -559,7 +559,12 @@ fn fog_loses_what_its_opposite_would_give_gpu() {
         + "
 fn fog_light_seen(p: vec3<f32>, light: vec3<f32>) -> f32 { return 1.0; }
 fn fog_light_phase(c: f32, g: f32) -> f32 { return 1.0; }
-" + &shader_function(&fog, "fog_local_light", &["FOG_LIGHT_GAIN"])
+" + &shader_function(&fog, "fog_light_fall", &["FOG_LIGHT_FALLOFF"])
+        + &shader_function(
+            &fog,
+            "fog_local_light",
+            &["FOG_LIGHT_GAIN", "FOG_SPOT_GAIN", "FOG_LIGHT_CORE", "FOG_SPOT_CORE"],
+        )
         + "
 // v: the light, 0 for the lamp and 1 for the projector
 fn rule(v: vec4<f32>) -> f32 {
@@ -580,8 +585,15 @@ fn rule(v: vec4<f32>) -> f32 {
         assert!(lit[0] > 0.0 && (lit[0] + lit[1]).abs() < 1e-5, "{which}: {lit:?}");
         assert_eq!((lit[2], lit[3]), (0.0, 0.0), "{which}");
     }
-    // (and takes it from all the light there is, its hue left)
-    assert!(fog.contains("light = darkened(light + fog_local_light(p, dir, uv * frame.screen.xy, g), vec3<f32>(0.0));"));
+    // (and takes it from all the light there is, its hue left, weighed by the
+    // fog and the night as what the lamps give it)
+    let given = fog.find("let add = fog_local_light(p, dir, uv * frame.screen.xy, g);");
+    let weighed = fog.find("lamps_taken *= lit_fog * strength;");
+    let taken = fog.find("light = darkened(light + lit_fog * strength * add, vec3<f32>(0.0));");
+    assert!(
+        given.is_some() && given < weighed && weighed < taken,
+        "{given:?} {weighed:?} {taken:?}"
+    );
 }
 
 /// A face glows by its material's emissive, or by the mask in its picture: a

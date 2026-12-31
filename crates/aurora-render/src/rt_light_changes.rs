@@ -209,8 +209,7 @@ impl LightChanges {
                 at: l.position,
                 reach: l.radius,
                 falloff: l.falloff,
-                // a negative light changes the traced shadows as much as its opposite
-                light: l.color.abs().dot(LUMINANCE),
+                light: l.color.dot(LUMINANCE),
             };
             if !(now.at.is_finite() && now.reach.is_finite() && now.light.is_finite()) || now.light.abs() < FAINT || now.reach <= 0.0 {
                 continue;
