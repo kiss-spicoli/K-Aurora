@@ -173,8 +173,6 @@ pub(super) struct StandInSession {
     /// Keeping what we wear, piece by piece (boxed: the main thread's stack
     /// is nearly full).
     keeping: Box<pieces::Keeping>,
-    /// The account's switch for that, as last read.
-    keep_on: bool,
     /// The outfit list of "Dress like...", while that window is open.
     wardrobe: Option<Box<Wardrobe>>,
     /// The camera as it was before adopting.
@@ -395,6 +393,12 @@ fn refusal(r: Refusal) -> &'static str {
         Refusal::BadName => aurora_i18n::tr!("standin-bad-name"),
         Refusal::NameTaken => aurora_i18n::tr!("standin-name-taken"),
     }
+}
+
+/// The kept pieces in `account` on `grid`, with the key read at its first use.
+fn piece_store(seals: &mut Option<store::Seals>, account: &std::path::Path, grid: &str) -> pieces::PieceStore {
+    let seals = seals.get_or_insert_with(store::Seals::installation).clone();
+    pieces::PieceStore::new(pieces::folder(account, grid), seals.key, seals.kept)
 }
 
 impl App {
@@ -1271,15 +1275,25 @@ impl App {
                 pieces::Row::Nothing => aurora_i18n::tr!("standin-wardrobe-nothing").to_string(),
                 pieces::Row::LayersOnly => aurora_i18n::tr!("standin-wardrobe-layers-only").to_string(),
                 pieces::Row::Missing(items) => {
-                    let (ours, gone): (Vec<Uuid>, Vec<Uuid>) = items.iter().partition(|item| self.world.standin_has_item(**item));
+                    use crate::world::standins::dress::Lack;
                     let mut said = Vec::new();
-                    if !ours.is_empty() {
-                        let names = named(row.id, &ours);
-                        said.push(aurora_i18n::tr!("standin-wardrobe-missing", names = names.as_str()).to_string());
-                    }
-                    if !gone.is_empty() {
-                        let names = named(row.id, &gone);
-                        said.push(aurora_i18n::tr!("standin-wardrobe-gone", names = names.as_str()).to_string());
+                    for lack in [Lack::NotKept, Lack::Gone, Lack::Unread] {
+                        let these: Vec<Uuid> = items
+                            .iter()
+                            .copied()
+                            .filter(|item| self.world.standin_lack(*item) == lack)
+                            .collect();
+                        if these.is_empty() {
+                            continue;
+                        }
+                        let names = named(row.id, &these);
+                        let names = names.as_str();
+                        let words = match lack {
+                            Lack::NotKept => aurora_i18n::tr!("standin-wardrobe-missing", names = names),
+                            Lack::Gone => aurora_i18n::tr!("standin-wardrobe-gone", names = names),
+                            Lack::Unread => aurora_i18n::tr!("standin-wardrobe-unreadable", names = names),
+                        };
+                        said.push(words.to_string());
                     }
                     said.join("; ")
                 }
@@ -1813,8 +1827,8 @@ impl App {
     /// so that the leaving itself (the bridge released, waiting rights, the
     /// place to reconnect to) is its own and nothing of it is held back.
     pub(super) fn end_standin_session(&mut self) {
-        // (a piece being written is let finish)
-        self.standins.keeping.wait_briefly(std::time::Duration::from_secs(2));
+        // (a piece being written is let finish, and what is gone is removed)
+        self.standin_keep_end();
         let adopted = self.world.release_standin().is_some();
         self.standin_restore();
         self.standin_written(true);
@@ -1910,7 +1924,7 @@ impl App {
 
     /// Nothing of an earlier login's stays.
     fn standin_forget_login(&mut self) {
-        self.standins.keeping.reset();
+        self.standins.keeping.forget_login();
         self.standin_written(true);
         self.standins.unwritten = false;
         self.standins.failed_at = None;
@@ -2124,17 +2138,16 @@ impl App {
             return;
         }
         let account = crate::settings::account_dir(&self.world.agent_id);
-        self.standins.keep_on = pieces::is_on(&account);
         if !self.world.standins_loaded() {
             return;
         }
         let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
         let seals = &mut self.standins.seals;
         // (no key is made or read until there is something to do with it)
-        let ended = self.standins.keeping.tick(&mut self.world, elapsed, &account, || {
-            let seals = seals.get_or_insert_with(store::Seals::installation).clone();
-            pieces::PieceStore::new(pieces::folder(&account, &grid), seals.key, seals.kept)
-        });
+        let ended = self
+            .standins
+            .keeping
+            .tick(&mut self.world, elapsed, &account, || piece_store(seals, &account, &grid));
         if let Some(Err(e)) = ended
             && !std::mem::replace(&mut self.standins.keeping.said, true)
         {
@@ -2159,16 +2172,28 @@ impl App {
             log::warn!("the switch for kept pieces not saved: {e}");
             self.standin_say(aurora_i18n::tr!("standin-pieces-switch-unsaved"));
         }
-        self.standins.keep_on = pieces::is_on(&account);
         self.standins.keeping.reset();
     }
 
     /// The kept pieces of this account on this grid.
     fn standin_piece_store(&mut self) -> pieces::PieceStore {
-        let seals = self.standin_seals();
         let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
-        let folder = pieces::folder(&crate::settings::account_dir(&self.world.agent_id), &grid);
-        pieces::PieceStore::new(folder, seals.key, seals.kept)
+        let account = crate::settings::account_dir(&self.world.agent_id);
+        piece_store(&mut self.standins.seals, &account, &grid)
+    }
+
+    /// As we leave: see [`pieces::Keeping::end`].
+    fn standin_keep_end(&mut self) {
+        const AT_MOST: std::time::Duration = std::time::Duration::from_secs(2);
+        if self.world.agent_id.is_nil() || !self.standin_persists() {
+            self.standins.keeping.wait_briefly(AT_MOST);
+            return;
+        }
+        let account = crate::settings::account_dir(&self.world.agent_id);
+        let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
+        let seals = &mut self.standins.seals;
+        let store = || piece_store(seals, &account, &grid);
+        self.standins.keeping.end(&mut self.world, &account, store, AT_MOST);
     }
 
     /// "Forget kept pieces": all of this account's, on every grid, and the
@@ -2180,7 +2205,6 @@ impl App {
         let _ = self.standins.keeping.wait();
         let account = crate::settings::account_dir(&self.world.agent_id);
         let removed = pieces::forget(&account);
-        self.standins.keep_on = pieces::is_on(&account);
         self.standins.keeping.reset();
         self.world.standin_pieces_forgotten();
         // (a list half made knows pieces now gone)

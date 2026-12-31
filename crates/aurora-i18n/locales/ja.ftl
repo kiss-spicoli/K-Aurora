@@ -18836,6 +18836,7 @@ standin-wardrobe-nothing = スタンドインが着られる物がありませ�
 standin-wardrobe-layers-only = スキン・タトゥー・ペイントの服だけです（まだ表示されません）
 standin-wardrobe-missing = スイッチをオンにして一度着てください: { $names }
 standin-wardrobe-gone = ごみ箱にあるか、なくなったもの: { $names }
+standin-wardrobe-unreadable = 読み込めなかったもの: { $names }
 standin-wardrobe-layers = スキン・タトゥー・ペイントの服はまだ表示されません。スタンドインは自分のものを保ちます
 standin-wardrobe-none = 該当するアウトフィットがありません。
 standin-wardrobe-left-out = 「{ $word }」で始まるアウトフィットは一覧に出ません（{ $count }）。

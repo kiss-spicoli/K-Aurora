@@ -529,6 +529,19 @@ impl World {
         self.inventory.items.contains_key(&item) && !self.inventory.in_folder_type(item, FT_TRASH)
     }
 
+    /// Why a row misses a piece.
+    pub fn standin_lack(&self, item: Uuid) -> Lack {
+        let inv = &self.inventory;
+        if self.standin_has_item(item) {
+            Lack::NotKept
+        } else if inv.broken(&item) || inv.items.contains_key(&item) {
+            // (here and not ours: in the Trash)
+            Lack::Gone
+        } else {
+            Lack::Unread
+        }
+    }
+
     /// "Forget kept pieces": nothing is left that would not read.
     pub fn standin_pieces_forgotten(&mut self) {
         self.standins.unreadable.clear();
@@ -611,6 +624,17 @@ pub struct RowsBuild {
     /// many outfits.
     looked: HashSet<Uuid>,
     kept: HashSet<Uuid>,
+}
+
+/// Why a row misses a piece.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Lack {
+    /// Ours, and not kept.
+    NotKept,
+    /// In the Trash, or answered as not existing.
+    Gone,
+    /// Neither: it could not be read.
+    Unread,
 }
 
 /// What an outfit has for a stand-in.
@@ -1107,6 +1131,13 @@ mod tests {
             w.inventory.items_failed(&[scarf]);
         }
         assert_eq!(row_of(&mut w, n, &store, gala), Row::Missing(vec![scarf]));
+        // which is not to say that it is gone
+        assert_eq!(w.standin_lack(scarf), Lack::Unread);
+        assert_eq!(w.standin_lack(Uuid::from_u128(HAT_ITEM)), Lack::NotKept);
+        w.inventory.items_missing(vec![Uuid::from_u128(5)]);
+        assert_eq!(w.standin_lack(Uuid::from_u128(5)), Lack::Gone);
+        trash(&mut w, HAT_ITEM);
+        assert_eq!(w.standin_lack(Uuid::from_u128(HAT_ITEM)), Lack::Gone);
         let _ = std::fs::remove_dir_all(account);
     }
 

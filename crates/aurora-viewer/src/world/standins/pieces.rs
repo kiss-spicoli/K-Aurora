@@ -98,17 +98,20 @@ impl PieceStore {
     }
 
     /// Remove the files of `items`: they are gone from the inventory.
-    fn drop_pieces(&self, items: &[Uuid]) -> io::Result<()> {
-        let mut first = Ok(());
+    /// Returned are those whose file could not be removed.
+    fn drop_pieces(&self, items: &[Uuid]) -> Vec<Uuid> {
+        let mut left = Vec::new();
         for item in items {
             if let Err(e) = std::fs::remove_file(self.file(*item))
                 && e.kind() != io::ErrorKind::NotFound
-                && first.is_ok()
             {
-                first = Err(e);
+                if left.is_empty() {
+                    log::warn!("a kept piece not removed: {e}");
+                }
+                left.push(*item);
             }
         }
-        first
+        left
     }
 
     fn open(&self, file: &Path) -> Option<Vec<u8>> {
@@ -189,6 +192,9 @@ impl World {
     }
 }
 
+/// How a write ended, and the items whose pieces it could not remove.
+type Written = (io::Result<()>, Vec<Uuid>);
+
 /// The keeping of what we wear, while the switch is on: one write at a time,
 /// off the frame thread.
 #[derive(Default)]
@@ -197,7 +203,7 @@ pub struct Keeping {
     since: f32,
     /// Something has been away or on the way since the last look.
     unsettled: bool,
-    writing: Option<JoinHandle<io::Result<()>>>,
+    writing: Option<JoinHandle<Written>>,
     /// The write under way was begun before a new start: how it ends is not
     /// told, it may be another login's.
     stale: bool,
@@ -205,6 +211,9 @@ pub struct Keeping {
     pub said: bool,
     /// Items gone for good whose pieces are still to be removed.
     gone: Vec<Uuid>,
+    /// Those whose pieces could not be removed, and how long ago that was.
+    stuck: Vec<Uuid>,
+    stuck_for: f32,
 }
 
 impl Keeping {
@@ -222,17 +231,27 @@ impl Keeping {
                 self.writing = Some(writing);
                 return None;
             }
-            let result = joined(writing);
+            let result = self.joined(writing);
             if !std::mem::take(&mut self.stale) {
                 ended = Some(result);
             } else if let Err(e) = result {
                 log::warn!("pieces for stand-ins not kept, written before a new start: {e}");
             }
         }
+        // (what could not be removed is tried again after a while)
+        if !self.stuck.is_empty() {
+            self.stuck_for += elapsed;
+            if self.stuck_for >= AGAIN {
+                self.gone.append(&mut self.stuck);
+                self.stuck_for = 0.0;
+            }
+        }
         // (nothing was ever kept, or all of it is forgotten)
         if !self.gone.is_empty() && !account.join(FOLDER).is_dir() {
             self.gone.clear();
         }
+        // (what has come back to the inventory is not gone)
+        self.gone.retain(|item| !world.inventory.items.contains_key(item));
         // (read before each look: another open viewer may have switched it)
         let on = is_on(account);
         if !on {
@@ -251,16 +270,21 @@ impl Keeping {
         }
         let just_come = self.unsettled || worn != self.worn;
         let store = store();
-        if pieces.is_some() && !store.kept {
+        if !store.kept {
+            // (no file can be told from another: the items stay queued, and
+            // what we wear is not looked at again before its time)
+            self.stuck.append(&mut self.gone);
+            pieces.as_ref()?;
+            (self.worn, self.since) = (worn, 0.0);
             return Some(Err(io::Error::other("no key is kept")));
         }
         let looked = pieces.is_some();
         let gone = std::mem::take(&mut self.gone);
         let dropped = gone.clone();
         let thread = std::thread::Builder::new().name("standin-pieces".into()).spawn(move || {
-            let removed = store.drop_pieces(&dropped);
+            let left = store.drop_pieces(&dropped);
             let kept = pieces.map_or(Ok(()), |pieces| keep_all(&store, &pieces, just_come));
-            removed.and(kept)
+            (kept, left)
         });
         match thread {
             Ok(thread) => {
@@ -284,13 +308,56 @@ impl Keeping {
             stale: self.writing.is_some(),
             writing: self.writing.take(),
             gone: std::mem::take(&mut self.gone),
+            stuck: std::mem::take(&mut self.stuck),
+            stuck_for: self.stuck_for,
             ..Self::default()
         };
     }
 
+    /// Another login: what is queued is of the one before, not of this one.
+    pub fn forget_login(&mut self) {
+        self.reset();
+        (self.gone, self.stuck, self.stuck_for) = (Vec::new(), Vec::new(), 0.0);
+    }
+
+    /// As we leave: the write under way gets a moment, and the pieces of
+    /// items gone for good are removed while it is known whose they are.
+    pub fn end(&mut self, world: &mut World, account: &Path, store: impl FnOnce() -> PieceStore, at_most: std::time::Duration) {
+        self.wait_briefly(at_most);
+        if self.writing.as_ref().is_some_and(JoinHandle::is_finished)
+            && let Some(Err(e)) = self.wait()
+        {
+            log::warn!("pieces for stand-ins not kept: {e}");
+        }
+        self.gone.extend(world.inventory.take_removed_objects());
+        self.gone.append(&mut self.stuck);
+        self.gone.retain(|item| !world.inventory.items.contains_key(item));
+        let gone = std::mem::take(&mut self.gone);
+        // (nothing to remove: no key is made or read for it)
+        if gone.is_empty() || !account.join(FOLDER).is_dir() {
+            return;
+        }
+        let store = store();
+        if store.kept {
+            store.drop_pieces(&gone);
+        }
+    }
+
     /// Wait for the write under way (before all pieces are removed).
     pub fn wait(&mut self) -> Option<io::Result<()>> {
-        self.writing.take().map(joined)
+        let writing = self.writing.take();
+        writing.map(|writing| self.joined(writing))
+    }
+
+    /// The end of `writing`: what it could not remove is queued again.
+    fn joined(&mut self, writing: JoinHandle<Written>) -> io::Result<()> {
+        match writing.join() {
+            Ok((kept, left)) => {
+                self.stuck.extend(left);
+                kept
+            }
+            Err(_) => Err(io::Error::other("the writing stopped short")),
+        }
     }
 
     /// Give the write under way a moment, as the viewer is closing.
@@ -300,12 +367,6 @@ impl Keeping {
             std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
-}
-
-fn joined(writing: JoinHandle<io::Result<()>>) -> io::Result<()> {
-    writing
-        .join()
-        .unwrap_or_else(|_| Err(io::Error::other("the writing stopped short")))
 }
 
 /// Store each of `pieces`; one that cannot be written stops none of the
@@ -524,7 +585,7 @@ mod tests {
             worn: HashSet::from([Uuid::from_u128(ITEM)]),
             writing: Some(std::thread::spawn(move || {
                 let _ = receive.recv();
-                Ok(())
+                (Ok(()), Vec::new())
             })),
             said: true,
             ..Keeping::default()
@@ -541,7 +602,7 @@ mod tests {
         let make = || PieceStore::new(folder(&account, "agni"), Key::from_bytes([1; 32]), true);
         let mut w = world_wearing(Uuid::from_u128(ITEM));
         let mut keeping = Keeping {
-            writing: Some(std::thread::spawn(|| Err(io::Error::other("no room")))),
+            writing: Some(std::thread::spawn(|| (Err(io::Error::other("no room")), Vec::new()))),
             ..Keeping::default()
         };
         let ended = |keeping: &Keeping| {
@@ -720,12 +781,117 @@ mod tests {
         let _ = std::fs::remove_dir_all(account);
     }
 
+    /// The hat kept: its account, the world wearing it, and its item's id.
+    fn with_the_hat_kept() -> (PathBuf, World, Keeping, Uuid) {
+        let (account, _) = store(true);
+        let item = Uuid::from_u128(ITEM);
+        let mut w = world_wearing(item);
+        let mut keeping = Keeping::default();
+        keeping.tick(&mut w, 1.0, &account, || make_for(&account));
+        keeping.wait();
+        assert_eq!(files(&account).len(), 1);
+        (account, w, keeping, item)
+    }
+
+    #[test]
+    fn a_piece_that_could_not_be_removed_is_tried_again() {
+        let (account, mut w, mut keeping, item) = with_the_hat_kept();
+        let make = || make_for(&account);
+        // a folder stands where the file was: it cannot be removed as one
+        let file = make().file(item);
+        std::fs::remove_file(&file).expect("removed");
+        std::fs::create_dir(&file).expect("in the way");
+        w.inventory.remove(&[item]);
+        keeping.tick(&mut w, 1.0, &account, make);
+        assert!(matches!(keeping.wait(), Some(Ok(()))), "nothing we wear failed to be kept");
+        std::fs::remove_dir(&file).expect("out of the way");
+        std::fs::write(&file, []).expect("a file again");
+        keeping.tick(&mut w, 1.0, &account, make);
+        assert!(keeping.wait().is_none() && file.exists(), "not at once");
+        keeping.tick(&mut w, AGAIN, &account, make);
+        keeping.wait();
+        assert!(!file.exists(), "tried again");
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn an_item_that_came_back_keeps_its_piece() {
+        let (account, mut w, mut keeping, item) = with_the_hat_kept();
+        let there = w.inventory.items[&item].clone();
+        w.inventory.remove(&[item]);
+        w.inventory.items.insert(item, there);
+        keeping.tick(&mut w, 1.0, &account, || make_for(&account));
+        keeping.wait();
+        assert_eq!(files(&account).len(), 1);
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn without_a_kept_key_what_is_gone_stays_queued() {
+        let (account, mut w, mut keeping, item) = with_the_hat_kept();
+        // (a key of this run only names no file of an earlier one)
+        let unkept = || PieceStore::new(folder(&account, "agni"), Key::from_bytes([2; 32]), false);
+        w.inventory.remove(&[item]);
+        keeping.tick(&mut w, 1.0, &account, unkept);
+        keeping.wait();
+        keeping.tick(&mut w, AGAIN, &account, || make_for(&account));
+        keeping.wait();
+        assert!(files(&account).is_empty());
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn without_a_kept_key_we_are_looked_at_in_our_time_only() {
+        let (account, _) = store(true);
+        let unkept = || PieceStore::new(folder(&account, "agni"), Key::from_bytes([2; 32]), false);
+        let mut w = world_wearing(Uuid::from_u128(ITEM));
+        let mut keeping = Keeping::default();
+        assert!(matches!(keeping.tick(&mut w, 1.0, &account, unkept), Some(Err(_))));
+        assert!(keeping.tick(&mut w, 1.0, &account, unkept).is_none(), "not every second");
+        assert!(keeping.tick(&mut w, AGAIN, &account, unkept).is_some());
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn what_is_queued_is_removed_as_we_leave() {
+        let at_most = std::time::Duration::from_secs(5);
+        // not yet asked for, queued already, and waiting to be tried again
+        for queued in 0..3 {
+            let (account, mut w, mut keeping, item) = with_the_hat_kept();
+            // nothing gone: no key is made for nothing
+            keeping.end(&mut w, &account, || panic!("nothing to remove"), at_most);
+            w.inventory.remove(&[item]);
+            match queued {
+                1 => keeping.gone = w.inventory.take_removed_objects(),
+                2 => keeping.stuck = w.inventory.take_removed_objects(),
+                _ => {}
+            }
+            keeping.end(&mut w, &account, || make_for(&account), at_most);
+            assert!(files(&account).is_empty(), "{queued}");
+            let _ = std::fs::remove_dir_all(account);
+        }
+    }
+
+    #[test]
+    fn what_is_queued_does_not_go_on_to_another_login() {
+        let mut keeping = Keeping {
+            gone: vec![Uuid::from_u128(1)],
+            stuck: vec![Uuid::from_u128(2)],
+            ..Keeping::default()
+        };
+        // the switch or "Forget": the same login
+        keeping.reset();
+        assert_eq!((keeping.gone.len(), keeping.stuck.len()), (1, 1));
+        keeping.forget_login();
+        assert!(keeping.gone.is_empty() && keeping.stuck.is_empty());
+    }
+
     #[test]
     fn closing_waits_a_moment_for_a_write_under_way() {
         let mut keeping = Keeping {
             writing: Some(std::thread::spawn(|| {
                 std::thread::sleep(std::time::Duration::from_millis(80));
-                Ok(())
+                (Ok(()), Vec::new())
             })),
             ..Keeping::default()
         };
@@ -735,7 +901,7 @@ mod tests {
         let (send, receive) = std::sync::mpsc::channel::<()>();
         keeping.writing = Some(std::thread::spawn(move || {
             let _ = receive.recv();
-            Ok(())
+            (Ok(()), Vec::new())
         }));
         keeping.wait_briefly(std::time::Duration::from_millis(20));
         assert!(keeping.writing.as_ref().is_some_and(|writing| !writing.is_finished()));

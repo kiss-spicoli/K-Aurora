@@ -19179,6 +19179,7 @@ standin-wardrobe-nothing = rien qu’une doublure puisse porter
 standin-wardrobe-layers-only = seulement peau, tatouages ou vêtements peints, pas encore affichés
 standin-wardrobe-missing = portez-la une fois avec l’option activée : { $names }
 standin-wardrobe-gone = dans la corbeille ou disparu : { $names }
+standin-wardrobe-unreadable = impossible à lire : { $names }
 standin-wardrobe-layers = sa peau, ses tatouages et ses vêtements peints ne sont pas encore affichés : la doublure garde les siens
 standin-wardrobe-none = Aucune tenue trouvée.
 standin-wardrobe-left-out = Vos tenues « { $word } » ne sont pas listées ({ $count }).

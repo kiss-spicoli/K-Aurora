@@ -19166,6 +19166,7 @@ standin-wardrobe-nothing = nothing a stand-in can wear
 standin-wardrobe-layers-only = only skin, tattoos or painted clothing, which are not shown yet
 standin-wardrobe-missing = wear it once with the switch on: { $names }
 standin-wardrobe-gone = in the Trash or gone: { $names }
+standin-wardrobe-unreadable = could not be read: { $names }
 standin-wardrobe-layers = its skin, tattoos and painted clothing are not shown yet: the stand-in keeps its own
 standin-wardrobe-none = No outfit found.
 standin-wardrobe-left-out = Your “{ $word }” outfits are not listed ({ $count }).
