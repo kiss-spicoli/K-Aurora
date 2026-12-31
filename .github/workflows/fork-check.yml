@@ -1,6 +1,6 @@
 name: Fork check
 # names the ref, so that a script can find the run it started
-run-name: Fork check of ${{ inputs.ref }}
+run-name: Try of the build program, the Linux part's memory, with ${{ inputs.ref }}
 
 # The checks of scripts/check.ps1, on GitHub's runners instead of the
 # owner's PC: formatting, clippy with warnings as errors (Windows; Linux
@@ -61,6 +61,7 @@ jobs:
   lint:
     name: fmt, clippy (Windows)
     needs: source
+    if: false # (this try is about Linux alone)
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -133,9 +134,29 @@ jobs:
       - name: Tests of the media host and the updater
         if: ${{ !inputs.tests }}
         run: cargo test --profile ci --locked -p aurora-media -p aurora-updater
+      # the viewer's own tests are the largest thing this machine compiles,
+      # beside the viewer itself
+      - name: More memory (swap)
+        run: |
+          free -m; swapon --show; df -m / /mnt || true
+          at=$(df --output=avail,target / /mnt 2>/dev/null | sort -n | tail -1 | awk '{print $2}')
+          file="${at%/}/swap-for-the-tests"
+          sudo fallocate -l 16G "$file"
+          sudo chmod 600 "$file"
+          sudo mkswap "$file"
+          sudo swapon "$file"
+          free -m; swapon --show
       - name: Tests
         if: ${{ inputs.tests }}
-        run: cargo test --profile ci --workspace --locked
+        run: |
+          (while sleep 15; do
+            echo "MEM $(date +%T) $(free -m | awk '/Mem:/{printf "used %d of %d, ", $3, $2} /Swap:/{printf "swap %d of %d", $3, $2}') | $(ps -eo rss,args --sort=-rss | awk 'NR>1&&NR<5{c="";for(i=3;i<=NF;i++)if($i=="--crate-name")c=$(i+1);else if($i=="--test")c=c" (tests)";n=split($2,p,"/");printf "%s %s %d MB; ", p[n], c, $1/1024}')"
+          done) &
+          watch=$!
+          code=0
+          cargo test --profile ci --workspace --locked || code=$?
+          kill $watch || true
+          exit $code
 
   # upstream's `tests` job: the workspace's tests on Windows, in the same
   # three parts on three runners (filters and --skip are exact complements,
@@ -143,7 +164,7 @@ jobs:
   tests:
     name: tests (Windows, ${{ matrix.part }})
     needs: source
-    if: ${{ inputs.tests }}
+    if: false # (this try is about Linux alone)
     runs-on: windows-latest
     timeout-minutes: 90
     strategy:
