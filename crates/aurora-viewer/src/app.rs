@@ -3195,7 +3195,6 @@ impl App {
         }))
     }
 
-    /// The commands of `AURORA_DEMO_CONTROL`, if on.
     /// The camera of a `spin` line, frame by frame, until its picture is
     /// written; then back to the pose it started from.
     fn step_demo_spin(&mut self) {
@@ -3213,6 +3212,7 @@ impl App {
         }
     }
 
+    /// The commands of `AURORA_DEMO_CONTROL`, if on.
     fn run_demo_control(&mut self) {
         use crate::demo_control::{Command, POLL_FRAMES, SETTLE_FRAMES};
         if !self.demo {
@@ -19173,10 +19173,11 @@ impl App {
                     self.world.look_at.own.set(crate::world::lookat::FOCUS, None, g, Instant::now());
                 }
             }
-            // "aside": as "ahead" without its script: from frame 300 the
-            // camera in front of our face and, while "no look-at target,
-            // even for me" is off, our eyes on a point far to our left.
-            // The switch is the setting's (the control file sets it).
+            // "aside": as "ahead" without its script: the camera in front of
+            // our face (frames 300 to 600) and, from frame 300, our eyes on a
+            // point far to our left. "No look-at target, even for me" is the
+            // saved switch (the control file sets it); demo mode replaces
+            // that switch with its own flag (look_at_settings).
             if mode == "aside" {
                 self.demo_look_ahead = self.settings.lookat.private_local;
                 if self.frame_count >= 300
@@ -19186,15 +19187,15 @@ impl App {
                     )
                 {
                     let rot = self.world.agent.body_rotation();
-                    if self.frame_count == 300 {
+                    if self.frame_count <= 600 {
                         self.camera
                             .set_view(eyes + rot * Vec3::X * 0.7, eyes, &mut self.world.agent, &self.settings.camera);
                     }
-                    if !self.settings.lookat.private_local {
-                        let p = eyes + rot * Vec3::new(1.0, 2.5, 0.0);
-                        let g = glam::DVec3::new(mx as f64 + p.x as f64, my as f64 + p.y as f64, p.z as f64);
-                        self.world.look_at.own.set(crate::world::lookat::FOCUS, None, g, Instant::now());
-                    }
+                    // the point stands whatever the switch says: what the
+                    // picture shows of the switch is the viewer's own doing
+                    let p = eyes + rot * Vec3::new(1.0, 2.5, 0.0);
+                    let g = glam::DVec3::new(mx as f64 + p.x as f64, my as f64 + p.y as f64, p.z as f64);
+                    self.world.look_at.own.set(crate::world::lookat::FOCUS, None, g, Instant::now());
                 }
             }
             // "focus": the camera in front of our face (frame 100), then

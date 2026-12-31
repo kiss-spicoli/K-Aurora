@@ -531,7 +531,9 @@ second of choosing 1024, red under 512, and green again when 2048 comes
 back. The smaller boards, further away on screen, stay amber or red
 whatever the setting. With the textures of a cache instead,
 `AURORA_DEMO_STREAM=60,60,j2k=<folder>,size=4` (2048 px files) shows the
-same on real pictures, softer under 512.
+same on real pictures, softer under 512. `AURORA_DEMO_STREAM_RELOAD=1` lets
+the scenario's textures load again when a setting lowers the texture memory
+budget, as a forced budget does.
 
 To check **Adaptive texture loading** (Graphics › Quality › Distance and
 detail), use separate demo profiles on a cold cache with the same
@@ -1664,7 +1666,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_HOVER=1` or `"x,y"` | Cursor swept, or resting on a pixel, on hover |
 | `AURORA_DEMO_CLICKS=<ms>` | Clicks on the world at a regular rate |
 | `AURORA_DEMO_LAND_BESIDE=1` | A hollow frame on bare land: a right click on the ground in it is the land's |
-| `AURORA_DEMO_LOOKAT=1\|own[,x,y]\|targets\|leave[,x,y]\|ahead\|focus` | Gaze tracking and gaze of another avatar; `own` / `targets`: the look-at crosshairs; `leave`: an avatar looking at us logs off; `ahead`: our eyes come back straight when the look-at is turned off; `focus`: the camera focused on our own avatar, whose head and eyes then stare 1 m in front |
+| `AURORA_DEMO_LOOKAT=1\|own[,x,y]\|targets\|leave[,x,y]\|ahead\|focus` | Gaze tracking and gaze of another avatar; `own` / `targets`: the look-at crosshairs; `leave`: an avatar looking at us logs off; `ahead`: our eyes come back straight when the look-at is turned off; `focus`: the camera focused on our own avatar, whose head and eyes then stare 1 m in front; `aside`: the camera in front of our face and our eyes on a point far to our left, for "no look-at target, even for me" set through `AURORA_DEMO_CONTROL` |
 | `AURORA_DEMO_POINTING=1\|release\|private\|remote\|remote-release\|aim` | Editing arm and gun targeting, driven by local selection or received point-at effects |
 | `AURORA_DEMO_BEAMS=1\|self\|legacy\|shape\|shape-legacy` | Selection and give beams: another avatar edits a cube and gives, or we edit one |
 | `AURORA_DEMO_KEYBOARD=<layout>` | Default movement and letter shortcut keys according to the layout |
@@ -6763,7 +6765,9 @@ both open states and the selection count. Capture at frame 620.
   per line, ended by a newline; answers go to `<file>.out`.
   `set <dotted.path> <json>` changes a setting by its `settings.json` path
   (`set draw_distance 96`), cleaned as a loaded file is; `capture <file.png>`
-  takes a picture 30 frames later; `quit` closes the viewer. Nothing is
+  takes a picture 30 frames later; `spin <degrees a frame> <file.png>` turns
+  the camera by that step each frame and takes the picture on the way (for
+  motion blur), then puts the camera back; `quit` closes the viewer. Nothing is
   written to `settings.json` while it is on. `look reference on|off` switches
   the Calibration Reference, `look shared` loads the shared environment over it,
   `look undo` puts back what the last load replaced (again: forward) and
