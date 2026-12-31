@@ -115,11 +115,12 @@ pub fn lights_at(frame: u64) -> Option<usize> {
     script().iter().filter(|a| a.frame <= frame).filter_map(|a| a.lights).next_back()
 }
 
-/// AURORA_DEMO_LIGHT_BY_AIM: the option for this run; None, the setting.
+/// AURORA_DEMO_LIGHT_BY_AIM: the option for this run, with the grid or
+/// another demo scene; None, the setting.
 pub fn by_aim() -> Option<bool> {
     static BY_AIM: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     *BY_AIM.get_or_init(|| {
-        let v = std::env::var("AURORA_DEMO_LIGHT_BY_AIM").ok().filter(|_| enabled());
+        let v = std::env::var("AURORA_DEMO_LIGHT_BY_AIM").ok();
         v.map(|v| v.trim() == "1")
     })
 }
