@@ -344,3 +344,23 @@ fn the_brightest_sun_and_sky_light_a_surface() {
     let l = bands.lit_ceiling(v(3.0), v(0.1), v(0.2), 1.0, 0.0);
     assert!((l - 3.6).abs() < 1e-5, "{l}");
 }
+
+// With no distance set the metering has no code for the bands, and the frame's
+// words and the metering's pipeline go by the shaders' own tests of the uniforms.
+#[test]
+fn without_distance_bands_the_metering_has_no_code_for_them() {
+    use crate::shader_prune::{functions_of, prune_given};
+    let source = include_str!("shaders/exposure.wgsl");
+    let module = naga::front::wgsl::parse_str(source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(source)));
+    for bands in [false, true] {
+        let constants = [("BANDS", f64::from(u8::from(bands)))];
+        let mut pruned = module.clone();
+        prune_given(&mut pruned, &constants);
+        let left = functions_of(&pruned, naga::ShaderStage::Compute, "cs_exposure", &constants);
+        assert_eq!(left.iter().any(|f| f == "band_at"), bands, "{left:?}");
+    }
+    let renderer = include_str!("renderer.rs").replace("\r\n", "\n");
+    assert!(renderer.contains("bands: main.band_mid[3] > 0.5 || main.band_light[0][3] > 0.5,"));
+    let exposure = include_str!("exposure.rs").replace("\r\n", "\n");
+    assert!(exposure.contains("if f.bands[2][3] > 0.5 { &self.banded } else { &self.pipeline }"));
+}

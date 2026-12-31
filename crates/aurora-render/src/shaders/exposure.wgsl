@@ -138,6 +138,10 @@ fn band_at(uv: vec2<f32>) -> Band {
     return Band(gain, w, d > 0.0 && !sea);
 }
 
+// A distance has a value of its own (Distance Bands). Off, the metering has
+// no code for them: `Exposure` picks the pipeline by `band_mid.w`.
+override BANDS: bool = false;
+
 // The luminance of one cell of the grid (luminanceF.glsl).
 fn cell_luminance(cell: vec2<u32>) -> f32 {
     let dims = textureDimensions(scene);
@@ -146,7 +150,7 @@ fn cell_luminance(cell: vec2<u32>) -> f32 {
     let uv = (vec2<f32>(cell) + 0.5) / GRID * 0.6 + vec2<f32>(0.2, 0.3);
     let px = min(vec2<u32>(uv * vec2<f32>(dims)), dims - vec2<u32>(1u));
     var c = textureLoad(scene, px, 0).rgb;
-    if (p.band_mid.w > 0.5) {
+    if (BANDS && p.band_mid.w > 0.5) {
         let band = band_at(uv);
         // Show bands: the tint is no light (common.wgsl `band_shown`)
         if (p.band_mid.w > 1.5) {

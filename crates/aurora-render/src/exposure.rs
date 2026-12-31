@@ -251,6 +251,9 @@ pub(crate) struct Eased {
 pub(crate) struct Exposure {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
+    /// `pipeline` with the code for Distance Bands (exposure.wgsl `BANDS`),
+    /// for the frames that have a band set.
+    banded: wgpu::ComputePipeline,
     params: wgpu::Buffer,
     state: wgpu::Buffer,
     bg: Option<wgpu::BindGroup>,
@@ -323,14 +326,21 @@ impl Exposure {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
-        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
-            label: Some("auto exposure"),
-            layout: Some(&pipeline_layout),
-            module: &module,
-            entry_point: Some("cs_exposure"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
+        let made = |label, constants: &[(&str, f64)]| {
+            device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&pipeline_layout),
+                module: &module,
+                entry_point: Some("cs_exposure"),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants,
+                    ..Default::default()
+                },
+                cache: None,
+            })
+        };
+        let pipeline = made("auto exposure", &[]);
+        let banded = made("auto exposure, distance bands", &[("BANDS", 1.0)]);
         let params = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("auto exposure params"),
             size: std::mem::size_of::<ExposureU>() as u64,
@@ -358,6 +368,7 @@ impl Exposure {
         Exposure {
             layout,
             pipeline,
+            banded,
             params,
             state,
             bg: None,
@@ -511,7 +522,8 @@ impl Exposure {
                 label: Some("auto exposure"),
                 timestamp_writes: None,
             });
-            pass.set_pipeline(&self.pipeline);
+            // (the shader's own test of the same word)
+            pass.set_pipeline(if f.bands[2][3] > 0.5 { &self.banded } else { &self.pipeline });
             pass.set_bind_group(0, bg, &[]);
             pass.dispatch_workgroups(1, 1, 1);
         }
