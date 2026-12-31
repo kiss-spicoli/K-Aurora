@@ -1096,8 +1096,8 @@ impl EnvSelector {
         self.note_local_choice();
     }
 
-    /// "Personal lighting" opens (LLFloaterEnvironmentAdjust::
-    /// captureCurrentEnvironment): the sky and water shown become a fixed
+    /// LLFloaterEnvironmentAdjust::captureCurrentEnvironment, for "Personal
+    /// lighting"'s first change: the sky and water shown become a fixed
     /// local environment at once (a local day is frozen; a fixed local sky
     /// is edited as it is).
     pub fn capture_personal(&mut self) {
@@ -1152,6 +1152,16 @@ impl EnvSelector {
         self.drop_preset();
         self.note_local_choice();
         true
+    }
+
+    /// The sky last shown ("Personal lighting" without a local one).
+    pub fn shown_sky(&self) -> SkyFrame {
+        self.shown.map_or_else(SkyFrame::default, |s| s.target_sky)
+    }
+
+    /// The sky shown, with the photo's layer and without the crossfade.
+    pub fn photo_sky(&self) -> SkyFrame {
+        self.shown.map_or_else(SkyFrame::default, |s| s.photo_sky)
     }
 
     /// The local fixed sky, if any ("Personal lighting" shows it).

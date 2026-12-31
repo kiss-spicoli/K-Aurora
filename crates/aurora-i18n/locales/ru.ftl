@@ -2489,7 +2489,6 @@ ui-contacts-no-other-contact-sets = Других списков контакто
 app-chat-commands-no-nearby-avatar-matches = Поблизости нет аватара с именем «{ $name }».
 ui-contacts-no-contact-sets = Списков контактов нет
 ui-options-no-group-chats = Нет групповых чатов
-ui-environment-no-local-sky-to-edit = Локальное небо для редактирования не выбрано.
 ui-land-media-no-contents = Нет содержимого
 ui-contacts-no-group-containing-was-found = Групп, содержащих «{ $value0 }», не найдено.
 ui-contacts-none-no-group-tag = Нет (без титула группы)

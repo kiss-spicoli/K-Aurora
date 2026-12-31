@@ -1602,8 +1602,6 @@ pub struct App {
     env_ui: ui::environment::EnvironmentUi,
     /// The selector's folder fetches started (the selector was opened).
     env_scan: bool,
-    /// "Personal lighting" was open last frame (captures on opening).
-    lighting_was_open: bool,
     /// Personal Lighting changed the night sky's place: saved once the
     /// mouse button is up.
     night_sky_unsaved: bool,
@@ -3164,7 +3162,6 @@ impl App {
             group_profile_ui: Default::default(),
             env_ui: Default::default(),
             env_scan: false,
-            lighting_was_open: false,
             night_sky_unsaved: false,
             env_editor: Default::default(),
             env_import: None,

@@ -2411,7 +2411,6 @@ ui-contacts-no-other-contact-sets = Başka kişi seti yok
 app-chat-commands-no-nearby-avatar-matches = Yakında "{ $name }" ile eşleşen avatar yok.
 ui-contacts-no-contact-sets = Kişi seti yok
 ui-options-no-group-chats = Grup sohbetleri yok
-ui-environment-no-local-sky-to-edit = Düzenleyecek yerel gökyüzü yok.
 ui-land-media-no-contents = İçerik yok
 ui-contacts-no-group-containing-was-found = "{ $value0 }" içeren grup bulunamadı.
 ui-contacts-none-no-group-tag = Hiçbiri (grup etiketi yok)
