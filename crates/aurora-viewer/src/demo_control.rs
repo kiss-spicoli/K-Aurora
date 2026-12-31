@@ -203,7 +203,7 @@ fn parse(line: &str) -> Result<Command, String> {
         "capture" if !rest.is_empty() => Ok(Command::Capture(rest.into())),
         "spin" => {
             let (step, file) = rest.split_once(' ').ok_or("spin <degrees a frame> <file>")?;
-            let step = step.parse().map_err(|_| "spin <degrees a frame> <file>")?;
+            let step: f32 = step.parse().map_err(|_| "spin <degrees a frame> <file>")?;
             Ok(Command::Spin(step, file.trim().into()))
         }
         "quit" => Ok(Command::Quit),
