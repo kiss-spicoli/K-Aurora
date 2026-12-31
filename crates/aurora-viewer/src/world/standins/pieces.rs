@@ -73,18 +73,33 @@ impl PieceStore {
     /// Which of `items` have a file (not opened: asked for hundreds of
     /// outfits).
     pub fn stored(&self, items: impl IntoIterator<Item = Uuid>) -> HashSet<Uuid> {
-        let names: HashSet<std::ffi::OsString> = std::fs::read_dir(&self.folder)
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.file_name())
-            .collect();
-        items
-            .into_iter()
-            .filter(|item| names.contains(std::ffi::OsStr::new(&format!("{}.{EXTENSION}", self.names.name(item)))))
-            .collect()
+        let listing = self.listing();
+        items.into_iter().filter(|item| self.listed(&listing, *item)).collect()
+    }
+
+    /// The files here, read once for many looks.
+    pub(super) fn listing(&self) -> Listing {
+        Listing(
+            std::fs::read_dir(&self.folder)
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.file_name())
+                .collect(),
+        )
+    }
+
+    pub(super) fn listed(&self, listing: &Listing, item: Uuid) -> bool {
+        // (a file's name is a hash of the item: not made for an empty folder)
+        !listing.0.is_empty()
+            && listing
+                .0
+                .contains(std::ffi::OsStr::new(&format!("{}.{EXTENSION}", self.names.name(&item))))
     }
 }
+
+/// The names of a store's files at one moment.
+pub(super) struct Listing(HashSet<std::ffi::OsString>);
 
 /// "Forget kept pieces": every grid's, of this account. The caller has waited
 /// for a write under way.

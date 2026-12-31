@@ -1,6 +1,8 @@
 //! "Dress like...": a stand-in keeps its body and its "Me" outfit's
 //! attachments and puts on other things.
 
+use std::collections::HashSet;
+
 use aurora_net::NetCommand;
 
 use super::pieces::{self, PieceStore, Row};
@@ -170,11 +172,8 @@ impl World {
     fn demo_link(&mut self, folder: Uuid, id: u128, name: &str, kind: i32, flags: u32) {
         let item = Uuid::from_u128(id);
         let (root, owner) = (self.inventory.root, self.agent_id);
-        let entry = self
-            .inventory
-            .items
-            .entry(item)
-            .or_insert_with(|| aurora_net::inventory::InvItem {
+        if !self.inventory.items.contains_key(&item) {
+            let made = aurora_net::inventory::InvItem {
                 id: item,
                 parent: root,
                 name: name.into(),
@@ -183,9 +182,12 @@ impl World {
                 owner,
                 flags,
                 ..Default::default()
-            })
-            .clone();
-        let mut link = entry;
+            };
+            self.inventory.items.insert(item, made);
+        }
+        let Some(mut link) = self.inventory.items.get(&item).cloned() else {
+            return;
+        };
         (link.id, link.parent, link.asset_type, link.asset_id) = (Uuid::new_v4(), folder, 24, item);
         if let Some(f) = self.inventory.folders.get_mut(&folder) {
             f.items.push(link.id);
@@ -547,6 +549,22 @@ impl OutfitRow {
     }
 }
 
+/// The list of "Dress like..." being made: a few outfits a picture, so that
+/// hundreds of them do not hold up the viewer.
+pub struct RowsBuild {
+    listing: pieces::Listing,
+    /// The outfits still to look at.
+    todo: Vec<Uuid>,
+    rows: Vec<OutfitRow>,
+    left_out: usize,
+    /// Where what we wear is worn.
+    points: std::collections::HashMap<Uuid, u8>,
+    /// The pieces looked for, and those of them that are kept: a piece is in
+    /// many outfits.
+    looked: HashSet<Uuid>,
+    kept: HashSet<Uuid>,
+}
+
 /// What an outfit has for a stand-in.
 struct Contents {
     objects: Vec<Uuid>,
@@ -574,42 +592,79 @@ impl World {
             layers: false,
             read: folder.state == FetchState::Fetched,
         };
-        for link in appearance::folder_links(inv, folder.info.id) {
-            match inv.items.get(&link.target) {
+        // (not `appearance::folder_links`: it copies every name, too much for
+        // hundreds of outfits at once)
+        for link in folder
+            .items
+            .iter()
+            .filter_map(|id| inv.items.get(id))
+            .filter(|it| it.parent == folder.info.id)
+        {
+            let (target, to_folder) = match link.asset_type {
+                24 => (link.asset_id, false),
+                25 => (link.asset_id, true),
+                5 | 6 | 13 | 21 => (link.id, false),
+                _ => continue,
+            };
+            match inv.items.get(&target) {
                 Some(item) => {
                     contents.layers |= item.asset_type == AT_CLOTHING || item.asset_type == AT_BODYPART && item.flags & 0xff == WT_SKIN;
                 }
                 // (which layer it is, is not known before it has come)
                 None => {
-                    contents.read &= link.inv_type != IT_WEARABLE || link.folder || inv.broken(&link.target);
+                    contents.read &= target.is_nil() || link.inv_type != IT_WEARABLE || to_folder || inv.broken(&target);
                 }
             }
         }
         contents
     }
 
-    /// The outfits of "Dress like...", by name, each with what it lacks, and
-    /// how many "Me" outfits are left out.
-    pub fn standin_outfit_rows(&self, store: &PieceStore) -> (Vec<OutfitRow>, usize) {
-        let inv = &self.inventory;
+    /// Begin the list of "Dress like...".
+    pub fn standin_rows_start(&self, store: &PieceStore) -> RowsBuild {
         let mut left_out = 0;
-        // (once for all of them: hundreds of outfits, some dozens of pieces each)
-        let points = self.outfit_attachment_points();
-        let outfits: Vec<(&Folder, Contents)> = self
+        let todo = self
             .all_outfits()
             .filter(|f| {
                 let me = is_me_name(&f.info.name, &self.standins.me_word);
                 left_out += usize::from(me);
                 !me
             })
-            .map(|f| (f, self.outfit_contents(f, &points)))
+            .map(|f| f.info.id)
             .collect();
-        // (the stored folder is listed once for all of them)
-        let stored = store.stored(outfits.iter().flat_map(|(_, c)| c.objects.iter().copied()));
-        let mut rows: Vec<OutfitRow> = outfits
-            .into_iter()
-            .map(|(f, c)| OutfitRow {
-                id: f.info.id,
+        RowsBuild {
+            listing: store.listing(),
+            todo,
+            rows: Vec::new(),
+            left_out,
+            points: self.outfit_attachment_points(),
+            looked: HashSet::new(),
+            kept: HashSet::new(),
+        }
+    }
+
+    /// Go on with the list for about `time`. Once all are done: the outfits by
+    /// name, each with what it lacks, and how many "Me" outfits are left out.
+    pub fn standin_rows_step(
+        &self,
+        store: &PieceStore,
+        build: &mut RowsBuild,
+        time: std::time::Duration,
+    ) -> Option<(Vec<OutfitRow>, usize)> {
+        let inv = &self.inventory;
+        let began = std::time::Instant::now();
+        while let Some(id) = build.todo.pop() {
+            // (one that has gone meanwhile is left out)
+            let Some(f) = inv.folders.get(&id) else {
+                continue;
+            };
+            let c = self.outfit_contents(f, &build.points);
+            for item in &c.objects {
+                if build.looked.insert(*item) && store.listed(&build.listing, *item) {
+                    build.kept.insert(*item);
+                }
+            }
+            build.rows.push(OutfitRow {
+                id,
                 name: f.info.name.clone(),
                 group: inv
                     .folders
@@ -617,11 +672,25 @@ impl World {
                     .filter(|p| p.info.type_default != appearance::FT_MY_OUTFITS)
                     .map(|p| p.info.name.clone())
                     .unwrap_or_default(),
-                row: pieces::row(&c.objects, c.layers, c.read, &stored),
-            })
-            .collect();
-        rows.sort_by_cached_key(|r| (r.name.to_lowercase(), r.id));
-        (rows, left_out)
+                row: pieces::row(&c.objects, c.layers, c.read, &build.kept),
+            });
+            if began.elapsed() >= time && !build.todo.is_empty() {
+                return None;
+            }
+        }
+        build.rows.sort_by_cached_key(|r| (r.name.to_lowercase(), r.id));
+        Some((std::mem::take(&mut build.rows), build.left_out))
+    }
+
+    /// The whole list at once.
+    #[cfg(test)]
+    fn standin_outfit_rows(&self, store: &PieceStore) -> (Vec<OutfitRow>, usize) {
+        let mut build = self.standin_rows_start(store);
+        loop {
+            if let Some(done) = self.standin_rows_step(store, &mut build, std::time::Duration::MAX) {
+                return done;
+            }
+        }
     }
 
     /// Ask for the outfits of the list not all read yet. One whose fetch has
@@ -917,6 +986,31 @@ mod tests {
         let _ = std::fs::remove_dir_all(account);
     }
 
+    #[test]
+    fn a_list_made_a_few_outfits_at_a_time_is_the_same_list() {
+        let (mut w, _, _) = made_as_me();
+        let (account, store) = wardrobe();
+        for (i, name) in ["Gala", "Plain", "Sunday", "me again"].into_iter().enumerate() {
+            let outfit = named_me_outfit(&mut w, FetchState::Fetched, name, 6 + i as u128 * 2);
+            link_piece(&mut w, outfit, SCARF_ITEM, 2);
+        }
+        wear(&mut w, SCARF, SCARF_ITEM);
+        keep_worn(&w, &store);
+        let whole = w.standin_outfit_rows(&store);
+        assert_eq!((whole.0.len(), whole.1), (3, 2), "the two Me outfits are left out");
+        let mut build = w.standin_rows_start(&store);
+        let mut steps = 1;
+        let slow = loop {
+            match w.standin_rows_step(&store, &mut build, std::time::Duration::ZERO) {
+                Some(done) => break done,
+                None => steps += 1,
+            }
+        };
+        assert_eq!(steps, 3, "one outfit a step when there is no time");
+        assert_eq!(slow, whole);
+        let _ = std::fs::remove_dir_all(account);
+    }
+
     /// What the window does every two seconds, on a made-up wardrobe.
     #[test]
     #[ignore = "measures: cargo test ... -- --ignored --nocapture"]
@@ -933,11 +1027,26 @@ mod tests {
                 link_piece(&mut w, outfit, 1_000_000_000 + (i * 100 + k + 1) * 10_000, 2);
             }
         }
+        // (as the window does it: a slice of each picture)
         let start = std::time::Instant::now();
-        let (rows, _) = w.standin_outfit_rows(&store);
+        let mut build = w.standin_rows_start(&store);
+        let mut longest = start.elapsed();
+        let mut steps = 0;
+        let rows = loop {
+            let step = std::time::Instant::now();
+            let done = w.standin_rows_step(&store, &mut build, std::time::Duration::from_millis(3));
+            longest = longest.max(step.elapsed());
+            steps += 1;
+            if let Some((rows, _)) = done {
+                break rows;
+            }
+        };
         let listed = start.elapsed();
         let _ = w.fetch_outfits(&rows, true);
-        eprintln!("700 outfits: rows {listed:?}, rows and fetch {:?}", start.elapsed());
+        eprintln!(
+            "700 outfits: {listed:?} in {steps} pictures, the longest {longest:?}; then fetch {:?}",
+            start.elapsed() - listed
+        );
         assert_eq!(rows.len(), 700);
         let _ = std::fs::remove_dir_all(account);
     }

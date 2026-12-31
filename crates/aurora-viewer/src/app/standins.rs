@@ -11,7 +11,7 @@ use crate::agent::MoveInput;
 use crate::cmdline::StandInCommand;
 use crate::theme::Palette;
 use crate::ui::{menu, widgets};
-use crate::world::standins::dress::{DressQuestion, ME_WORD, OutfitRow};
+use crate::world::standins::dress::{DressQuestion, ME_WORD, OutfitRow, RowsBuild};
 use crate::world::standins::store::{self, Loaded, Saved};
 use crate::world::standins::{Change, Refusal, STAND};
 use crate::world::standins::{backup, outfits, pieces};
@@ -240,6 +240,9 @@ struct Demo {
 /// Seconds between two looks at the outfits for the list.
 const ROWS_SECONDS: f64 = 2.0;
 
+/// How long one picture goes on with the list: the next takes it up.
+const ROWS_SLICE: std::time::Duration = std::time::Duration::from_millis(3);
+
 /// Height of an outfit's row: its name, and what there is to say of it.
 const OUTFIT_NAME: f32 = 12.5;
 const OUTFIT_NOTE: f32 = 11.0;
@@ -253,6 +256,10 @@ struct Wardrobe {
     /// "Me" outfits, not listed.
     left_out: usize,
     at: f64,
+    /// The next list, while it is made; the last one is shown meanwhile.
+    making: Option<(pieces::PieceStore, RowsBuild)>,
+    /// A list has been made, so an empty one means none.
+    listed: bool,
     /// Outfits that failed to load have been asked for again.
     tried: bool,
     /// An outfit picked, with what is asked before it is put on.
@@ -267,6 +274,8 @@ impl Default for Wardrobe {
             shown: Vec::new(),
             left_out: 0,
             at: f64::MIN,
+            making: None,
+            listed: false,
             tried: false,
             asked: None,
         }
@@ -1166,15 +1175,27 @@ impl App {
             ctx.request_repaint_after(std::time::Duration::from_secs_f64(ME_ASK_SECONDS));
         }
         let mut wardrobe = self.standins.wardrobe.take().unwrap_or_default();
-        if now - wardrobe.at >= ROWS_SECONDS {
+        if wardrobe.making.is_none() && now - wardrobe.at >= ROWS_SECONDS {
             let store = self.standin_piece_store();
-            (wardrobe.rows, wardrobe.left_out) = self.world.standin_outfit_rows(&store);
-            wardrobe.sift();
-            wardrobe.at = now;
-            for command in self.world.fetch_outfits(&wardrobe.rows, !wardrobe.tried) {
-                self.send(command);
+            let build = self.world.standin_rows_start(&store);
+            wardrobe.making = Some((store, build));
+        }
+        if let Some((store, mut build)) = wardrobe.making.take() {
+            match self.world.standin_rows_step(&store, &mut build, ROWS_SLICE) {
+                Some((rows, left_out)) => {
+                    (wardrobe.rows, wardrobe.left_out, wardrobe.listed) = (rows, left_out, true);
+                    wardrobe.sift();
+                    wardrobe.at = now;
+                    for command in self.world.fetch_outfits(&wardrobe.rows, !wardrobe.tried) {
+                        self.send(command);
+                    }
+                    wardrobe.tried = true;
+                }
+                None => {
+                    wardrobe.making = Some((store, build));
+                    ctx.request_repaint();
+                }
             }
-            wardrobe.tried = true;
         }
         ctx.request_repaint_after(std::time::Duration::from_secs_f64(ROWS_SECONDS));
         let (mut worn, mut cancel) = (false, ctx.input(|i| i.key_pressed(egui::Key::Escape)));
@@ -1287,7 +1308,11 @@ impl App {
                                 }
                             });
                         if shown.is_empty() {
-                            ui.label(aurora_i18n::tr!("standin-wardrobe-none"));
+                            ui.label(if wardrobe.listed {
+                                aurora_i18n::tr!("standin-wardrobe-none")
+                            } else {
+                                aurora_i18n::tr!("standin-wardrobe-reading")
+                            });
                         }
                         if wardrobe.left_out > 0 {
                             let count = wardrobe.left_out;
@@ -1320,10 +1345,11 @@ impl App {
         if keep != self.settings.standin_keep_pieces {
             self.settings.standin_keep_pieces = keep;
             self.settings.save();
-            self.standins.keeping = Default::default();
+            *self.standins.keeping = Default::default();
         }
+        // (a list half made knows the old word, or pieces since forgotten)
         if entered || forget {
-            wardrobe.at = f64::MIN;
+            (wardrobe.at, wardrobe.making) = (f64::MIN, None);
         }
         if forget {
             self.standin_forget_pieces();
@@ -1841,7 +1867,7 @@ impl App {
 
     /// Nothing of an earlier login's stays.
     fn standin_forget_login(&mut self) {
-        self.standins.keeping = Default::default();
+        *self.standins.keeping = Default::default();
         self.standin_written(true);
         self.standins.unwritten = false;
         self.standins.failed_at = None;
