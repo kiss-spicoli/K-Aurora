@@ -1108,8 +1108,10 @@ fn every_other_name_leads_to_what_it_names() {
                 .collect(),
         };
         if named.is_empty() {
-            // (the VR view is not on every system)
-            if !(key == "vr-flycam" && !crate::ui::toolbar::ready("vr_view")) {
+            // (the VR view is not on every system; the fork test build has no
+            // bug report, links::FORK_TEST_BUILD)
+            let left_out = crate::links::FORK_TEST_BUILD && key == "bug-title";
+            if !left_out && !(key == "vr-flycam" && !crate::ui::toolbar::ready("vr_view")) {
                 wrong.push(format!("{prefix}-{key} names nothing"));
             }
             continue;
