@@ -1733,6 +1733,8 @@ pub struct App {
     demo_sky_view: Option<(Vec3, Vec3)>,
     /// `AURORA_DEMO_CONTROL` (`demo_control`).
     demo_control: Option<crate::demo_control::Control>,
+    /// Its `spin` line under way.
+    demo_spin: Option<crate::demo_control::Spin>,
 }
 
 /// The bandwidth setting, or AURORA_BANDWIDTH_KBPS for this launch: a value
@@ -3189,13 +3191,35 @@ impl App {
                 .or_else(|| demo_control.is_some().then(|| (Vec::new(), false))),
             demo_sky_view: None,
             demo_control,
+            demo_spin: None,
         }))
     }
 
     /// The commands of `AURORA_DEMO_CONTROL`, if on.
+    /// The camera of a `spin` line, frame by frame, until its picture is
+    /// written; then back to the pose it started from.
+    fn step_demo_spin(&mut self) {
+        let Some(spin) = self.demo_spin.take() else { return };
+        let waiting = self
+            .capture
+            .as_ref()
+            .is_some_and(|(files, _)| files.iter().any(|(_, file)| *file == spin.file));
+        let forward = if waiting { spin.forward_at(self.frame_count) } else { spin.forward };
+        let target = spin.eye + forward * spin.distance;
+        self.camera.set_view(spin.eye, target, &mut self.world.agent, &self.settings.camera);
+        self.camera.snap();
+        if waiting {
+            self.demo_spin = Some(spin);
+        }
+    }
+
     fn run_demo_control(&mut self) {
         use crate::demo_control::{Command, POLL_FRAMES, SETTLE_FRAMES};
-        if !self.demo || !self.frame_count.is_multiple_of(POLL_FRAMES) {
+        if !self.demo {
+            return;
+        }
+        self.step_demo_spin();
+        if !self.frame_count.is_multiple_of(POLL_FRAMES) {
             return;
         }
         let Some(mut control) = self.demo_control.take() else {
@@ -3316,6 +3340,22 @@ impl App {
                     if let Some((files, _)) = &mut self.capture {
                         control.answer(&format!("ok capture {}", file.display()));
                         files.push((self.frame_count + SETTLE_FRAMES, file));
+                    }
+                }
+                Command::Spin(step_deg, file) => {
+                    if self.camera.fixed_view.is_some() || self.demo_sky_view.is_some() {
+                        control.answer("error spin: camera is held");
+                    } else if let Some((files, _)) = &mut self.capture {
+                        control.answer(&format!("ok spin {}", file.display()));
+                        files.push((self.frame_count + SETTLE_FRAMES, file.clone()));
+                        self.demo_spin = Some(crate::demo_control::Spin {
+                            eye: self.camera.position,
+                            forward: self.camera.forward(),
+                            distance: (self.camera.target - self.camera.position).length().max(1.0),
+                            step_deg,
+                            start: self.frame_count,
+                            file,
+                        });
                     }
                 }
                 Command::Quit => self.quit_at = Some(Instant::now()),
@@ -19079,7 +19119,8 @@ impl App {
         // the cursor at (x, y), fractions of the window, moving by a pixel
         // (the head follows a cursor that moves); =targets: own
         // with every other avatar looking somewhere new every 2 s; =leave
-        // (or leave,x,y): own, Violet Wolf looks at us, then logs off
+        // (or leave,x,y): own, Violet Wolf looks at us, then logs off;
+        // =aside: see below ("aside"), the cursor held still
         if self.demo
             && let Ok(value) = std::env::var("AURORA_DEMO_LOOKAT")
         {
@@ -19098,6 +19139,7 @@ impl App {
             // "leave" leave the real one alone (where the human aims)
             let pin = match (mode, pinned.as_slice()) {
                 ("own" | "leave", [x, y]) => Some((*x, *y, (self.frame_count % 2) as f32)),
+                ("aside", _) => Some((0.15, 0.3, 0.0)),
                 ("own" | "targets" | "leave", _) => None,
                 _ => Some((0.15, 0.3, (self.frame_count % 2) as f32)),
             };
@@ -19129,6 +19171,30 @@ impl App {
                     let p = eyes + rot * Vec3::new(1.0, 2.5, 0.0);
                     let g = glam::DVec3::new(mx as f64 + p.x as f64, my as f64 + p.y as f64, p.z as f64);
                     self.world.look_at.own.set(crate::world::lookat::FOCUS, None, g, Instant::now());
+                }
+            }
+            // "aside": as "ahead" without its script: from frame 300 the
+            // camera in front of our face and, while "no look-at target,
+            // even for me" is off, our eyes on a point far to our left.
+            // The switch is the setting's (the control file sets it).
+            if mode == "aside" {
+                self.demo_look_ahead = self.settings.lookat.private_local;
+                if self.frame_count >= 300
+                    && let (Some(eyes), Some((mx, my))) = (
+                        self.scene.eyes_world(&self.world, &self.world.agent_id, Instant::now()),
+                        self.world.main_origin(),
+                    )
+                {
+                    let rot = self.world.agent.body_rotation();
+                    if self.frame_count == 300 {
+                        self.camera
+                            .set_view(eyes + rot * Vec3::X * 0.7, eyes, &mut self.world.agent, &self.settings.camera);
+                    }
+                    if !self.settings.lookat.private_local {
+                        let p = eyes + rot * Vec3::new(1.0, 2.5, 0.0);
+                        let g = glam::DVec3::new(mx as f64 + p.x as f64, my as f64 + p.y as f64, p.z as f64);
+                        self.world.look_at.own.set(crate::world::lookat::FOCUS, None, g, Instant::now());
+                    }
                 }
             }
             // "focus": the camera in front of our face (frame 100), then

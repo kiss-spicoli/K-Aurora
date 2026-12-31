@@ -6,7 +6,8 @@
 //! One command per line, answered in `<file>.out`:
 //! `set <dotted.path> <json>`, `sky <field> <json>`, `water <field> <json>`,
 //! `look ...` (where the looks are built), `camera aim ...`, `camera move ...`,
-//! `get <key>`, `capture <file.png>`, `quit`. `sky` sets one control of the
+//! `get <key>`, `capture <file.png>`, `spin <degrees a frame> <file.png>` (the
+//! picture of a camera turning at that step), `quit`. `sky` sets one control of the
 //! Personal Lighting window. `camera` and `get` name the unit of every number
 //! (`yaw_deg=`, `x_m=`); see docs/TESTING.md, AURORA_DEMO_CONTROL.
 
@@ -35,7 +36,30 @@ pub enum Command {
     Camera(CameraVerb),
     Get(Query),
     Capture(PathBuf),
+    /// Turn by so many degrees a frame and take the picture on the way.
+    Spin(f32, PathBuf),
     Quit,
+}
+
+/// A `spin` line being carried out: the pose it started from. The camera is
+/// put where the frame count says, so two equal lines draw equal pictures,
+/// the motion blur included.
+pub struct Spin {
+    pub eye: glam::Vec3,
+    pub forward: glam::Vec3,
+    pub distance: f32,
+    pub step_deg: f32,
+    pub start: u64,
+    pub file: PathBuf,
+}
+
+impl Spin {
+    /// The view direction at `frame`: turned about the vertical, clockwise
+    /// seen from above.
+    pub fn forward_at(&self, frame: u64) -> glam::Vec3 {
+        let angle = self.step_deg * frame.saturating_sub(self.start) as f32;
+        glam::Quat::from_rotation_z(-angle.to_radians()) * self.forward
+    }
 }
 
 /// What a `look` line asks of the looks (`looks/mod.rs`).
@@ -177,6 +201,11 @@ fn parse(line: &str) -> Result<Command, String> {
         "camera" => parse_camera(rest).map(Command::Camera),
         "get" => parse_get(rest).map(Command::Get),
         "capture" if !rest.is_empty() => Ok(Command::Capture(rest.into())),
+        "spin" => {
+            let (step, file) = rest.split_once(' ').ok_or("spin <degrees a frame> <file>")?;
+            let step = step.parse().map_err(|_| "spin <degrees a frame> <file>")?;
+            Ok(Command::Spin(step, file.trim().into()))
+        }
         "quit" => Ok(Command::Quit),
         _ => Err("unknown command".to_owned()),
     }
@@ -611,6 +640,8 @@ mod tests {
     fn commands_are_read_from_lines() {
         assert_eq!(parse("set camera.fov 1.2"), Ok(Command::Set("camera.fov".into(), 1.2.into())));
         assert_eq!(parse("capture c:/a b.png"), Ok(Command::Capture("c:/a b.png".into())));
+        assert_eq!(parse("spin 2 c:/a b.png"), Ok(Command::Spin(2.0, "c:/a b.png".into())));
+        assert!(parse("spin c:/a.png").is_err());
         assert_eq!(parse("quit"), Ok(Command::Quit));
         assert_eq!(parse("look reference on"), Ok(Command::Look(LookVerb::Reference(true))));
         assert_eq!(parse("look reference off"), Ok(Command::Look(LookVerb::Reference(false))));

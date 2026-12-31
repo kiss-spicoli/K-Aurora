@@ -179,11 +179,13 @@ fn texture_index(id: &Uuid) -> Option<u32> {
 }
 
 /// The scenario's textures for the streamer, when it wants one finer than
-/// it is: only under a forced memory budget (AURORA_TEXTURE_BUDGET_MB),
-/// where they are lowered and must be able to load again. Without it the
-/// scenario alone decides what is decoded, as before.
+/// it is: only under a forced memory budget (AURORA_TEXTURE_BUDGET_MB) or
+/// with AURORA_DEMO_STREAM_RELOAD (a budget lowered by its setting), where
+/// they are lowered and must be able to load again. Without it the scenario
+/// alone decides what is decoded, as before.
 fn source() -> Option<DemoSource> {
-    crate::scene::texture_budget::forced_target().map(|_| DemoSource {
+    let lowered = crate::scene::texture_budget::forced_target().is_some() || std::env::var_os("AURORA_DEMO_STREAM_RELOAD").is_some();
+    lowered.then_some(DemoSource {
         has: |id| texture_index(id).is_some(),
         texels: |id, discard| texture_index(id).map_or(Vec::new(), |i| texture_mips(i, discard as u32)),
     })
