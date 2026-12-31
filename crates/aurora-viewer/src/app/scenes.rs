@@ -464,8 +464,9 @@ impl App {
         }
     }
 
-    /// Escape, "Reset camera" or walking: the newer wish. A Scene's view that
-    /// landed and still waits, for its camera's sim, would undo it later.
+    /// Escape, a camera reset the user asks for, or walking: the newer wish. A
+    /// Scene's view that landed and still waits, for its camera's sim, would
+    /// undo it later.
     pub(super) fn leave_waiting_view(&mut self) {
         give_up_wait(&mut self.scene_journey, &mut self.scenes_ui.refusal, true);
     }

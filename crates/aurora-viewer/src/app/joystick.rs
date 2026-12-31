@@ -63,6 +63,7 @@ impl App {
             self.toggle_joystick_flycam();
         }
         if reset {
+            self.leave_waiting_view();
             self.reset_camera_view();
         }
     }
