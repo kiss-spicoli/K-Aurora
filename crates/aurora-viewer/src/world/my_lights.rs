@@ -1043,8 +1043,9 @@ pub fn for_backup(text: &str) -> Option<String> {
 /// (LLVOVolume::setLightSRGBColor), times its intensity and the 3.25 of
 /// the PBR punctual intensity that `scene::lights` gives prim lights
 /// (pipeline.cpp, multiPointLightF). Not clamped at a prim light's 1: from
-/// `MIN_INTENSITY` (a negative light's colour is negative) to
-/// `MAX_INTENSITY`.
+/// `MIN_INTENSITY` to `MAX_INTENSITY`. A light below 0 has no colour of its
+/// own: it takes light away of every colour alike, as a studio light below
+/// zero does (snapshot/placed_lights.rs).
 pub fn linear_color(srgb: [f32; 3], intensity: f32) -> Vec3 {
     let linear = srgb.map(|c| {
         let c = c.clamp(0.0, 1.0);
@@ -1055,7 +1056,8 @@ pub fn linear_color(srgb: [f32; 3], intensity: f32) -> Vec3 {
     } else {
         0.0
     };
-    Vec3::from(linear) * intensity * 3.25
+    let color = if intensity < 0.0 { Vec3::ONE } else { Vec3::from(linear) };
+    color * intensity * 3.25
 }
 
 /// A light's reach and falloff in the frame: a prim light's, 1.5 times its
@@ -1834,6 +1836,10 @@ pub(crate) mod tests {
         assert!(close(linear_color([1.0; 3], -1.0), Vec3::splat(-3.25)));
         assert!(close(linear_color([1.0; 3], -0.5), Vec3::splat(-1.625)));
         assert!(close(linear_color([1.0; 3], -9.0), Vec3::splat(-3.25)));
+        // and the same whatever the light's own colour
+        for tint in [[1.0, 0.0, 0.0], [0.5; 3], [0.0; 3]] {
+            assert!(close(linear_color(tint, -0.5), Vec3::splat(-1.625)), "{tint:?}");
+        }
         assert!(close(linear_color([1.0; 3], f32::NAN), Vec3::ZERO));
     }
 
