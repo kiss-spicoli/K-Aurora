@@ -352,6 +352,16 @@ fn dress_words(r: Refusal, outfit: &str, word: &str) -> String {
     }
 }
 
+/// What the window says will happen. `picked` is the kept outfit asked about;
+/// `asking` without one is the question about what we wear now.
+fn dress_intro(outfit: &str, picked: Option<&str>, asking: bool) -> String {
+    match picked {
+        Some(picked) => aurora_i18n::tr!("standin-dress-keeps-picked", outfit = outfit, picked = picked),
+        None if asking => aurora_i18n::tr!("standin-dress-keeps", outfit = outfit),
+        None => aurora_i18n::tr!("standin-dress-keeps-pick", outfit = outfit),
+    }
+}
+
 fn refusal(r: Refusal) -> &'static str {
     match r {
         Refusal::NotReady => aurora_i18n::tr!("standin-not-ready"),
@@ -1256,6 +1266,15 @@ impl App {
                 pieces::Row::Ready { layers: false } => String::new(),
             }
         };
+        // (the question about a picked outfit names the one that goes on)
+        let picked_name = kept.as_ref().map(|(id, _)| {
+            wardrobe
+                .rows
+                .iter()
+                .find(|r| r.id == *id)
+                .map(|r| r.name.clone())
+                .unwrap_or_default()
+        });
         let typed_already = word != self.settings.standin_me_word;
         let mut entered = false;
         let mut keep = self.settings.standin_keep_pieces;
@@ -1269,7 +1288,7 @@ impl App {
                     ui.label(aurora_i18n::tr!("standin-dress-like-title", name = name.as_str()));
                     match &me {
                         Ok((_, outfit)) => {
-                            ui.label(aurora_i18n::tr!("standin-dress-keeps", outfit = outfit.as_str()));
+                            ui.label(dress_intro(outfit, picked_name.as_deref(), question.is_some()));
                         }
                         Err(r) => {
                             ui.label(dress_words(*r, &outfit, &self.settings.standin_me_word));
@@ -3178,6 +3197,20 @@ fn feel_rays(position: Vec3, feet: f32, heading: Vec3, height: f32) -> [(Vec3, V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_question_about_a_picked_outfit_names_it_as_what_goes_on() {
+        let picked = dress_intro("Me", Some("Demo apple-red evening"), true);
+        assert!(
+            picked.contains("Demo apple-red evening") && !picked.contains("what you wear"),
+            "{picked}"
+        );
+        let worn = dress_intro("Me", None, true);
+        assert!(worn.contains("what you wear goes on"), "{worn}");
+        // over the list either can follow, so it promises neither alone
+        let list = dress_intro("Me", None, false);
+        assert!(list.contains("what you pick") && !list.contains("what you wear goes on"), "{list}");
+    }
 
     #[test]
     fn the_keys_give_the_way_it_walks() {
