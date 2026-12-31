@@ -219,8 +219,15 @@ impl Command {
 /// "Customize interface" alone, and its main menu entry's copy, are no
 /// button any more: the Interfaces block ends with it (human request,
 /// 2026-11-26; `drawers::migrate_interfaces` turns one on a bar into it).
-/// `my_lights` opened a window Aurora no longer has.
-const RETIRED: &[&str] = &["howto", "edit_interface", "menu:toolbar-interface-edit", "my_lights"];
+/// `my_lights`, and its row of the main menu, opened a window Aurora no
+/// longer has.
+const RETIRED: &[&str] = &[
+    "howto",
+    "edit_interface",
+    "menu:toolbar-interface-edit",
+    "my_lights",
+    "menu:common-world/toolbar-command-my-lights",
+];
 
 /// Whether `id` names a command that no longer exists.
 pub fn retired(id: &str) -> bool {

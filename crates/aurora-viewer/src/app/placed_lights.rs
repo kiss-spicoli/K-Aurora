@@ -3,8 +3,9 @@
 //!
 //! They shine while the viewfinder, their own window or the Avatar Studio is
 //! open: closing them puts them out, opening them again brings them back, and
-//! the logout ends them. Those that are kept on shine at any time, and are
-//! back after the next login (`snapshot::kept_lights`).
+//! the logout ends them. Those that are kept on shine at any time, except
+//! under the Calibration Reference, and are back after the next login
+//! (`snapshot::kept_lights`).
 //! RLVa's @setenv and @setsphere put them all out: they own the scene's
 //! light, and a lamp of one's own would light an imposed darkness.
 //! "Only studio lights" holds in the photo mode and the Avatar Studio, no
