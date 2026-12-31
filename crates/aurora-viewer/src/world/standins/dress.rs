@@ -33,7 +33,8 @@ const ASK_QUEUE: usize = 16;
 pub struct Asking {
     /// Outfits that had failed to load, asked for once more.
     retried: HashSet<Uuid>,
-    /// Where among the unread ones the next look begins.
+    /// The row of the list the next look begins at. (A row, not a place among
+    /// the unread ones: those get fewer between two looks.)
     next: usize,
 }
 
@@ -628,6 +629,8 @@ impl World {
                 // (which layer it is, is not known before it has come)
                 None => {
                     contents.read &= target.is_nil() || link.inv_type != IT_WEARABLE || to_folder || !self.original_coming(target);
+                    // (given up: what it is stays unknown, and may be a layer)
+                    contents.layers |= link.inv_type == IT_WEARABLE && !to_folder && inv.read_exhausted(&target);
                 }
             }
         }
@@ -744,24 +747,26 @@ impl World {
     /// on from where the last look ended. A folder whose fetch has failed is
     /// asked for once more.
     pub fn fetch_outfits(&mut self, rows: &[OutfitRow], asking: &mut Asking) -> Vec<NetCommand> {
-        let unread: Vec<Uuid> = rows
+        let unread: Vec<(usize, Uuid)> = rows
             .iter()
-            .filter(|r| r.row == Row::Unread)
-            .map(|r| r.id)
-            .filter(|id| !(asking.retried.contains(id) && self.folder_failed(*id)))
+            .enumerate()
+            .filter(|(_, r)| r.row == Row::Unread)
+            .map(|(at, r)| (at, r.id))
+            .filter(|(_, id)| !(asking.retried.contains(id) && self.folder_failed(*id)))
             .collect();
-        if asking.next >= unread.len() {
-            asking.next = 0;
+        let mut from = unread.partition_point(|(at, _)| *at < asking.next);
+        if from == unread.len() {
+            from = 0;
         }
         let agent = self.agent_id;
         let mut commands = Vec::new();
-        for &id in unread[asking.next..].iter().take(ASK_OUTFITS) {
+        for &(at, id) in unread[from..].iter().take(ASK_OUTFITS) {
             let state = self.inventory.folders.get(&id).map(|f| f.state);
             // (its folder would not be read now: the next look begins here)
             if state != Some(FetchState::Fetched) && self.inventory.queue.len() >= ASK_QUEUE {
                 break;
             }
-            asking.next += 1;
+            asking.next = at + 1;
             commands.extend(appearance::prepare_contents(&mut self.inventory, agent, id));
             if state == Some(FetchState::Failed) && !self.folder_failed(id) {
                 asking.retried.insert(id);
@@ -1092,6 +1097,53 @@ mod tests {
             }
         }
         assert_eq!(asked.len(), 20);
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn outfits_read_between_two_looks_make_none_be_passed_over() {
+        let (mut w, n, _) = made_as_me();
+        let (account, store) = wardrobe();
+        for i in 0..200u128 {
+            let outfit = named_me_outfit(&mut w, FetchState::Fetched, &format!("Gala {i:03}"), 1000 + i * 2);
+            link_piece(&mut w, outfit, 10_000 + i, 2);
+            w.inventory.items.remove(&Uuid::from_u128(10_000 + i));
+        }
+        let (mut rows, _) = w.standin_outfit_rows(&store, n);
+        let mut asking = Asking::default();
+        let mut look = |w: &mut World, rows: &[OutfitRow]| -> std::collections::BTreeSet<u128> {
+            w.fetch_outfits(rows, &mut asking)
+                .into_iter()
+                .flat_map(|command| match command {
+                    NetCommand::FetchItems { items, .. } => items,
+                    _ => Vec::new(),
+                })
+                .map(|item| item.as_u128())
+                .collect()
+        };
+        assert_eq!(look(&mut w, &rows), (10_000..10_064).collect());
+        // those have come before the next look
+        for row in &mut rows[..64] {
+            row.row = Row::Ready { layers: false };
+        }
+        assert_eq!(look(&mut w, &rows), (10_064..10_128).collect());
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn a_wearable_given_up_counts_as_a_layer_that_is_not_shown() {
+        let (mut w, n, _) = made_as_me();
+        let (account, store) = wardrobe();
+        let ink = named_me_outfit(&mut w, FetchState::Fetched, "Ink", 6);
+        let link = w.inventory.folders[&ink].items[0];
+        let tattoo = Uuid::from_u128(900);
+        w.inventory.items.get_mut(&link).expect("link").asset_id = tattoo;
+        w.inventory.items.get_mut(&link).expect("link").inv_type = 18;
+        assert_eq!(row_of(&w, n, &store, ink), Row::Unread);
+        for _ in 0..crate::world::inventory::ITEM_FETCH_ATTEMPTS {
+            w.inventory.items_failed(&[tattoo]);
+        }
+        assert_eq!(row_of(&w, n, &store, ink), Row::LayersOnly);
         let _ = std::fs::remove_dir_all(account);
     }
 

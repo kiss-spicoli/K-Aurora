@@ -3210,26 +3210,27 @@ mod tests {
     #[test]
     fn the_question_about_a_picked_outfit_names_it_as_what_goes_on() {
         let picked = dress_intro("Me", Some("Demo apple-red evening"), true);
-        assert!(
-            picked.contains("Demo apple-red evening") && !picked.contains("what you wear"),
-            "{picked}"
+        let expected = aurora_i18n::tr!("standin-dress-keeps-picked", outfit = "Me", picked = "Demo apple-red evening").to_string();
+        assert!(picked == expected && picked.contains("Demo apple-red evening"), "{picked}");
+        assert_eq!(
+            dress_intro("Me", None, true),
+            aurora_i18n::tr!("standin-dress-keeps", outfit = "Me").to_string()
         );
-        let worn = dress_intro("Me", None, true);
-        assert!(worn.contains("what you wear goes on"), "{worn}");
         // over the list either can follow, so it promises neither alone
-        let list = dress_intro("Me", None, false);
-        assert!(list.contains("what you pick") && !list.contains("what you wear goes on"), "{list}");
+        assert_eq!(
+            dress_intro("Me", None, false),
+            aurora_i18n::tr!("standin-dress-keeps-pick", outfit = "Me").to_string()
+        );
     }
 
     #[test]
     fn a_picked_outfits_question_does_not_say_we_do_not_wear_the_piece() {
         let picked = me_missing_words("Me", "Demo head", true);
-        assert!(
-            picked.contains("Demo head") && picked.contains("not kept") && !picked.contains("neither you"),
-            "{picked}"
-        );
+        let expected = aurora_i18n::tr!("standin-dress-me-not-kept", outfit = "Me", names = "Demo head").to_string();
+        assert!(picked == expected && picked.contains("Demo head"), "{picked}");
         let worn = me_missing_words("Me", "Demo head", false);
-        assert!(worn.contains("neither you"), "{worn}");
+        let expected = aurora_i18n::tr!("standin-dress-me-missing", outfit = "Me", names = "Demo head").to_string();
+        assert!(worn == expected && worn != picked, "{worn}");
     }
 
     #[test]

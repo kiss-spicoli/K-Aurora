@@ -136,6 +136,9 @@ pub struct Keeping {
     /// Something has been away or on the way since the last look.
     unsettled: bool,
     writing: Option<JoinHandle<io::Result<()>>>,
+    /// The write under way was begun before a new start: how it ends is not
+    /// told, it may be another login's.
+    stale: bool,
     /// Said already that it could not be kept.
     pub said: bool,
 }
@@ -152,7 +155,10 @@ impl Keeping {
                 self.writing = Some(writing);
                 return None;
             }
-            ended = Some(joined(writing));
+            let result = joined(writing);
+            if !std::mem::take(&mut self.stale) {
+                ended = Some(result);
+            }
         }
         let worn = world.outfit_attachment_items();
         if worn == self.worn && self.since < AGAIN {
@@ -167,7 +173,9 @@ impl Keeping {
             .name("standin-pieces".into())
             .spawn(move || keep_all(&store, &pieces, just_come));
         match thread {
-            Ok(thread) => (self.writing, self.worn, self.since, self.unsettled) = (Some(thread), worn, 0.0, false),
+            Ok(thread) => {
+                (self.writing, self.worn, self.since, self.unsettled, self.stale) = (Some(thread), worn, 0.0, false, false);
+            }
             Err(e) => return Some(Err(e)),
         }
         ended
@@ -177,6 +185,7 @@ impl Keeping {
     /// waited for before all pieces are removed.
     pub fn reset(&mut self) {
         *self = Self {
+            stale: self.writing.is_some(),
             writing: self.writing.take(),
             ..Self::default()
         };
@@ -412,6 +421,29 @@ mod tests {
         assert!(keeping.worn.is_empty() && !keeping.said);
         drop(send);
         assert!(matches!(keeping.wait(), Some(Ok(()))), "still there to be waited for");
+    }
+
+    #[test]
+    fn a_write_from_before_a_new_start_says_nothing() {
+        let (account, _) = store(true);
+        let make = || PieceStore::new(folder(&account, "agni"), Key::from_bytes([1; 32]), true);
+        let w = world_wearing(Uuid::from_u128(ITEM));
+        let mut keeping = Keeping {
+            writing: Some(std::thread::spawn(|| Err(io::Error::other("no room")))),
+            ..Keeping::default()
+        };
+        let ended = |keeping: &Keeping| {
+            while keeping.writing.as_ref().is_some_and(|writing| !writing.is_finished()) {
+                std::thread::yield_now();
+            }
+        };
+        ended(&keeping);
+        keeping.reset();
+        assert!(keeping.tick(&w, 1.0, make).is_none(), "that of another login");
+        ended(&keeping);
+        assert!(matches!(keeping.tick(&w, AGAIN, make), Some(Ok(()))), "the next one's end is told");
+        let _ = keeping.wait();
+        let _ = std::fs::remove_dir_all(account);
     }
 
     #[test]
