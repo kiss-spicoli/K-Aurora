@@ -173,6 +173,8 @@ pub(super) struct StandInSession {
     /// Keeping what we wear, piece by piece (boxed: the main thread's stack
     /// is nearly full).
     keeping: Box<pieces::Keeping>,
+    /// The account's switch for that, as last read.
+    keep_on: bool,
     /// The outfit list of "Dress like...", while that window is open.
     wardrobe: Option<Box<Wardrobe>>,
     /// The camera as it was before adopting.
@@ -1229,12 +1231,12 @@ impl App {
                 .flatten()
                 .filter(|q| q.pieces().next().is_some()),
         };
-        let named = |items: &[Uuid]| {
+        let named = |folder: Uuid, items: &[Uuid]| {
             let names: Vec<String> = items
                 .iter()
                 .map(|item| {
                     self.world
-                        .standin_piece_name(*item)
+                        .standin_piece_name_in(folder, *item)
                         .unwrap_or_else(|| aurora_i18n::tr!("standin-dress-unnamed").to_string())
                 })
                 .collect();
@@ -1246,15 +1248,16 @@ impl App {
             .flat_map(|q| {
                 let mut lines = Vec::new();
                 if !q.unlisted.is_empty() {
-                    let names = named(&q.unlisted);
+                    let names = named(Uuid::nil(), &q.unlisted);
                     lines.push(aurora_i18n::tr!("standin-dress-unlisted", names = names.as_str()).to_string());
                 }
                 if !q.me_missing.is_empty() {
-                    let (outfit, names) = (outfit.as_str(), named(&q.me_missing));
+                    let folder = me.as_ref().map_or(Uuid::nil(), |(id, _)| *id);
+                    let (outfit, names) = (outfit.as_str(), named(folder, &q.me_missing));
                     lines.push(me_missing_words(outfit, &names, kept.is_some()));
                 }
                 if !q.comes_off.is_empty() {
-                    let names = named(&q.comes_off);
+                    let names = named(Uuid::nil(), &q.comes_off);
                     lines.push(aurora_i18n::tr!("standin-dress-comes-off", names = names.as_str()).to_string());
                 }
                 lines
@@ -1262,14 +1265,23 @@ impl App {
             .collect();
         let word_now = self.settings.standin_me_word.trim();
         let word_now = if word_now.is_empty() { ME_WORD } else { word_now }.to_owned();
-        let note = |row: &pieces::Row| -> String {
-            match row {
+        let note = |row: &OutfitRow| -> String {
+            match &row.row {
                 pieces::Row::Unread => aurora_i18n::tr!("standin-wardrobe-reading").to_string(),
                 pieces::Row::Nothing => aurora_i18n::tr!("standin-wardrobe-nothing").to_string(),
                 pieces::Row::LayersOnly => aurora_i18n::tr!("standin-wardrobe-layers-only").to_string(),
                 pieces::Row::Missing(items) => {
-                    let names = named(items);
-                    aurora_i18n::tr!("standin-wardrobe-missing", names = names.as_str()).to_string()
+                    let (ours, gone): (Vec<Uuid>, Vec<Uuid>) = items.iter().partition(|item| self.world.standin_has_item(**item));
+                    let mut said = Vec::new();
+                    if !ours.is_empty() {
+                        let names = named(row.id, &ours);
+                        said.push(aurora_i18n::tr!("standin-wardrobe-missing", names = names.as_str()).to_string());
+                    }
+                    if !gone.is_empty() {
+                        let names = named(row.id, &gone);
+                        said.push(aurora_i18n::tr!("standin-wardrobe-gone", names = names.as_str()).to_string());
+                    }
+                    said.join("; ")
                 }
                 pieces::Row::Ready { layers: true } => aurora_i18n::tr!("standin-wardrobe-layers").to_string(),
                 pieces::Row::Ready { layers: false } => String::new(),
@@ -1286,7 +1298,8 @@ impl App {
         });
         let typed_already = word != self.settings.standin_me_word;
         let mut entered = false;
-        let mut keep = self.settings.standin_keep_pieces;
+        let was_on = self.standin_keep_state().unwrap_or_default();
+        let mut keep = was_on;
         let mut forget = false;
         egui::Area::new(egui::Id::unique("standin_dress_like"))
             .order(egui::Order::Foreground)
@@ -1330,7 +1343,7 @@ impl App {
                             .max_height(4.0 * height)
                             .show_rows(ui, height, shown.len(), |ui, range| {
                                 for row in shown[range].iter().map(|i| &rows[*i]) {
-                                    if outfit_row(ui, p, row, &note(&row.row), height) {
+                                    if outfit_row(ui, p, row, &note(row), height) {
                                         picked = Some(row.id);
                                     }
                                 }
@@ -1370,10 +1383,8 @@ impl App {
                 });
             });
         // (the switch and "Forget" act at once, whatever is picked after)
-        if keep != self.settings.standin_keep_pieces {
-            self.settings.standin_keep_pieces = keep;
-            self.settings.save();
-            self.standins.keeping.reset();
+        if keep != was_on {
+            self.standin_set_keeping(keep);
         }
         // (a list half made knows the old word, or pieces since forgotten)
         if entered || forget {
@@ -1423,6 +1434,8 @@ impl App {
                 Err(r) => {
                     let me = self.world.standin_me_name(number).unwrap_or_default();
                     self.standin_say(dress_words(r, &me, &self.settings.standin_me_word));
+                    // (the rows say what is missing, from now on)
+                    (wardrobe.at, wardrobe.making) = (f64::MIN, None);
                 }
             }
             worn = false;
@@ -1800,6 +1813,8 @@ impl App {
     /// so that the leaving itself (the bridge released, waiting rights, the
     /// place to reconnect to) is its own and nothing of it is held back.
     pub(super) fn end_standin_session(&mut self) {
+        // (a piece being written is let finish)
+        self.standins.keeping.wait_briefly(std::time::Duration::from_secs(2));
         let adopted = self.world.release_standin().is_some();
         self.standin_restore();
         self.standin_written(true);
@@ -2101,30 +2116,51 @@ impl App {
         self.standins.seals.get_or_insert_with(store::Seals::installation).clone()
     }
 
-    /// While the switch is on: keep what we wear, so that a stand-in can be
-    /// dressed in it later without our wearing it.
+    /// While the account's switch is on: keep what we wear, so that a stand-in
+    /// can be dressed in it later without our wearing it. Off, nothing is
+    /// written. Either way the pieces of items gone for good are removed.
     fn standin_keep(&mut self, elapsed: f32) {
-        if !self.settings.standin_keep_pieces || !self.standin_persists() || !self.world.standins_loaded() {
+        if self.world.agent_id.is_nil() || !self.standin_persists() {
             return;
         }
-        let seals = self.standin_seals();
-        let ended = if seals.kept {
-            let agent = self.world.agent_id;
-            let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
-            self.standins.keeping.tick(&self.world, elapsed, || {
-                let folder = pieces::folder(&crate::settings::account_dir(&agent), &grid);
-                pieces::PieceStore::new(folder, seals.key, true)
-            })
-        } else {
-            // (no key kept: nothing is written)
-            Some(Err(std::io::Error::other("no key is kept")))
-        };
+        let account = crate::settings::account_dir(&self.world.agent_id);
+        self.standins.keep_on = pieces::is_on(&account);
+        if !self.world.standins_loaded() {
+            return;
+        }
+        let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
+        let seals = &mut self.standins.seals;
+        // (no key is made or read until there is something to do with it)
+        let ended = self.standins.keeping.tick(&mut self.world, elapsed, &account, || {
+            let seals = seals.get_or_insert_with(store::Seals::installation).clone();
+            pieces::PieceStore::new(pieces::folder(&account, &grid), seals.key, seals.kept)
+        });
         if let Some(Err(e)) = ended
             && !std::mem::replace(&mut self.standins.keeping.said, true)
         {
             log::warn!("pieces for stand-ins not kept: {e}");
             self.standin_say(aurora_i18n::tr!("standin-pieces-unsaved"));
         }
+    }
+
+    /// The account's switch; none before a login, or where nothing is kept.
+    pub(super) fn standin_keep_state(&self) -> Option<bool> {
+        (!self.world.agent_id.is_nil() && self.standin_persists())
+            .then(|| pieces::is_on(&crate::settings::account_dir(&self.world.agent_id)))
+    }
+
+    /// Press the switch, in "Dress like..." or in the Preferences.
+    pub(super) fn standin_set_keeping(&mut self, on: bool) {
+        if self.standin_keep_state().is_none() {
+            return;
+        }
+        let account = crate::settings::account_dir(&self.world.agent_id);
+        if let Err(e) = pieces::set_on(&account, on) {
+            log::warn!("the switch for kept pieces not saved: {e}");
+            self.standin_say(aurora_i18n::tr!("standin-pieces-switch-unsaved"));
+        }
+        self.standins.keep_on = pieces::is_on(&account);
+        self.standins.keeping.reset();
     }
 
     /// The kept pieces of this account on this grid.
@@ -2135,10 +2171,23 @@ impl App {
         pieces::PieceStore::new(folder, seals.key, seals.kept)
     }
 
-    /// "Forget kept pieces": all of this account's, on every grid.
-    fn standin_forget_pieces(&mut self) {
+    /// "Forget kept pieces": all of this account's, on every grid, and the
+    /// switch off with them.
+    pub(super) fn standin_forget_pieces(&mut self) {
+        if self.standin_keep_state().is_none() {
+            return;
+        }
         let _ = self.standins.keeping.wait();
-        match pieces::forget(&crate::settings::account_dir(&self.world.agent_id)) {
+        let account = crate::settings::account_dir(&self.world.agent_id);
+        let removed = pieces::forget(&account);
+        self.standins.keep_on = pieces::is_on(&account);
+        self.standins.keeping.reset();
+        self.world.standin_pieces_forgotten();
+        // (a list half made knows pieces now gone)
+        if let Some(wardrobe) = &mut self.standins.wardrobe {
+            (wardrobe.at, wardrobe.making) = (f64::MIN, None);
+        }
+        match removed {
             Ok(()) => self.standin_say(aurora_i18n::tr!("standin-pieces-forgotten")),
             Err(e) => {
                 log::warn!("the kept pieces not removed: {e}");
@@ -2606,13 +2655,13 @@ impl App {
                 let as_made = has(DEMO_YELLOW) && has(DEMO_BLUE) && !has(DEMO_RED);
                 self.demo_check(as_made, "made in the yellow piece and the blue one");
                 self.world.demo_change_worn();
-                let off = !self.settings.standin_keep_pieces && !kept;
+                let off = self.standin_keep_state() == Some(false) && !kept;
                 self.demo_check(off, "the switch is off until pressed, and nothing is kept");
             }
             self.standin_read_me_outfits();
             self.standin_menu_do(number, MenuAction::DressLike);
             self.standins.demo.step = 1;
-        } else if self.standins.demo.step == 1 && first && self.settings.standin_keep_pieces && kept {
+        } else if self.standins.demo.step == 1 && first && self.standin_keep_state() == Some(true) && kept {
             self.demo_check(true, "the switch is on and the red hat we wear is kept");
             self.world.demo_take_off(DEMO_RED);
             let off = !self.world.outfit_attachment_items().contains(&red);
@@ -2641,12 +2690,13 @@ impl App {
                     .any(|r| r.name == "Demo apple-red evening" && matches!(r.row, pieces::Row::Ready { .. }))
             });
             if ready {
-                self.demo_check(kept, "after a restart the red hat is still kept, and its outfit ready");
+                let still = kept && self.standin_keep_state() == Some(true);
+                self.demo_check(still, "after a restart the switch is on, the red hat kept and its outfit ready");
                 self.standins.demo.step = 2;
             }
         } else if self.standins.demo.step == 2 && !first && !kept {
-            // (what we wear is kept again at once: the switch is still on)
-            self.demo_check(true, "Forget removed the kept red hat");
+            let off = self.standin_keep_state() == Some(false);
+            self.demo_check(off, "Forget removed the kept red hat and switched keeping off");
             finish = true;
         }
         if !finish && waited > 420.0 {

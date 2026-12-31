@@ -22450,6 +22450,7 @@ impl App {
         self.options_ui.login_favorites = self.login_favorites.key().map(|key| self.login_form.favorites.shown(key));
         self.options_ui.friends_only = (!self.world.agent_id.is_nil()).then_some(self.world.friends_only());
         self.options_ui.friends_only_keep = (!self.world.agent_id.is_nil()).then_some(self.world.friends_only.keep_after_teleport);
+        self.options_ui.standin_keep = self.standin_keep_state();
         let time_of_day = self.settings.time_of_day;
         self.options_ui.parcel_environments = self.world.parcel_env.saves.rows();
         if self.options_ui.anti_spam_version != self.world.anti_spam.version {
@@ -22569,6 +22570,12 @@ impl App {
             if shown {
                 self.keep_login_favorites(true);
             }
+        }
+        if let Some(on) = res.standin_keep {
+            self.standin_set_keeping(on);
+        }
+        if res.standin_forget {
+            self.standin_forget_pieces();
         }
         // the same switch as BarAction::ToggleFriendsOnly
         if let Some(on) = res.friends_only {

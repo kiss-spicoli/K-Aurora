@@ -167,6 +167,8 @@ pub struct StandIns {
     /// "Me" outfits that once failed to be read: asked again without the
     /// others waiting for them.
     me_failed: std::collections::HashSet<Uuid>,
+    /// Kept pieces that would not read: missing until kept anew.
+    unreadable: std::collections::HashSet<Uuid>,
     /// They are being read: none is made meanwhile, which could take the
     /// number of a kept one.
     loading: bool,

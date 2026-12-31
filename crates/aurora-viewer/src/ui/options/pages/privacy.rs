@@ -162,10 +162,47 @@ fn login_favorites_row(cx: &mut Cx) {
         });
 }
 
+/// Stand-ins: the switch that keeps what we wear, and "Forget kept pieces".
+/// Both are the account's, so they wait for a login; they are here so that
+/// they are reached without a stand-in. Aurora's own.
+fn standin_group(cx: &mut Cx) {
+    use aurora_i18n::tr;
+    let p = cx.p;
+    let state = cx.st.standin_keep;
+    let mut shown = state.unwrap_or_default();
+    cx.group(tr!("ui-options-standins"), |cx| {
+        cx.link_as("privacy.standin_keep").row_with(
+            tr!("standin-pieces-keep"),
+            tr!("standin-pieces-keep-note"),
+            &Nothing,
+            |ui, _, _, r| {
+                if ui.add_enabled_ui(state.is_some(), |ui| toggle(ui, &p, &mut shown)).inner {
+                    r.standin_keep = Some(shown);
+                }
+                false
+            },
+        );
+        cx.link_as("privacy.standin_forget").row_with(
+            tr!("standin-pieces-forget"),
+            tr!("ui-options-standins-forget-hint"),
+            &Nothing,
+            |ui, _, _, r| {
+                let pressed = ui.add_enabled_ui(state.is_some(), |ui| {
+                    let (label, size) = (tr!("standin-pieces-forget"), egui::Vec2::new(0.0, 26.0));
+                    widgets::action_button(ui, &p, "trash-filled", label, widgets::ActionKind::FlatDanger, size).clicked()
+                });
+                r.standin_forget |= pressed.inner;
+                false
+            },
+        );
+    });
+}
+
 pub(super) fn page(cx: &mut Cx) {
     use aurora_i18n::tr;
     account_group(cx);
     login_favorites_row(cx);
+    standin_group(cx);
     // "Only friends and groups can call or IM me" (voice_call_friends_only_check,
     // VoiceCallsFriendsOnly; its hint is the FriendsAndGroupsOnly notice)
     cx.group(tr!("ui-options-calls-and-messages"), |cx| {

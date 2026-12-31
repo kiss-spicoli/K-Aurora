@@ -483,6 +483,20 @@ mod tests {
         dir
     }
 
+    /// "Keep what I wear for stand-ins" belongs to the account: no backup of
+    /// the settings carries it.
+    #[test]
+    fn the_standins_switch_stays_out_of_the_backup() {
+        let from = scratch();
+        let account = from.join("accounts").join(Uuid::from_u128(1).to_string());
+        crate::world::standins::pieces::set_on(&account, true).unwrap();
+        let mut backup = Backup::new(&Settings::default(), None);
+        backup.read_files(&from);
+        let text = String::from_utf8(backup.to_bytes().unwrap()).unwrap();
+        assert!(!text.contains("standin_keep") && !text.contains("standin-pieces"));
+        let _ = std::fs::remove_dir_all(from);
+    }
+
     /// Settings whose login, window, folders and devices are this PC's.
     fn this_pc() -> Settings {
         let mut s = Settings {

@@ -226,23 +226,28 @@ pub fn cof_objects(inv: &Inventory, cof: Uuid) -> Vec<Uuid> {
     };
     let mut out = Vec::new();
     for id in &f.items {
-        let Some(link) = inv.items.get(id) else {
+        let Some(target) = inv.items.get(id).and_then(|link| linked_object(inv, link)) else {
             continue;
         };
-        if link.asset_type != ASSET_LINK || link.asset_id.is_nil() || inv.broken(&link.asset_id) {
-            continue;
-        }
-        let target = inv.items.get(&link.asset_id);
-        let is_object = match target {
-            // a link left to a coalesced object is never worn (#1668)
-            Some(t) => t.asset_type == ASSET_OBJECT && !super::appearance::coalesced(t),
-            None => matches!(link.inv_type, INV_OBJECT | INV_ATTACHMENT),
-        };
-        if is_object && !out.contains(&link.asset_id) {
-            out.push(link.asset_id);
+        if !inv.broken(&target) && !out.contains(&target) {
+            out.push(target);
         }
     }
     out
+}
+
+/// The object a link of an outfit leads to, here or not; a target the
+/// inventory does not know counts when the link says object.
+pub fn linked_object(inv: &Inventory, link: &InvItem) -> Option<Uuid> {
+    if link.asset_type != ASSET_LINK || link.asset_id.is_nil() {
+        return None;
+    }
+    let is_object = match inv.items.get(&link.asset_id) {
+        // a link left to a coalesced object is never worn (#1668)
+        Some(t) => t.asset_type == ASSET_OBJECT && !super::appearance::coalesced(t),
+        None => matches!(link.inv_type, INV_OBJECT | INV_ATTACHMENT),
+    };
+    is_object.then_some(link.asset_id)
 }
 
 /// The objects the Current Outfit folder links to ([`cof_objects`]), once

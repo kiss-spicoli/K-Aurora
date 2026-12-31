@@ -3167,6 +3167,8 @@ fn rows_without_a_path_of_their_own_open_from_their_link() {
         ("game_control.flycam_allow_roll", Page::GameControls, 0),
         ("game_controls.restore_actions.flycam", Page::GameControls, 0),
         ("game_controls.device", Page::GameControls, 1),
+        ("privacy.standin_keep", Page::Privacy, 0),
+        ("privacy.standin_forget", Page::Privacy, 0),
         ("privacy.content_rated", Page::Privacy, 0),
         ("proxy.credentials", Page::Network, 0),
         ("spelling.auto_replace_keywords", Page::Chat, 6),

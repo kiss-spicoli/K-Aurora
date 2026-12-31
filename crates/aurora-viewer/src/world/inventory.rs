@@ -98,6 +98,9 @@ pub struct Inventory {
     /// Link originals the server answered do not exist: broken links, which outfits skip instead
     /// of waiting for them (LLViewerInventoryItem::getIsBrokenLink).
     pub missing_items: HashSet<Uuid>,
+    /// Objects, or what may have been one, confirmed gone since last asked
+    /// ([`Self::take_removed_objects`]).
+    pub removed_objects: Vec<Uuid>,
     /// When an unreadable original exhausted its current retry round.
     pub gave_up_at: HashMap<Uuid, std::time::Instant>,
     /// How many times each unreadable item was given up this session
@@ -1220,7 +1223,14 @@ impl Inventory {
             self.gave_up_at.remove(&id);
             self.give_up_rounds.remove(&id);
             self.missing_items.insert(id);
+            self.removed_objects.push(id);
         }
+    }
+
+    /// The object items taken out of the inventory, and those answered as not
+    /// existing, since this was last asked.
+    pub fn take_removed_objects(&mut self) -> Vec<Uuid> {
+        std::mem::take(&mut self.removed_objects)
     }
 
     /// These item reads failed: asked again, up to `ITEM_FETCH_ATTEMPTS`.
@@ -1344,13 +1354,21 @@ impl Inventory {
             for id in &removed {
                 if let Some(it) = self.items.remove(id) {
                     touched.insert(it.parent);
+                    // (6: an object)
+                    if it.asset_type == 6 {
+                        self.removed_objects.push(*id);
+                    }
                 }
             }
         } else {
+            let gone = &mut self.removed_objects;
             self.items.retain(|id, it| {
                 let keep = !removed.contains(id) && !removed.contains(&it.parent);
                 if !keep {
                     touched.insert(it.parent);
+                    if it.asset_type == 6 {
+                        gone.push(*id);
+                    }
                 }
                 keep
             });
