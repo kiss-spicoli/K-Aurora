@@ -1,6 +1,6 @@
 name: Fork check
 # names the ref, so that a script can find the run it started
-run-name: Try of the build program, the Linux tests with less memory, on two branches that died
+run-name: Try of the build program, the Linux tests with less memory, as it shall stay
 
 # The checks of scripts/check.ps1, on GitHub's runners instead of the
 # owner's PC: formatting, clippy with warnings as errors (Windows; Linux
@@ -112,22 +112,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - how: 1 small pieces alone
+          - how: the lasting form
             commit: 618713449334add94b5ebc3d514fd07e7ac45da7
-            args: --no-run --config profile.ci.package.aurora-viewer.codegen-units=256
-            swap: false
-          - how: 2 small pieces and swap
-            commit: 618713449334add94b5ebc3d514fd07e7ac45da7
-            args: --config profile.ci.package.aurora-viewer.codegen-units=256
-            swap: true
-          - how: 3 small pieces and swap, light by distance
-            commit: a39590237ec89a6663595ced17d4d226c4eabc00
-            args: --config profile.ci.package.aurora-viewer.codegen-units=256
-            swap: true
-          - how: 4 as today and swap, light by distance
-            commit: a39590237ec89a6663595ced17d4d226c4eabc00
-            args: --no-run
-            swap: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -153,30 +139,37 @@ jobs:
       - name: Tests of the media host and the updater
         if: ${{ !inputs.tests }}
         run: cargo test --profile ci --locked -p aurora-media -p aurora-updater
-      # the viewer's own tests are the largest thing this machine compiles,
-      # beside the viewer itself
+      # The viewer's own tests are one compile that needs 17 to 18 GB, and
+      # this machine has 16 and 3 of swap: it died there ("lost
+      # communication", 2026-12-29 to 31). In 256 pieces instead of 16 the
+      # compile needs about 1 GB less, in the same time; the swap is for
+      # what the next months add.
       - name: More memory (swap)
-        if: ${{ matrix.swap }}
+        if: ${{ inputs.tests }}
         run: |
-          free -m; swapon --show; df -m / /mnt || true
-          at=$(df --output=avail,target / /mnt 2>/dev/null | sort -n | tail -1 | awk '{print $2}')
-          file="${at%/}/swap-for-the-tests"
-          sudo fallocate -l 16G "$file"
-          sudo chmod 600 "$file"
-          sudo mkswap "$file"
-          sudo swapon "$file"
-          free -m; swapon --show
+          sudo fallocate -l 16G /swap-for-the-tests
+          sudo chmod 600 /swap-for-the-tests
+          sudo mkswap /swap-for-the-tests
+          sudo swapon /swap-for-the-tests
+          free -m
       - name: Tests
         if: ${{ inputs.tests }}
         run: |
-          (while sleep 5; do
-            echo "MEM $(date +%T) $(free -m | awk '/Mem:/{printf "used %d of %d, ", $3, $2} /Swap:/{printf "swap %d of %d", $3, $2}') | $(ps -eo rss,args --sort=-rss | awk 'NR>1&&NR<5{c="";for(i=3;i<=NF;i++)if($i=="--crate-name")c=$(i+1);else if($i=="--test")c=c" (tests)";n=split($2,p,"/");printf "%s %s %d MB; ", p[n], c, $1/1024}')"
+          # the most memory in use at once, swap and all: a warning long
+          # before the machine's 35 GB (16, 3 and the 16 above) are full
+          (most=0
+          while sleep 5; do
+            now=$(free -m | awk '/^(Mem|Swap):/{sum += $3} END{print sum}')
+            if [ "$now" -gt "$most" ]; then most=$now; echo "$most" > "$RUNNER_TEMP/most"; fi
           done) &
           watch=$!
           code=0
-          cargo test --profile ci --workspace --locked ${{ matrix.args }} || code=$?
-          kill $watch || true
-          exit $code
+          cargo test --profile ci --workspace --locked --config profile.ci.package.aurora-viewer.codegen-units=256 || code=$?
+          kill "$watch" || true
+          most=$(cat "$RUNNER_TEMP/most" || echo 0)
+          if [ "$most" -gt 24000 ]; then kind=warning; else kind=notice; fi
+          echo "::$kind title=Memory::The Linux tests needed $most MB at most, of about 35000."
+          exit "$code"
 
   # upstream's `tests` job: the workspace's tests on Windows, in the same
   # three parts on three runners (filters and --skip are exact complements,
