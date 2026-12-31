@@ -14,9 +14,11 @@
 //! flies that way at that speed, `towns` what was
 //! seen of the regions around from above (houses and towers), `cliff` one
 //! huge light object on the region to the east, which has not come, `bay` the
-//! demo's region stands in a bay, its shores some 700 m away. A sign hangs
-//! 70 m over the plaza: the survey of the demo's region leaves it out
-//! (`AURORA_DEMO_FAR_SURVEY=<file.png>` writes it).
+//! demo's region stands in a bay, its shores some 700 m away, `asis` whether
+//! the far terrain is drawn and how far stay with the settings, for a test
+//! that switches them itself. A sign hangs 70 m over the plaza: the survey of
+//! the demo's region leaves it out (`AURORA_DEMO_FAR_SURVEY=<file.png>`
+//! writes it).
 
 use crate::far_terrain::objects::{Light, RegionObjects};
 use crate::far_terrain::survey::{RegionSurvey, Square};
@@ -59,6 +61,8 @@ pub struct Scenario {
     pub speed: f32,
     /// How far out that way the camera starts (m).
     pub out: f32,
+    /// The far terrain is as the settings say (`asis`).
+    pub as_is: bool,
 }
 
 /// The scenario asked for, None outside demo mode or when unset.
@@ -87,6 +91,7 @@ fn parse(value: &str) -> Option<Scenario> {
         bay: false,
         speed: 0.0,
         out: 0.0,
+        as_is: false,
     };
     for part in parts.filter(|p| !p.is_empty()) {
         match part {
@@ -96,6 +101,7 @@ fn parse(value: &str) -> Option<Scenario> {
             "objects" => s.objects = true,
             "cliff" => (s.objects, s.cliff) = (true, true),
             "bay" => s.bay = true,
+            "asis" => s.as_is = true,
             _ => {
                 if let Some(v) = part.strip_suffix('r') {
                     let range = crate::settings::PLANET_RADIUS_KM_RANGE;
@@ -501,6 +507,8 @@ mod tests {
         assert_eq!(parse("10:2000r").and_then(|s| s.radius_km), Some(2000.0));
         assert_eq!(parse("10:50r").and_then(|s| s.radius_km), Some(1000.0));
         assert!(parse("30:bay").is_some_and(|s| s.bay));
+        assert!(parse("30:asis").is_some_and(|s| s.as_is));
+        assert!(parse("30:4").is_some_and(|s| !s.as_is));
         assert_eq!(parse("high"), None);
         assert_eq!(parse("10:near"), None);
     }

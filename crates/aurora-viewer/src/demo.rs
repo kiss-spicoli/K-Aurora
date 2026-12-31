@@ -10119,11 +10119,21 @@ fn crowd_te(color: [f32; 4], shiny: u8) -> Arc<TextureEntry> {
     Arc::new(t)
 }
 
+/// The light of AURORA_DEMO_CROWD=<n>,lamp: warm, reaching the floor and the
+/// avatars around the one who wears it.
+const CROWD_LAMP: LightParams = LightParams {
+    color: [1.0, 0.75, 0.45, 1.0],
+    radius: 10.0,
+    cutoff: 0.0,
+    falloff: 0.75,
+};
+
 /// The crowd: avatars on a grid north-east of the start, each playing the
 /// demo idle animation and wearing eight attachment linksets (a root and six
 /// child prims) on bones all over the body, so every worn prim follows its
 /// animated bone each frame. With `rigged` (AURORA_DEMO_ANIMESH, whose mesh
-/// and skin are installed), each also wears the rigged demo mesh.
+/// and skin are installed), each also wears the rigged demo mesh. With `lamp`
+/// among the words of AURORA_DEMO_CROWD, the first one wears a light.
 /// The id of the `k`-th avatar of the crowd ("Foule<k> Resident").
 pub const fn crowd_avatar(k: u32) -> Uuid {
     Uuid::from_u128(0xA0E0_C0D0_0000_0000_0000_0000_0000_0000 | k as u128)
@@ -10144,6 +10154,9 @@ pub fn crowd_events(n: u32, rigged: bool) -> Vec<NetEvent> {
     let shirt_option = |name| shirts && crowd.split(',').skip(1).any(|s| s.trim() == name);
     let sheer = shirt_option("sheer");
     let panels = shirt_option("panels");
+    // (`lamp`: the first avatar wears a light on its chest, a light worn by
+    // another than our own)
+    let lamp = crowd.split(',').skip(1).any(|s| s.trim() == "lamp");
     for k in 0..n {
         let avatar_id = crowd_skin::local_id(k);
         let mut a = prim(
@@ -10232,6 +10245,10 @@ pub fn crowd_events(n: u32, rigged: bool) -> Vec<NetEvent> {
             );
             root.parent_id = avatar_id;
             root.state = ((point & 0x0F) << 4) | ((point & 0xF0) >> 4);
+            // (s 0: the chest)
+            if lamp && k == 0 && s == 0 {
+                root.extra.light = Some(CROWD_LAMP);
+            }
             objects.push(root);
             for c in 0..6u32 {
                 let angle = c as f32 * std::f32::consts::TAU / 6.0;

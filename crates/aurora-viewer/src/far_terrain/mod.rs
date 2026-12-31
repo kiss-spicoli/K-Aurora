@@ -70,7 +70,7 @@ pub fn wanted(settings: &crate::settings::Settings) -> Option<f32> {
         value
             .as_deref()
             .and_then(forced_km)
-            .or_else(|| crate::demo::far_terrain::scenario().map(|s| s.distance_km))
+            .or_else(|| crate::demo::far_terrain::scenario().filter(|s| !s.as_is).map(|s| s.distance_km))
     });
     let km = match forced {
         Some(km) => km,

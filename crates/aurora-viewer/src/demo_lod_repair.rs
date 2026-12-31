@@ -67,6 +67,11 @@
 //! level. `AURORA_LOD_HIGH_BANDS=0` draws the high levels as uploaded, for
 //! an A/B measurement.
 //!
+//! `AURORA_DEMO_LOD_REPAIR=1,asis` (or `field,asis`, `worn,asis`) shows the
+//! same objects and leaves the two settings as they are, for a test that
+//! switches them itself; the counts are then written again whenever what is
+//! drawn changes. `switch` has no `asis`.
+//!
 //! `AURORA_DEMO_LOD_REPAIR=worn` dresses the avatars of `AURORA_DEMO_CROWD`
 //! instead: each wears the knot rigged to its chest (a real mesh asset with
 //! its skin, where the dense mesh of `AURORA_DEMO_ANIMESH` is built straight
@@ -163,27 +168,45 @@ const RISE: [f32; 4] = [0.0, 0.14, 0.25, 0.32];
 /// Size of the objects against the shape as modelled (3.2 m across).
 const SCALE: f32 = 0.33;
 
+/// What `AURORA_DEMO_LOD_REPAIR` asks for: the scene (its first word), and
+/// whether the two settings are left as they are (`asis`).
+fn asked(value: &str) -> (&str, bool) {
+    let mut words = value.split(',').map(str::trim);
+    let scene = words.next().unwrap_or("");
+    // (`switch` turns them off and on itself: with no pair of the launch, its
+    // buttons would save them)
+    (scene, words.any(|w| w == "asis") && scene != "switch")
+}
+
+fn shows(scene: &str) -> bool {
+    std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| asked(&v).0 == scene)
+}
+
 fn on() -> bool {
-    std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| !matches!(v.trim(), "" | "0"))
+    std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| !matches!(asked(&v).0, "" | "0"))
+}
+
+fn as_is() -> bool {
+    std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| asked(&v).1)
 }
 
 /// The scenario runs: the two settings it shows are on for this launch
 /// whatever the saved ones say (by default the repair is off), and nothing of
-/// it is saved (app/lod_repair_bar.rs, `State::launch`).
+/// it is saved (app/lod_repair_bar.rs, `State::launch`). Not with `asis`.
 pub fn forces_settings() -> bool {
-    std::env::var_os("AURORA_DEMO").is_some() && on()
+    std::env::var_os("AURORA_DEMO").is_some() && on() && !as_is()
 }
 
 fn field() -> bool {
-    std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| v.trim() == "field")
+    shows("field")
 }
 
 fn wearing() -> bool {
-    std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| v.trim() == "worn")
+    shows("worn")
 }
 
 fn switching() -> bool {
-    std::env::var("AURORA_DEMO_LOD_REPAIR").is_ok_and(|v| v.trim() == "switch")
+    shows("switch")
 }
 
 /// The setting changes at this frame (`AURORA_DEMO_LOD_REPAIR=switch`).
@@ -635,12 +658,33 @@ fn objects(size: Vec3, pos: Vec3, look: Vec3) -> Vec<ObjectUpdate> {
     out
 }
 
+/// `asis`: whether what is drawn differs from the last look (one in 60
+/// frames).
+fn changed(scene: &crate::scene::Scene, frame: u64) -> bool {
+    static LAST: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+    if !frame.is_multiple_of(60) {
+        return false;
+    }
+    let now = format!(
+        "{} {} {} {:?}",
+        scene.lod_repair,
+        scene.lod_lighten,
+        scene.lod_repair_objects().len(),
+        scene.lod_high_variants()
+    );
+    LAST.lock().is_ok_and(|mut last| {
+        let new = *last != now;
+        *last = now;
+        new
+    })
+}
+
 /// The meshes and the objects at ARRIVE_FRAME; the counts at REPORT_FRAMES.
 pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, frame: u64, (eye, forward): (Vec3, Vec3)) {
     if !on() {
         return;
     }
-    if REPORT_FRAMES.contains(&frame) {
+    if REPORT_FRAMES.contains(&frame) || (as_is() && changed(scene, frame)) {
         let r = crate::scene::meshes::MeshStreamer::repairs();
         log::info!(
             "demo lod repair: frame {frame}, repair {}, {} objects drawn with a level it replaces; \
@@ -739,6 +783,17 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
 mod tests {
     use super::*;
     use aurora_assets::mesh_lod::repair::{Plan, plan};
+
+    /// `asis` goes with every scene but `switch`, which changes the settings
+    /// itself.
+    #[test]
+    fn asis_leaves_the_settings_but_not_under_switch() {
+        assert_eq!(asked("1"), ("1", false));
+        assert_eq!(asked(" field , asis "), ("field", true));
+        assert_eq!(asked("worn,asis"), ("worn", true));
+        assert_eq!(asked("switch,asis"), ("switch", false));
+        assert_eq!(asked(""), ("", false));
+    }
 
     /// The three assets have the faults the scenario is about, at every level.
     #[test]
