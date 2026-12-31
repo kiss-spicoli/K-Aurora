@@ -595,10 +595,7 @@ impl EnvironmentUi {
             crate::ui::scroll_area::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    // first, and outside the distances' choice: it acts on the
-                    // whole view, whatever sky is shown
-                    light_balance(ui, p, &mut self.balance, self.classic_sky);
-                    widgets::divider(ui, p);
+                    // first: what works by distance, the light balance among it
                     crate::ui::distance_bands::section(
                         ui,
                         p,
@@ -609,6 +606,8 @@ impl EnvironmentUi {
                         draw_distance,
                         found,
                         self.director,
+                        &mut self.balance,
+                        self.classic_sky,
                     );
                     widgets::divider(ui, p);
                     // (with "All" the whole window is the whole view)
@@ -886,8 +885,9 @@ fn foot_reset(ui: &mut egui::Ui, p: &Palette, asked: &mut bool, gains: &mut [f32
 }
 
 /// The balance of sunlight, ambient light and reflections (`gains`, in that
-/// order). The values are settings, not part of the sky.
-fn light_balance(ui: &mut egui::Ui, p: &Palette, gains: &mut [f32; 3], classic_sky: bool) {
+/// order): the whole view's, or with `all` given a distance's, which multiply
+/// those of the whole view. The values are settings, not part of the sky.
+pub(super) fn light_balance(ui: &mut egui::Ui, p: &Palette, gains: &mut [f32; 3], all: Option<[f32; 3]>, classic_sky: bool) {
     section(ui, p, aurora_i18n::tr!("lighting-balance"));
     if classic_sky {
         ui.label(
@@ -896,17 +896,29 @@ fn light_balance(ui: &mut egui::Ui, p: &Palette, gains: &mut [f32; 3], classic_s
                 .color(p.muted),
         );
     }
+    // (what is drawn at a distance is the two multiplied)
+    let [all_sun, all_ambient, _] = all.unwrap_or([1.0; 3]);
+    let [sun_help, ambient_help, reflection_help] = match all {
+        None => [
+            aurora_i18n::tr!("lighting-sun-gain-help"),
+            aurora_i18n::tr!("lighting-ambient-gain-help"),
+            aurora_i18n::tr!("lighting-reflection-gain-help"),
+        ],
+        Some(_) => [
+            aurora_i18n::tr!("distance-bands-gain-help"),
+            aurora_i18n::tr!("distance-bands-gain-help"),
+            aurora_i18n::tr!("distance-bands-reflection-gain-help"),
+        ],
+    };
     let [sun, ambient, reflection] = gains;
     let range = crate::light_balance::GAIN_RANGE;
     ui.add_enabled_ui(!classic_sky, |ui| {
-        slider(ui, p, aurora_i18n::tr!("lighting-sun-gain"), sun, range.clone()).on_hover_text(aurora_i18n::tr!("lighting-sun-gain-help"));
+        slider(ui, p, aurora_i18n::tr!("lighting-sun-gain"), sun, range.clone()).on_hover_text(sun_help);
         // (the sky has an "Ambient" of its own further down)
-        slider(ui, p, aurora_i18n::tr!("lighting-ambient-gain"), ambient, range.clone())
-            .on_hover_text(aurora_i18n::tr!("lighting-ambient-gain-help"));
-        slider(ui, p, aurora_i18n::tr!("lighting-reflection-gain"), reflection, range)
-            .on_hover_text(aurora_i18n::tr!("lighting-reflection-gain-help"));
+        slider(ui, p, aurora_i18n::tr!("lighting-ambient-gain"), ambient, range.clone()).on_hover_text(ambient_help);
+        slider(ui, p, aurora_i18n::tr!("lighting-reflection-gain"), reflection, range).on_hover_text(reflection_help);
         ui.horizontal_wrapped(|ui| {
-            if let Some(stops) = crate::light_balance::contrast_stops(*sun, *ambient) {
+            if let Some(stops) = crate::light_balance::contrast_stops(*sun * all_sun, *ambient * all_ambient) {
                 ui.label(
                     RichText::new(aurora_i18n::tr!(
                         "lighting-contrast",
@@ -1510,12 +1522,14 @@ mod tests {
         let ctx = egui::Context::default();
         let mut eep = EnvSelector::default();
         let mut window = EnvironmentUi::with_distance_tab(2);
+        window.balance = [3.0, 0.5, 0.0];
         let mut bands = DistanceBands {
             show: true,
             manual_edges: true,
             ..DistanceBands::default()
         };
         bands.own[1].exposure = Some(-1.0);
+        bands.own[1].gains = [0.5, 2.0, 0.0];
         let mut open = true;
         let mut time = 0.0;
         let mut frame = |window: &mut EnvironmentUi, bands: &mut DistanceBands, open: &mut bool, events: Vec<egui::Event>| {
@@ -1581,9 +1595,11 @@ mod tests {
             if label == no {
                 assert!(open && window.distance_tab == 2, "No closes nothing");
                 assert!(bands.show && bands.exposure_of(1) == -1.0, "No keeps the distances");
+                assert_eq!((window.balance, bands.own[1].gains), ([3.0, 0.5, 0.0], [0.5, 2.0, 0.0]));
             }
         }
         assert!(!open && bands.exposure_of(1) == 0.0, "the Reset was confirmed");
+        assert_eq!((window.balance, bands.own[1].gains), ([1.0; 3], [1.0; 3]), "every gain is 1 again");
         assert!(!bands.show && !bands.active(), "the distances' colours are off");
         assert!(bands.manual_edges);
         // opened again: "All", with no distance's settings
@@ -1863,8 +1879,9 @@ mod tests {
         let mut gains = [1.234, 0.0, 2.999];
         for _ in 0..3 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                light_balance(ui, &p, &mut gains, false);
-                light_balance(ui, &p, &mut gains, true);
+                light_balance(ui, &p, &mut gains, None, false);
+                light_balance(ui, &p, &mut gains, None, true);
+                light_balance(ui, &p, &mut gains, Some([2.0, 0.5, 3.0]), false);
             });
             output.textures_delta.clear();
         }

@@ -18452,8 +18452,7 @@ impl Backend {
         let unbanded = f.bands.map_or(traced_bands, |b| b.unband_uniform(traced_bands));
         // (the sun's and the indirect light's colour gains, then the Light
         // balance gains)
-        let traced_light: [[f32; 4]; 9] =
-            std::array::from_fn(|i| main.band_light[if i < 6 { i } else { i + 6 }]);
+        let traced_light: [[f32; 4]; 9] = std::array::from_fn(|i| main.band_light[if i < 6 { i } else { i + 6 }]);
         let fu_band_water = main.band_water;
         // the lying snow, where the traced rays land (rt_snow.wgsl): what
         // the view's pixels take it from
@@ -28598,7 +28597,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         // (and each reads the environment through it alone)
         for line in [
             "ProbeLookup(r, env_rough * probe_max_lod(), false)",
-            "col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao * frame.sky_horizon.w;",
+            "col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao * (frame.sky_horizon.w * by_distance.z);",
             "var env = probe_radiance(probe_point(world_pos, n), frag, r, env_rough, sky_env);",
             "col += env * env_brdf(f0, env_rough, nv) * mat_ao * specular_occlusion(frag, r, env_rough, 1.0);",
         ] {

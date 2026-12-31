@@ -2902,10 +2902,7 @@ impl DistanceBands {
         // (a distance's colour gain times its own Light balance gain)
         let most = |colour: &[Vec3; 3], own: [f32; 3]| (0..3).fold(1.0f32, |m, b| m.max(colour[b].max_element() * own[b]));
         let (sun, ambient) = self.light.as_ref().map_or((1.0, 1.0), |l| {
-            (
-                most(&l.sun_gain, l.gains.map(|g| g.x)),
-                most(&l.ambient_gain, l.gains.map(|g| g.y)),
-            )
+            (most(&l.sun_gain, l.gains.map(|g| g.x)), most(&l.ambient_gain, l.gains.map(|g| g.y)))
         });
         lum(sun_color) * sun / 3.0 + lum(zenith).max(lum(horizon)) * ambient * ambient_gain * probe_ambiance.max(1.0)
     }

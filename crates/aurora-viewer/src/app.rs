@@ -15894,7 +15894,12 @@ impl App {
         let (sun_shadows, shadows_to_come) = sun_shadows(self.photo_shadow_quality(), &self.screen);
         // Distance bands "from the scene": take the grid read back, and ask
         // for the next one. Held over a photo, a film and a loading screen
-        let bands = self.demo_bands.unwrap_or(self.settings.distance_bands);
+        let mut bands = self.demo_bands.unwrap_or(self.settings.distance_bands);
+        // a distance's Light balance gains are drawn where All's are: not on a
+        // sky whose light is drawn as it says
+        if env_held || env.sky.no_post {
+            bands = bands.without_gains();
+        }
         let read_back = gfx.renderer.take_depth_grid();
         // (and while "Personal lighting" tells the distances)
         let tells = self.panels.personal_lighting && bands.from_scene && !bands.manual_edges;
@@ -16076,15 +16081,14 @@ impl App {
                 .drawn(env_held, self.settings.own_draw_distance(), self.band_finder.edges())
                 // Show bands colours the window, never a film
                 .map(|mut frame| {
-                    // not under the avatar studio's own lighting (it is not
-                    // the sky's)
+                    // the avatar studio's own lighting is not the sky's: no
+                    // distance has a sky colour under it, the gains stay
                     let studio = studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio;
-                    if !studio {
-                        frame.light = bands.light(
-                            &sky_frame,
-                            crate::world::env::colored_ambient_now(self.settings.colored_sky_ambient),
-                        );
-                    }
+                    let lit = if studio { bands.without_sky_colours() } else { bands };
+                    frame.light = lit.light(
+                        &sky_frame,
+                        crate::world::env::colored_ambient_now(self.settings.colored_sky_ambient),
+                    );
                     let mut bands = frame;
                     // (the demo's `show` colours the view with no window)
                     bands.show &= self.director.recording.is_none()

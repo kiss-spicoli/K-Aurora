@@ -13,7 +13,8 @@
 //! Bands, without its Subject, which is not ported yet, and with a Near band
 //! of Aurora's own. "All" is the whole view; Foreground, Midground and
 //! Background follow it until one of their values is changed. It edits
-//! `world::distance_bands` and, for "All", the sky's ambient and sun colour.
+//! `world::distance_bands` and, for "All", the sky's ambient and sun colour
+//! and the light balance (whose gains of a distance multiply those of "All").
 
 use egui::{RichText, Vec2};
 use glam::Vec3;
@@ -39,7 +40,9 @@ const ALL_GAP: f32 = 10.0;
 /// The distance tabs, the edges' tuning (with a distance chosen only) and the
 /// values that work by distance.
 /// `tab`: 0 All, then Foreground, Midground, Background. `sky`: "All"'s
-/// ambient and sun colour; `scale`: their swatches' (the sky's).
+/// ambient and sun colour; `scale`: their swatches' (the sky's). `balance`:
+/// "All"'s light balance, which a sky that is classic (`classic_sky`) leaves
+/// without effect.
 #[allow(clippy::too_many_arguments)]
 pub fn section(
     ui: &mut egui::Ui,
@@ -52,6 +55,8 @@ pub fn section(
     found: Option<(f32, f32)>,
     // the Director is open: the colors are off then
     colours_off: bool,
+    balance: &mut [f32; 3],
+    classic_sky: bool,
 ) {
     let mut names = [
         aurora_i18n::tr!("distance-bands-all").to_string(),
@@ -70,6 +75,12 @@ pub fn section(
         tuning(ui, p, bands, draw_distance, found, colours_off);
         ui.add_space(4.0);
     }
+    let light_balance = super::environment::light_balance;
+    match tab.checked_sub(1) {
+        None => light_balance(ui, p, balance, None, classic_sky),
+        Some(band) => light_balance(ui, p, &mut bands.own[band].gains, Some(*balance), classic_sky),
+    }
+    widgets::divider(ui, p);
     match tab.checked_sub(1) {
         None => {
             colors(ui, p, &mut sky.ambient, &mut sky.sunlight, scale);
@@ -233,6 +244,7 @@ fn edges_way(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::widgets::elide_tests::{Frames, painted};
 
     #[test]
     fn drawing_the_window_changes_nothing() {
@@ -244,17 +256,47 @@ mod tests {
             ..DistanceBands::default()
         };
         bands.own[1].exposure = Some(-1.0);
+        bands.own[2].gains = [1.234, 0.0, 2.999];
+        let mut balance = [2.001, 0.5, 1.0];
         let mut sky = SkyFrame::default();
         let (before, was) = (bands, sky);
         for mut tab in 0..4 {
             for _ in 0..3 {
                 crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
-                    section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None, false);
+                    section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None, false, &mut balance, false);
                 }));
             }
         }
         assert_eq!(bands, before);
         assert_eq!(sky, was);
+        assert_eq!(balance, [2.001, 0.5, 1.0]);
+    }
+
+    /// "Reset balance" sets back the gains of the tab shown, and no others.
+    #[test]
+    fn reset_balance_acts_on_the_tab_shown() {
+        let p = crate::theme::Theme::default().palette();
+        let (all, own) = ([2.0, 0.5, 1.5], [[0.5, 2.0, 0.0], [1.5, 1.5, 3.0], [0.0, 0.5, 0.5]]);
+        for shown in 0..4 {
+            let mut frames = Frames::new();
+            let mut bands = DistanceBands::default();
+            for (band, gains) in own.iter().enumerate() {
+                bands.own[band].gains = *gains;
+            }
+            let (mut tab, mut sky, mut balance) = (shown, SkyFrame::default(), all);
+            let mut draw = |ui: &mut egui::Ui| {
+                section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None, false, &mut balance, false);
+            };
+            let texts = frames.run(Vec::new(), &mut draw);
+            let button = painted(&texts, aurora_i18n::tr!("lighting-reset-balance")).rect;
+            frames.click(button.center(), &mut draw);
+            let mut wanted = (all, own);
+            match shown.checked_sub(1) {
+                None => wanted.0 = [1.0; 3],
+                Some(band) => wanted.1[band] = [1.0; 3],
+            }
+            assert_eq!((balance, bands.own.map(|own| own.gains)), wanted, "tab {shown}");
+        }
     }
 
     #[test]
@@ -273,10 +315,11 @@ mod tests {
             ..DistanceBands::default()
         };
         let mut sky = SkyFrame::default();
+        let mut balance = [1.0; 3];
         for mut tab in [1, 0, 2, 3] {
             let at = tab;
             let output = crate::ui::login::test_output(ctx.run_ui(Default::default(), |ui| {
-                section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None, false);
+                section(ui, &p, &mut bands, &mut tab, &mut sky, 3.0, 256.0, None, false, &mut balance, false);
             }));
             let mut drawn = Vec::new();
             output.shapes.iter().for_each(|s| texts(&s.shape, &mut drawn));

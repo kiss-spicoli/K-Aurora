@@ -181,8 +181,9 @@ ordinary sampled-texture limit, avoiding the former 79-page ceiling on Metal.
 - **Your own sky and water**, with EEP sky, water and day-cycle editors,
   personal previews and parcel or region environment settings.
 - **Light balance**: in Personal Lighting, gains for the sunlight, the
-  ambient light on surfaces and the reflections, kept with your settings and
-  never written into a sky; not under a classic sky.
+  ambient light on surfaces and the reflections, for the whole view and, on top
+  of that, for the foreground, midground and background alone; kept with your
+  settings and never written into a sky; not under a classic sky.
 - **Smoother avatars**: movement of the people around you extrapolated and
   smoothed between two server updates.
 - **Mouselook that plays right**: hold the right button to zoom, and

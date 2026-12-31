@@ -343,4 +343,41 @@ fn the_brightest_sun_and_sky_light_a_surface() {
     });
     let l = bands.lit_ceiling(v(3.0), v(0.1), v(0.2), 1.0, 0.0);
     assert!((l - 3.6).abs() < 1e-5, "{l}");
+    // a distance's own Light balance gains raise it too
+    if let Some(light) = &mut bands.light {
+        light.gains = [v(1.0), glam::Vec3::new(2.0, 1.0, 1.0), v(1.0)];
+    }
+    let l = bands.lit_ceiling(v(3.0), v(0.1), v(0.2), 1.0, 0.0);
+    assert!((l - 5.6).abs() < 1e-5, "{l}");
+}
+
+// Light balance's gains by distance are the last three rows of `band_light`,
+// less 1: a frame without them reads 0 there.
+#[test]
+fn a_distances_gains_are_the_last_three_rows_less_one() {
+    let v = glam::Vec3::splat;
+    let mut bands = crate::DistanceBands {
+        inner: 16.0,
+        outer: 64.0,
+        near_gain: v(1.0),
+        mid_gain: v(1.0),
+        far_gain: v(1.0),
+        water_gain: v(1.0),
+        rays_gain: 1.0,
+        show: false,
+        light: None,
+    };
+    assert_eq!(bands.light_uniform(), [[0.0; 4]; 15]);
+    bands.light = Some(crate::BandLight {
+        sun_gain: [v(1.0); 3],
+        ambient_gain: [v(1.0); 3],
+        ambient_more: [v(0.0); 3],
+        sun_more: [v(0.0); 3],
+        gains: [v(1.0), glam::Vec3::new(2.0, 0.5, 0.0), v(3.0)],
+    });
+    let rows = bands.light_uniform();
+    assert_eq!(rows[0], [1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(rows[12], [0.0; 4]);
+    assert_eq!(rows[13], [1.0, -0.5, -1.0, 0.0]);
+    assert_eq!(rows[14], [2.0, 2.0, 2.0, 0.0]);
 }

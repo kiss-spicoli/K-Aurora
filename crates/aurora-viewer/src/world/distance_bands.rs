@@ -185,9 +185,13 @@ impl DistanceBands {
     /// saved value is no number.
     pub fn gains_of(&self, band: usize) -> [f32; 3] {
         let range = crate::light_balance::GAIN_RANGE;
-        self.own[band]
-            .gains
-            .map(|g| if g.is_finite() { g.clamp(*range.start(), *range.end()) } else { 1.0 })
+        self.own[band].gains.map(|g| {
+            if g.is_finite() {
+                g.clamp(*range.start(), *range.end())
+            } else {
+                1.0
+            }
+        })
     }
 
     /// These values with every distance's Light balance gains at 1: for a sky
@@ -445,6 +449,39 @@ mod tests {
         assert!(gray.x == gray.y && gray.y == gray.z && gray.x > 1.0, "{gray}");
         let colored = bands.light(&sky, true).unwrap().ambient_gain[MID];
         assert!(colored.x > colored.y, "{colored}");
+    }
+
+    #[test]
+    fn a_distances_gains_are_saved_and_kept_within_their_range() {
+        // a file from before them
+        let read: DistanceBands = serde_json::from_str(r#"{"own":[{"exposure":-1.0},{},{}]}"#).expect("read");
+        assert_eq!(read.own.map(|own| own.gains), [[1.0; 3]; 3]);
+        let mut bands = DistanceBands::default();
+        bands.own[MID].gains = [0.5, 2.0, 0.0];
+        assert!(bands.active());
+        let again: DistanceBands = serde_json::from_str(&serde_json::to_string(&bands).unwrap()).unwrap();
+        assert_eq!(again, bands);
+        bands.own[FAR].gains = [f32::NAN, -1.0, 9.0];
+        assert_eq!(bands.gains_of(FAR), [1.0, 0.0, 3.0]);
+        bands.reset_values();
+        assert!(!bands.active() && bands.own == [Own::default(); 3]);
+    }
+
+    #[test]
+    fn a_gain_alone_gives_a_light_by_distance() {
+        let sky = SkyFrame::with_sun(Vec3::new(0.3, 0.2, 0.9).normalize());
+        let mut bands = DistanceBands::default();
+        bands.own[FAR].gains = [2.0, 0.5, 0.0];
+        let light = bands.light(&sky, false).expect("a distance differs");
+        assert_eq!(light.gains, [Vec3::ONE, Vec3::ONE, Vec3::new(2.0, 0.5, 0.0)]);
+        assert_eq!((light.sun_gain, light.ambient_gain), ([Vec3::ONE; 3], [Vec3::ONE; 3]));
+        assert_eq!((light.ambient_more, light.sun_more), ([Vec3::ZERO; 3], [Vec3::ZERO; 3]));
+        // a sky drawn as it says takes no gains
+        assert_eq!(bands.without_gains().light(&sky, false), None);
+        // a light that is not the sky's: the sky colours go, the gains stay
+        bands.own[MID].ambient = Some([1.0, 0.0, 0.0]);
+        let lit = bands.without_sky_colours();
+        assert!(lit.own[MID].ambient.is_none() && lit.own[FAR].gains == [2.0, 0.5, 0.0]);
     }
 
     #[test]

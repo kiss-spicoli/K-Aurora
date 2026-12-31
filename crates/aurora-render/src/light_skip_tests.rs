@@ -125,6 +125,7 @@ fn band_sky_reflected(surface: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); 
 var<private> band_indirect: vec3<f32> = vec3<f32>(1.0);
 fn band_sun_gain(world_pos: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
 fn band_ambient_gain(world_pos: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
+fn band_gains(world_pos: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
 fn ll_banded(a: LLAtmos, world_pos: vec3<f32>) -> LLAtmos { return a; }
 // a normal `angle` away from the sun's direction
 fn normal_at(angle: f32) -> vec3<f32> {
