@@ -3008,10 +3008,12 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
     // level above); the sharp environment is a mirror's lobe, which that
     // occlusion leaves alone
     gloss_sky *= specular_occlusion(frag, r, 1.0 - spec.a, 1.0);
-    // Light balance's reflection gain, on the reflected surroundings
+    // Light balance's reflection gain, All's and the distance's own, on the
+    // reflected surroundings
+    let reflections = frame.sky_horizon.w * band_gains(world_pos).z;
     let env_plain = env_sky;
-    env_sky *= frame.sky_horizon.w;
-    glare_sky *= frame.sky_horizon.w;
+    env_sky *= reflections;
+    glare_sky *= reflections;
     if (spec.a > 0.0) {
         let l = normalize(frame.sun_dir.xyz);
         col += ll_spec(n, v, l, spec.a) * shadow * sun_lin * spec.rgb;
@@ -3022,7 +3024,7 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
         var glossenv = gloss_sky * 0.5 * spec.rgb * fresnel * (vec3<f32>(1.0) - col);
         // the reflection gain brightens the reflection; it may lessen that
         // loss of light but never make it larger
-        let gain = frame.sky_horizon.w;
+        let gain = reflections;
         glossenv = select(glossenv * min(gain, 1.0), glossenv * gain, glossenv > vec3<f32>(0.0));
         col = max(col + glossenv * 0.5, vec3<f32>(0.0));
     }
@@ -3034,7 +3036,7 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
         fresnel = min(fresnel * fresnel + env, 1.0);
         // a reflection gain below 1 takes that much less of the face's own
         // colour, which a face of full environment would otherwise lose whole
-        let gain = frame.sky_horizon.w;
+        let gain = reflections;
         col = mix(col, select(env_sky, env_plain, gain < 1.0) * env * fresnel * 0.5, env * min(gain, 1.0));
         legacy_glare += clamp(max(max(glare_sky.r, glare_sky.g), glare_sky.b), 0.0, 1.0) * env;
     }
@@ -3699,7 +3701,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
             // environment at the probes' radiance (legacy_light first: both
             // add to legacy_glare, whose sum depends on the order)
             col = legacy_light(col - m.emissive, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, sh,
-                               frame.sun_color.rgb * band_sun_gain(in.world_pos) * sun_glass / 3.0, 1.0);
+                               frame.sun_color.rgb * band_sun_gain(in.world_pos) * band_gains(in.world_pos).x * sun_glass / 3.0, 1.0);
             let local_spec = legacy_local_spec(m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy);
             col += local_spec + m.emissive;
             lamps = shade_pbr_local * (1.0 - clamp(m.unlit, 0.0, 1.0)) * (1.0 - clamp(m.legacy_env, 0.0, 1.0)) + local_spec;
@@ -6228,9 +6230,11 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
     var alpha = tex.a * opacity;
     if ((in.flags & PART_EMISSIVE) == 0u) {
         // lit by the environment: ambient plus a share of the sun
-        // (Light balance's ambient gain: `ground_color`'s w)
-        let light = (frame.sky_zenith.rgb * 0.6 + frame.sky_horizon.rgb * 0.4) * frame.ground_color.w
-                  + frame.sun_color.rgb * max(frame.sun_dir.z, 0.0) * 0.25;
+        // (Light balance's ambient gain: `ground_color`'s w, and the sun's
+        // and ambient gains of the particle's distance)
+        let by_distance = band_gains(in.world_pos);
+        let light = (frame.sky_zenith.rgb * 0.6 + frame.sky_horizon.rgb * 0.4) * (frame.ground_color.w * by_distance.y)
+                  + frame.sun_color.rgb * max(frame.sun_dir.z, 0.0) * 0.25 * by_distance.x;
         col *= light;
     }
     // No soft fade where a particle cuts into the scene: the Legacy Viewer

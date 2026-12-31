@@ -85,7 +85,8 @@ fn fs_ssr(in: SsrOut) -> @location(0) vec4<f32> {
     // premultiplied: mix the reflection over the lit color
     // the reflection gain scales what is added; below 1 it lessens the share
     // taken from the face too, or the hit left a dark shape on it
-    let gain = frame.sky_horizon.w;
+    // (All's, and the own of the distance this surface stands at)
+    let gain = frame.sky_horizon.w * band_gains(p).z;
     return vec4<f32>(hit.rgb * gain * k, k * min(gain, 1.0));
 }
 
@@ -183,11 +184,12 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     // (and the band the shading gave the pixel: `lit` has it, the traced
     // reflection has the bands of what it shows, rt_reflect.wgsl `hit_band`)
     // both with the reflection gain the shading gave its own
-    let given = env * share * spec_ao * through * band_gain(p) * frame.sky_horizon.w;
+    let gain = frame.sky_horizon.w * band_gains(p).z;
+    let given = env * share * spec_ao * through * band_gain(p) * gain;
     let lit = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
     let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
     let given_share = clamp(dot(given, luma) / max(dot(lit, luma), 1e-6), 0.0, 1.0);
-    let brought = (sharp.rgb * k_sharp + gloss.rgb * k_gloss) * share * through * ssr_w * frame.sky_horizon.w;
+    let brought = (sharp.rgb * k_sharp + gloss.rgb * k_gloss) * share * through * ssr_w * gain;
     // premultiplied: the lit colour less the reflection it had, and the
     // traced one
     return vec4<f32>(brought, clamp(traced * given_share * ssr_w, 0.0, 1.0));

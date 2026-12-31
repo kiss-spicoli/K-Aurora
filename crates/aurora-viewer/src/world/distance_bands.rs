@@ -50,7 +50,7 @@ pub const MID: usize = 1;
 pub const FAR: usize = 2;
 
 /// What one distance has of its own; None follows "All".
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Own {
     /// Sky colours, in the sky's own units.
@@ -62,6 +62,22 @@ pub struct Own {
     pub tint: Option<[f32; 3]>,
     /// The water's own brightness in stops.
     pub water: Option<f32>,
+    /// Light balance's Sunlight, Ambient light and Reflections for this
+    /// distance, times All's: 1 leaves them as they are.
+    pub gains: [f32; 3],
+}
+
+impl Default for Own {
+    fn default() -> Self {
+        Own {
+            ambient: None,
+            sunlight: None,
+            exposure: None,
+            tint: None,
+            water: None,
+            gains: [1.0; 3],
+        }
+    }
 }
 
 /// The distances' settings. Kept outside the sky, so they work in the shared
@@ -165,6 +181,33 @@ impl DistanceBands {
         self.own[band].water.unwrap_or(self.water)
     }
 
+    /// A distance's own Light balance gains, within their range; 1 where a
+    /// saved value is no number.
+    pub fn gains_of(&self, band: usize) -> [f32; 3] {
+        let range = crate::light_balance::GAIN_RANGE;
+        self.own[band]
+            .gains
+            .map(|g| if g.is_finite() { g.clamp(*range.start(), *range.end()) } else { 1.0 })
+    }
+
+    /// These values with every distance's Light balance gains at 1: for a sky
+    /// whose light is drawn as it says, where All's gains are not drawn either.
+    pub fn without_gains(mut self) -> Self {
+        for own in &mut self.own {
+            own.gains = [1.0; 3];
+        }
+        self
+    }
+
+    /// These values with every distance following All's sky colours: for a
+    /// light that is not the sky's. The gains stay.
+    pub fn without_sky_colours(mut self) -> Self {
+        for own in &mut self.own {
+            (own.ambient, own.sunlight) = (None, None);
+        }
+        self
+    }
+
     /// The scene is to be read for the edges.
     pub fn reads_scene(&self) -> bool {
         self.active() && self.from_scene && !self.manual_edges
@@ -238,11 +281,14 @@ impl DistanceBands {
         })
     }
 
-    /// Ambient and sun colour by distance, under `sky`: what each distance's
-    /// sky would give, over what `sky` gives. None while every distance
-    /// follows All, which keeps the frame's light untouched.
+    /// The light by distance, under `sky`: what each distance's sky would
+    /// give with its ambient and sun colour, over what `sky` gives, and the
+    /// distance's Light balance gains. None while every distance follows All,
+    /// which keeps the frame's light untouched.
     pub fn light(&self, sky: &SkyFrame, colored: bool) -> Option<BandLight> {
-        if self.own.iter().all(|o| o.ambient.is_none() && o.sunlight.is_none()) {
+        let gains = [NEAR, MID, FAR].map(|b| Vec3::from_array(self.gains_of(b)));
+        let skys_colours = self.own.iter().all(|o| o.ambient.is_none() && o.sunlight.is_none());
+        if skys_colours && gains == [Vec3::ONE; 3] {
             return None;
         }
         let build = |s: &SkyFrame| Environment::from_eep(s, &WaterFrame::default(), Vec2::ZERO, 256.0).with_colored_ambient(s, colored);
@@ -280,6 +326,7 @@ impl DistanceBands {
             ambient_gain: [Vec3::ONE; 3],
             ambient_more: [Vec3::ZERO; 3],
             sun_more: [Vec3::ZERO; 3],
+            gains,
         };
         for (band, own) in self.own.iter().enumerate() {
             let mut s = *sky;

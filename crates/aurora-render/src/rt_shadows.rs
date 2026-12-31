@@ -4061,7 +4061,7 @@ struct GiU {
     /// `TraceLight::unband`.
     bands: [[f32; 4]; 4],
     /// `TraceLight::band_light`.
-    band_light: [[f32; 4]; 6],
+    band_light: [[f32; 4]; 9],
 }
 
 /// Last frame's clip position of what this frame draws at a clip position
@@ -4356,7 +4356,7 @@ struct ReflectU {
     /// (`TraceLight::bands`).
     bands: [[f32; 4]; 4],
     /// `TraceLight::band_light`.
-    band_light: [[f32; 4]; 6],
+    band_light: [[f32; 4]; 9],
 }
 
 /// Last frame's projection as a traced pass reads its history through it
@@ -4451,9 +4451,10 @@ pub(crate) struct TraceLight<'a> {
     /// `bands` as the indirect light takes them out of the frame before
     /// (types.rs `DistanceBands::unband_uniform`).
     pub unband: [[f32; 4]; 4],
-    /// The sun's and the indirect light's gains by distance, at the hits
-    /// (common.wgsl `frame.band_light` [0..6]).
-    pub band_light: [[f32; 4]; 6],
+    /// The sun's and the indirect light's gains by distance, then Light
+    /// balance's gains less 1, at the hits (common.wgsl `frame.band_light`
+    /// [0..6] and [12..15]).
+    pub band_light: [[f32; 4]; 9],
 }
 
 impl TraceLight<'_> {

@@ -90,22 +90,32 @@ struct Params {
     band_near: vec4<f32>,
     band_mid: vec4<f32>,
     band_far: vec4<f32>,
-    // Sun [0..3] and received indirect light [3..6] by distance, Near, Mid,
-    // Far (common.wgsl `frame.band_light`); [0].w 0: neither differs.
-    band_light: array<vec4<f32>, 6>,
+    // Sun [0..3], received indirect light [3..6] and Light balance's gains
+    // less 1 [6..9] by distance, Near, Mid, Far (common.wgsl
+    // `frame.band_light`); [0].w 0: none differs.
+    band_light: array<vec4<f32>, 9>,
 };
 // The hit's light as the view has it at the distance of `p` (common.wgsl
 // `frame.band_light`): the sun and the sky's ambient of that distance.
 fn hit_light_at(p: vec3<f32>) -> HitLight {
     var lit = params.lit;
     if (params.band_light[0].w > 0.5) {
-        let sun = hit_band_light(0u, p);
+        let sun = hit_band_light(0u, p) * hit_gains(p).x;
         let amb = hit_band_light(3u, p);
         lit.sun_color = vec4<f32>(lit.sun_color.rgb * sun, lit.sun_color.w);
         lit.sunlit = vec4<f32>(lit.sunlit.rgb * pow(sun, vec3<f32>(1.0 / 2.2)), lit.sunlit.w);
         lit.amblit = vec4<f32>(lit.amblit.rgb * pow(amb, vec3<f32>(1.0 / 2.2)), lit.amblit.w);
     }
     return lit;
+}
+
+// The distance's own Light balance gains at `p` (common.wgsl `band_gains`):
+// x Sunlight, y Ambient light, z Reflections.
+fn hit_gains(p: vec3<f32>) -> vec3<f32> {
+    if (params.band_light[0].w < 0.5) {
+        return vec3<f32>(1.0);
+    }
+    return vec3<f32>(1.0) + hit_band_light(6u, p);
 }
 
 fn hit_band_light(first: u32, p: vec3<f32>) -> vec3<f32> {
@@ -509,7 +519,11 @@ fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, material: f3
     // the received indirect light and the sun as they are at the hit's distance
     let gain = hit_band_light(3u, hit);
     let lit = hit_light_at(hit);
-    let ambient = ambient_at(params.lit, hit, s.normal);
+    // (and the distance's own ambient gain, on what All's is on:
+    // rt_probes.wgsl `ambient_at`)
+    let at_hit = ambient_at(params.lit, hit, s.normal);
+    let by = hit_gains(hit).y;
+    let ambient = ProbeLight(at_hit.rgb * by, at_hit.lit * by, at_hit.covered);
     var around = bounce * (occlusion * bounced_share(params.lit));
     if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {
         let probe_lit = ambient.lit * open;
@@ -594,8 +608,9 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         let f0 = mix(vec3<f32>(0.04), base, metallic);
         let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * occlusion;
         let sharp = 1.0 - smoothstep(TRACED_ROUGH_FADE, TRACED_ROUGH_MAX, roughness);
-        // Light balance's reflection gain on what the hit mirrors itself
-        let gain = params.lit.clouds.z;
+        // Light balance's reflection gain on what the hit mirrors itself,
+        // All's and the own of the distance the hit stands at
+        let gain = params.lit.clouds.z * hit_gains(hit).z;
         let blurred = fresnel * (1.0 - sharp) * gain * mirrored_at(params.lit, hit, reflect(dir, s.normal), roughness);
         return Sent(diffuse + blurred + glow_lit, fresnel * sharp * gain, diffuse_lamps);
     }
@@ -606,7 +621,7 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         let m = legacy_mirror(s.record, grazing, lit);
         // (the reflection gain; below 1 it lessens the share taken from
         // the face too, as ssr.wgsl's does)
-        let gain = params.lit.clouds.z;
+        let gain = params.lit.clouds.z * hit_gains(hit).z;
         // (where the gloss takes light from the face, a high gain takes no
         // more of it, as object.wgsl `legacy_light`)
         let each = select(vec3<f32>(min(gain, 1.0)), vec3<f32>(gain), m.xyz > vec3<f32>(0.0));

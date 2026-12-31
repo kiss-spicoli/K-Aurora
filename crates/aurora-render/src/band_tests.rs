@@ -338,6 +338,7 @@ fn the_brightest_sun_and_sky_light_a_surface() {
         sun_gain: [v(1.0), v(2.0), v(0.5)],
         ambient_gain: [v(0.5), v(1.0), v(8.0)],
         ambient_more: [v(0.0); 3],
+        gains: [glam::Vec3::ONE; 3],
         sun_more: [v(0.0); 3],
     });
     let l = bands.lit_ceiling(v(3.0), v(0.1), v(0.2), 1.0, 0.0);

@@ -407,7 +407,7 @@ struct FrameU {
     band_origin: [f32; 4],
     /// Ambient and sun colour by distance (`DistanceBands::light_uniform`),
     /// with the bands' passes only, as `band_edges`.
-    band_light: [[f32; 4]; 12],
+    band_light: [[f32; 4]; 15],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -18450,7 +18450,10 @@ impl Backend {
         // what the indirect light takes out of the frame before, and the
         // light by distance at the traced hits
         let unbanded = f.bands.map_or(traced_bands, |b| b.unband_uniform(traced_bands));
-        let traced_light: [[f32; 4]; 6] = std::array::from_fn(|i| main.band_light[i]);
+        // (the sun's and the indirect light's colour gains, then the Light
+        // balance gains)
+        let traced_light: [[f32; 4]; 9] =
+            std::array::from_fn(|i| main.band_light[if i < 6 { i } else { i + 6 }]);
         let fu_band_water = main.band_water;
         // the lying snow, where the traced rays land (rt_snow.wgsl): what
         // the view's pixels take it from

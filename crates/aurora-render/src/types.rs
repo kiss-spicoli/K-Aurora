@@ -2853,8 +2853,8 @@ pub struct DistanceBands {
     pub light: Option<BandLight>,
 }
 
-/// The sky's light by distance (Near, Mid, Far), from the sky with that
-/// distance's ambient and sun colour.
+/// The light by distance (Near, Mid, Far): the sky's with that distance's
+/// ambient and sun colour, and the distance's own Light balance gains.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BandLight {
     /// Over the frame's direct sun or moon light.
@@ -2867,6 +2867,9 @@ pub struct BandLight {
     pub ambient_more: [Vec3; 3],
     /// Added to the objects' sun colour (`SkyParams::object_sunlight`).
     pub sun_more: [Vec3; 3],
+    /// Each distance's own Light balance gains, times All's: x the sun, y the
+    /// ambient light, z the reflections; 1 leaves them as they are.
+    pub gains: [Vec3; 3],
 }
 
 impl DistanceBands {
@@ -2896,26 +2899,32 @@ impl DistanceBands {
     /// the most a distance raises it.
     pub(crate) fn lit_ceiling(&self, sun_color: Vec3, zenith: Vec3, horizon: Vec3, ambient_gain: f32, probe_ambiance: f32) -> f32 {
         let lum = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-        let most = |gains: &[Vec3; 3]| gains.iter().fold(1.0f32, |m, g| m.max(g.max_element()));
-        let (sun, ambient) = self
-            .light
-            .as_ref()
-            .map_or((1.0, 1.0), |l| (most(&l.sun_gain), most(&l.ambient_gain)));
+        // (a distance's colour gain times its own Light balance gain)
+        let most = |colour: &[Vec3; 3], own: [f32; 3]| (0..3).fold(1.0f32, |m, b| m.max(colour[b].max_element() * own[b]));
+        let (sun, ambient) = self.light.as_ref().map_or((1.0, 1.0), |l| {
+            (
+                most(&l.sun_gain, l.gains.map(|g| g.x)),
+                most(&l.ambient_gain, l.gains.map(|g| g.y)),
+            )
+        });
         lum(sun_color) * sun / 3.0 + lum(zenith).max(lum(horizon)) * ambient * ambient_gain * probe_ambiance.max(1.0)
     }
 
     /// The frame's `band_light` (common.wgsl): the sun's and the received
     /// indirect light's gains, then the sky's ambient and the objects' sun
-    /// colour, Near, Mid, Far each. All zero without `light`; [0].w 1 with it.
-    pub(crate) fn light_uniform(&self) -> [[f32; 4]; 12] {
-        let mut rows = [[0.0; 4]; 12];
+    /// colour, then the Light balance gains less 1, Near, Mid, Far each. All
+    /// zero without `light`; [0].w 1 with it.
+    pub(crate) fn light_uniform(&self) -> [[f32; 4]; 15] {
+        let mut rows = [[0.0; 4]; 15];
         if let Some(light) = &self.light {
             let all = light
                 .sun_gain
                 .iter()
                 .chain(&light.ambient_gain)
                 .chain(&light.ambient_more)
-                .chain(&light.sun_more);
+                .chain(&light.sun_more)
+                .copied()
+                .chain(light.gains.map(|g| g - Vec3::ONE));
             for (row, v) in rows.iter_mut().zip(all) {
                 *row = v.extend(0.0).to_array();
             }

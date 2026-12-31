@@ -279,11 +279,12 @@ struct Frame {
     // xyz where the bands are measured from: the real camera, in a mirrored
     // pass too, so a reflected face takes the band of where it stands
     band_origin: vec4<f32>,
-    // Ambient and sun colour by distance (types.rs `BandLight`), Near, Mid,
-    // Far each: [0..3] the direct light's gain, [3..6] the received indirect
-    // light's gain, [6..9] the sky's ambient colour, [9..12] the objects' sun
-    // colour. [0].w 0: none differs, and nothing here is read.
-    band_light: array<vec4<f32>, 12>,
+    // Light by distance (types.rs `BandLight`), Near, Mid, Far each: [0..3]
+    // the direct light's gain, [3..6] the received indirect light's gain,
+    // [6..9] the sky's ambient colour, [9..12] the objects' sun colour,
+    // [12..15] Light balance's gains less 1 (`band_gains`). [0].w 0: none
+    // differs, and nothing here is read.
+    band_light: array<vec4<f32>, 15>,
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -965,6 +966,13 @@ fn band_sun_gain(world_pos: vec3<f32>) -> vec3<f32> {
 fn band_ambient_gain(world_pos: vec3<f32>) -> vec3<f32> {
     if (!band_light_on()) { return vec3<f32>(1.0); }
     return band_light_row(3u, world_pos);
+}
+
+// The distance's own Light balance gains at `world_pos`, times All's: x
+// Sunlight, y Ambient light, z Reflections. 1 where no distance has one.
+fn band_gains(world_pos: vec3<f32>) -> vec3<f32> {
+    if (!band_light_on()) { return vec3<f32>(1.0); }
+    return vec3<f32>(1.0) + band_light_row(12u, world_pos);
 }
 
 // How far a point is into Mid (x) and into Far (y). The distance from the
@@ -3758,7 +3766,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     let l = normalize(frame.sun_dir.xyz);
     let nl = max(dot(n, l), 0.0);
     if (legacy) {
-        col += diffuse_color * frame.sun_color.rgb * band_sun_gain(world_pos) * sun_glass * (nl * shadow / 3.0);
+        col += diffuse_color * frame.sun_color.rgb * band_sun_gain(world_pos) * band_gains(world_pos).x * sun_glass * (nl * shadow / 3.0);
     } else if (nl > 0.0) {
         let h = normalize(l + v);
         let nh = max(dot(n, h), 0.0);
@@ -3766,7 +3774,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         let f = f_schlick(f0, vh);
         let spec = d_ggx(nh, a) * v_smith(nv, nl, a) * f;
         let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
-        col += (kd + spec) * frame.sun_color.rgb * band_sun_gain(world_pos) * sun_glass * nl * shadow;
+        col += (kd + spec) * frame.sun_color.rgb * band_sun_gain(world_pos) * band_gains(world_pos).x * sun_glass * nl * shadow;
     }
     // local lights
     lamps_taken = vec3<f32>(0.0);
@@ -3868,11 +3876,13 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     if (env_of_sky) {
         occl *= sky;
     }
-    // Light balance's ambient gain: sky hemisphere or probes alike, and
-    // the distance bands' own by where the surface stands
+    // Light balance's ambient gain: sky hemisphere or probes alike, All's
+    // and the distance's own; and the distance bands' colour, both by where
+    // the surface stands
     let band_amb = band_ambient_gain(world_pos);
-    amb *= frame.ground_color.w * band_amb;
-    lit *= frame.ground_color.w * band_amb;
+    let by_distance = band_gains(world_pos);
+    amb *= frame.ground_color.w * by_distance.y * band_amb;
+    lit *= frame.ground_color.w * by_distance.y * band_amb;
     let kept = ao * sky;
     capture_sky = diffuse_color * amb * (kept * mat_ao);
     let bounced = screen_indirect(frag) * traced_bounced() * band_amb;
@@ -3888,7 +3898,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         occl = mix(occl, 1.0, m.a);
     }
     // Light balance's reflection gain, on the reflected surroundings
-    col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao * frame.sky_horizon.w;
+    col += env * env_brdf(f0, env_rough, nv) * occl * mat_ao * (frame.sky_horizon.w * by_distance.z);
     // (the sky's part with the rest: the captures take it from the colour)
     let left = lamps_leave(col);
     capture_sky *= left;
