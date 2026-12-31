@@ -134,6 +134,11 @@ impl AvatarParts {
 pub struct Piece(Vec<Part>);
 
 impl Piece {
+    /// How many prims it has.
+    pub(super) fn part_count(&self) -> usize {
+        self.0.len()
+    }
+
     /// The inventory item it is worn from.
     pub(super) fn item(&self) -> Option<Uuid> {
         let root = self.0.first()?;

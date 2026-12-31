@@ -18844,6 +18844,7 @@ standin-dress-no-me-plain = あなた自身のアウトフィットが分かり�
 standin-dress-list-unread = 現在のアウトフィット一覧がまだ読み込まれていないため、足りないものが分かりません。何も変更していません。少し待ってからお試しください。
 standin-dress-unlisted = アウトフィットにあるのに身に着けていないもの: { $names }
 standin-dress-me-missing = アウトフィット「{ $outfit }」にあり、あなたも代役も身に着けていないもの: { $names }
+standin-dress-me-not-kept = アウトフィット「{ $outfit }」にあり、代役が身に着けておらず保存もされていないもの: { $names }
 standin-dress-comes-off = 代役から外れるもの: { $names }
 standin-dress-unnamed = 名前の分からないもの
 standin-dress-go-on = これらなしで続ける

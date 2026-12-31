@@ -133,6 +133,8 @@ impl World {
 pub struct Keeping {
     worn: HashSet<Uuid>,
     since: f32,
+    /// Something has been away or on the way since the last look.
+    unsettled: bool,
     writing: Option<JoinHandle<io::Result<()>>>,
     /// Said already that it could not be kept.
     pub said: bool,
@@ -142,6 +144,8 @@ impl Keeping {
     /// Every second or so. The end of a write, when one has ended.
     pub fn tick(&mut self, world: &World, elapsed: f32, store: impl FnOnce() -> PieceStore) -> Option<io::Result<()>> {
         self.since += elapsed;
+        // (what was away, or not all there, may come back a part at a time)
+        self.unsettled |= !world.arrived() || !world.own_outfit_whole();
         let mut ended = None;
         if let Some(writing) = self.writing.take() {
             if !writing.is_finished() {
@@ -157,18 +161,25 @@ impl Keeping {
         let Some(pieces) = world.worn_pieces() else {
             return ended;
         };
+        let just_come = self.unsettled || worn != self.worn;
         let store = store();
-        let thread = std::thread::Builder::new().name("standin-pieces".into()).spawn(move || {
-            for piece in &pieces {
-                store.keep(piece)?;
-            }
-            Ok(())
-        });
+        let thread = std::thread::Builder::new()
+            .name("standin-pieces".into())
+            .spawn(move || keep_all(&store, &pieces, just_come));
         match thread {
-            Ok(thread) => (self.writing, self.worn, self.since) = (Some(thread), worn, 0.0),
+            Ok(thread) => (self.writing, self.worn, self.since, self.unsettled) = (Some(thread), worn, 0.0, false),
             Err(e) => return Some(Err(e)),
         }
         ended
+    }
+
+    /// Look afresh at what we wear. A write under way is still there to be
+    /// waited for before all pieces are removed.
+    pub fn reset(&mut self) {
+        *self = Self {
+            writing: self.writing.take(),
+            ..Self::default()
+        };
     }
 
     /// Wait for the write under way (before all pieces are removed).
@@ -181,6 +192,28 @@ fn joined(writing: JoinHandle<io::Result<()>>) -> io::Result<()> {
     writing
         .join()
         .unwrap_or_else(|_| Err(io::Error::other("the writing stopped short")))
+}
+
+/// Store each of `pieces`; one that cannot be written stops none of the
+/// others. With `just_come` a stored copy of more parts stays: what has only
+/// now come may not be all there.
+fn keep_all(store: &PieceStore, pieces: &[Piece], just_come: bool) -> io::Result<()> {
+    let mut first = Ok(());
+    for piece in pieces {
+        let fuller = || {
+            let there = piece.item().and_then(|item| store.read(item));
+            there.is_some_and(|there| there.part_count() > piece.part_count())
+        };
+        if just_come && fuller() {
+            continue;
+        }
+        if let Err(e) = store.keep(piece)
+            && first.is_ok()
+        {
+            first = Err(e);
+        }
+    }
+    first
 }
 
 /// What an outfit's row in "Dress like..." says of it.
@@ -219,7 +252,7 @@ pub fn row(objects: &[Uuid], layers: bool, read: bool, stored: &HashSet<Uuid>) -
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::world::standins::tests::piece;
+    use crate::world::standins::tests::{HAT, piece, world_wearing};
 
     const ITEM: u128 = 0x17E3_17E3_17E3_17E3_17E3_17E3_17E3_17E3;
 
@@ -305,6 +338,80 @@ mod tests {
         assert!(w.worn_pieces().expect("us").is_empty(), "nothing that is not an item of ours");
         assert_eq!(make().stored([item]), HashSet::from([item]));
         let _ = std::fs::remove_dir_all(account);
+    }
+
+    /// Give the hat of `w` a second prim.
+    fn add_prim(w: &mut World) {
+        let hat = w.objects.index_of_uuid(&Uuid::from_u128(u128::from(HAT))).expect("hat");
+        let hat = w.objects.get(hat).expect("hat");
+        let mut update = crate::world::mirror::copy_of(hat, Uuid::from_u128(9300), 9300, HAT);
+        update.name_values = String::new();
+        let handle = w.main_region.expect("region");
+        w.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![update],
+        });
+    }
+
+    #[test]
+    fn a_piece_not_all_there_does_not_replace_a_fuller_copy_at_once() {
+        let (account, _) = store(true);
+        let make = || PieceStore::new(folder(&account, "agni"), Key::from_bytes([1; 32]), true);
+        let item = Uuid::from_u128(ITEM);
+        let mut whole = world_wearing(item);
+        add_prim(&mut whole);
+        let whole = whole.worn_pieces().expect("us").pop().expect("a piece");
+        let parts = || make().read(item).expect("kept").part_count();
+        assert!(make().keep(&whole).expect("written"));
+        assert_eq!(parts(), 2);
+        // only the root has come so far
+        let mut w = world_wearing(item);
+        let mut keeping = Keeping::default();
+        let look = |keeping: &mut Keeping, w: &World, elapsed: f32| {
+            keeping.tick(w, elapsed, make);
+            keeping.wait().map(|written| written.expect("written")).is_some()
+        };
+        assert!(look(&mut keeping, &w, 1.0));
+        assert_eq!(parts(), 2, "the first look after a change");
+        assert!(look(&mut keeping, &w, AGAIN));
+        assert_eq!(parts(), 1, "still so at the next look: it is so");
+        // after a teleport the same things are back, maybe not all of each
+        assert!(make().keep(&whole).expect("written"));
+        w.teleporting = true;
+        assert!(!look(&mut keeping, &w, 1.0));
+        w.teleporting = false;
+        assert!(look(&mut keeping, &w, AGAIN));
+        assert_eq!(parts(), 2, "the first look after it was away");
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn one_piece_that_cannot_be_written_stops_no_other() {
+        let (account, store) = store(true);
+        let (a, b) = (Uuid::from_u128(ITEM), Uuid::from_u128(3));
+        // a folder stands where the first one's file would
+        std::fs::create_dir_all(store.file(a).join("in the way")).expect("folder");
+        assert!(keep_all(&store, &[piece(a), piece(b)], false).is_err());
+        assert!(store.read(b).is_some());
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn starting_afresh_keeps_hold_of_a_write_under_way() {
+        let (send, receive) = std::sync::mpsc::channel::<()>();
+        let mut keeping = Keeping {
+            worn: HashSet::from([Uuid::from_u128(ITEM)]),
+            writing: Some(std::thread::spawn(move || {
+                let _ = receive.recv();
+                Ok(())
+            })),
+            said: true,
+            ..Keeping::default()
+        };
+        keeping.reset();
+        assert!(keeping.worn.is_empty() && !keeping.said);
+        drop(send);
+        assert!(matches!(keeping.wait(), Some(Ok(()))), "still there to be waited for");
     }
 
     #[test]

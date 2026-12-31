@@ -19187,6 +19187,7 @@ standin-dress-no-me-plain = Aucune tenue qui soit la vôtre n’est connue.
 standin-dress-list-unread = La liste de votre tenue actuelle n’a pas encore été lue : impossible de dire ce qui manque. Rien n’a été changé. Réessayez dans un instant.
 standin-dress-unlisted = Dans la liste de votre tenue, mais pas sur vous : { $names }.
 standin-dress-me-missing = Dans votre tenue « { $outfit } », mais portés ni par vous ni par la doublure : { $names }.
+standin-dress-me-not-kept = Dans votre tenue « { $outfit } », ni sur la doublure ni gardés : { $names }.
 standin-dress-comes-off = Ceux-ci sont retirés de la doublure : { $names }.
 standin-dress-unnamed = un élément au nom inconnu
 standin-dress-go-on = Continuer sans eux

@@ -11,7 +11,7 @@ use crate::agent::MoveInput;
 use crate::cmdline::StandInCommand;
 use crate::theme::Palette;
 use crate::ui::{menu, widgets};
-use crate::world::standins::dress::{DressQuestion, ME_WORD, OutfitRow, RowsBuild};
+use crate::world::standins::dress::{Asking, DressQuestion, ME_WORD, OutfitRow, RowsBuild};
 use crate::world::standins::store::{self, Loaded, Saved};
 use crate::world::standins::{Change, Refusal, STAND};
 use crate::world::standins::{backup, outfits, pieces};
@@ -260,8 +260,8 @@ struct Wardrobe {
     making: Option<(pieces::PieceStore, RowsBuild)>,
     /// A list has been made, so an empty one means none.
     listed: bool,
-    /// Outfits that failed to load have been asked for again.
-    tried: bool,
+    /// What has been asked for, for the outfits not read yet.
+    asking: Asking,
     /// An outfit picked, with what is asked before it is put on.
     asked: Option<(Uuid, DressQuestion)>,
 }
@@ -276,7 +276,7 @@ impl Default for Wardrobe {
             at: f64::MIN,
             making: None,
             listed: false,
-            tried: false,
+            asking: Asking::default(),
             asked: None,
         }
     }
@@ -359,6 +359,16 @@ fn dress_intro(outfit: &str, picked: Option<&str>, asking: bool) -> String {
         Some(picked) => aurora_i18n::tr!("standin-dress-keeps-picked", outfit = outfit, picked = picked),
         None if asking => aurora_i18n::tr!("standin-dress-keeps", outfit = outfit),
         None => aurora_i18n::tr!("standin-dress-keeps-pick", outfit = outfit),
+    }
+}
+
+/// What names the "Me" pieces there is no copy of. About a picked outfit we
+/// may well be wearing them.
+fn me_missing_words(outfit: &str, names: &str, picked: bool) -> String {
+    if picked {
+        aurora_i18n::tr!("standin-dress-me-not-kept", outfit = outfit, names = names).to_string()
+    } else {
+        aurora_i18n::tr!("standin-dress-me-missing", outfit = outfit, names = names).to_string()
     }
 }
 
@@ -1187,7 +1197,7 @@ impl App {
         let mut wardrobe = self.standins.wardrobe.take().unwrap_or_default();
         if wardrobe.making.is_none() && now - wardrobe.at >= ROWS_SECONDS {
             let store = self.standin_piece_store();
-            let build = self.world.standin_rows_start(&store);
+            let build = self.world.standin_rows_start(&store, number);
             wardrobe.making = Some((store, build));
         }
         if let Some((store, mut build)) = wardrobe.making.take() {
@@ -1196,10 +1206,9 @@ impl App {
                     (wardrobe.rows, wardrobe.left_out, wardrobe.listed) = (rows, left_out, true);
                     wardrobe.sift();
                     wardrobe.at = now;
-                    for command in self.world.fetch_outfits(&wardrobe.rows, !wardrobe.tried) {
+                    for command in self.world.fetch_outfits(&wardrobe.rows, &mut wardrobe.asking) {
                         self.send(command);
                     }
-                    wardrobe.tried = true;
                 }
                 None => {
                     wardrobe.making = Some((store, build));
@@ -1242,7 +1251,7 @@ impl App {
                 }
                 if !q.me_missing.is_empty() {
                     let (outfit, names) = (outfit.as_str(), named(&q.me_missing));
-                    lines.push(aurora_i18n::tr!("standin-dress-me-missing", outfit = outfit, names = names.as_str()).to_string());
+                    lines.push(me_missing_words(outfit, &names, kept.is_some()));
                 }
                 if !q.comes_off.is_empty() {
                     let names = named(&q.comes_off);
@@ -1364,7 +1373,7 @@ impl App {
         if keep != self.settings.standin_keep_pieces {
             self.settings.standin_keep_pieces = keep;
             self.settings.save();
-            *self.standins.keeping = Default::default();
+            self.standins.keeping.reset();
         }
         // (a list half made knows the old word, or pieces since forgotten)
         if entered || forget {
@@ -1886,7 +1895,7 @@ impl App {
 
     /// Nothing of an earlier login's stays.
     fn standin_forget_login(&mut self) {
-        *self.standins.keeping = Default::default();
+        self.standins.keeping.reset();
         self.standin_written(true);
         self.standins.unwritten = false;
         self.standins.failed_at = None;
@@ -3210,6 +3219,17 @@ mod tests {
         // over the list either can follow, so it promises neither alone
         let list = dress_intro("Me", None, false);
         assert!(list.contains("what you pick") && !list.contains("what you wear goes on"), "{list}");
+    }
+
+    #[test]
+    fn a_picked_outfits_question_does_not_say_we_do_not_wear_the_piece() {
+        let picked = me_missing_words("Me", "Demo head", true);
+        assert!(
+            picked.contains("Demo head") && picked.contains("not kept") && !picked.contains("neither you"),
+            "{picked}"
+        );
+        let worn = me_missing_words("Me", "Demo head", false);
+        assert!(worn.contains("neither you"), "{worn}");
     }
 
     #[test]

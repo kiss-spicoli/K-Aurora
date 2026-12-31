@@ -22,6 +22,21 @@ const DEMO_HUD: u128 = 0x57a9_f003;
 /// A piece the "Me" outfit gets later, worn by neither.
 const DEMO_OLD: u128 = 0x57a9_f004;
 
+/// How many outfits of the list are asked for at one look.
+const ASK_OUTFITS: usize = 64;
+/// From this many folders waiting to be read on,
+/// `appearance::prepare_contents` asks for no more.
+const ASK_QUEUE: usize = 16;
+
+/// What the list of "Dress like..." has asked for.
+#[derive(Default)]
+pub struct Asking {
+    /// Outfits that had failed to load, asked for once more.
+    retried: HashSet<Uuid>,
+    /// Where among the unread ones the next look begins.
+    next: usize,
+}
+
 /// What "What you wear now" asks before it dresses: the pieces that would be
 /// gone from the stand-in without being asked for.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -559,8 +574,8 @@ pub struct RowsBuild {
     left_out: usize,
     /// Where what we wear is worn.
     points: std::collections::HashMap<Uuid, u8>,
-    /// The pieces looked for, and those of them that are kept: a piece is in
-    /// many outfits.
+    /// The pieces looked for, and those of them that need no wearing: kept,
+    /// or staying on the stand-in. A piece is in many outfits.
     looked: HashSet<Uuid>,
     kept: HashSet<Uuid>,
 }
@@ -612,15 +627,39 @@ impl World {
                 }
                 // (which layer it is, is not known before it has come)
                 None => {
-                    contents.read &= target.is_nil() || link.inv_type != IT_WEARABLE || to_folder || inv.broken(&target);
+                    contents.read &= target.is_nil() || link.inv_type != IT_WEARABLE || to_folder || !self.original_coming(target);
                 }
             }
         }
         contents
     }
 
-    /// Begin the list of "Dress like...".
-    pub fn standin_rows_start(&self, store: &PieceStore) -> RowsBuild {
+    /// The original of a link that may still come: neither here, nor gone,
+    /// nor given up.
+    fn original_coming(&self, item: Uuid) -> bool {
+        let inv = &self.inventory;
+        !inv.items.contains_key(&item) && !inv.broken(&item) && !inv.read_exhausted(&item)
+    }
+
+    /// The "Me" pieces a stand-in wears: they stay on it, so dressing it
+    /// needs no copy of them.
+    fn me_pieces_on(&self, number: u32) -> HashSet<Uuid> {
+        let Ok((me, _)) = self.standin_me_outfit(number) else {
+            return HashSet::new();
+        };
+        let worn = self
+            .standins
+            .position_of(number)
+            .and_then(|i| self.standins.list[i].outfit.as_ref());
+        let Some(its) = worn.map(|outfit| outfit.parts.worn_items()) else {
+            return HashSet::new();
+        };
+        self.me_pieces(me).into_iter().filter(|item| its.contains(item)).collect()
+    }
+
+    /// Begin the list of "Dress like..." for a stand-in.
+    pub fn standin_rows_start(&self, store: &PieceStore, number: u32) -> RowsBuild {
+        let here = self.me_pieces_on(number);
         let mut left_out = 0;
         let todo = self
             .all_outfits()
@@ -637,8 +676,8 @@ impl World {
             rows: Vec::new(),
             left_out,
             points: self.outfit_attachment_points(),
-            looked: HashSet::new(),
-            kept: HashSet::new(),
+            looked: here.clone(),
+            kept: here,
         }
     }
 
@@ -663,6 +702,10 @@ impl World {
                     build.kept.insert(*item);
                 }
             }
+            // (a piece not come yet may be a HUD, which wearing it once
+            // would not keep: what is worn or stored is known not to be one)
+            let known = |item: &Uuid| build.kept.contains(item) || build.points.contains_key(item) || !self.original_coming(*item);
+            let read = c.read && c.objects.iter().all(known);
             build.rows.push(OutfitRow {
                 id,
                 name: f.info.name.clone(),
@@ -672,7 +715,7 @@ impl World {
                     .filter(|p| p.info.type_default != appearance::FT_MY_OUTFITS)
                     .map(|p| p.info.name.clone())
                     .unwrap_or_default(),
-                row: pieces::row(&c.objects, c.layers, c.read, &build.kept),
+                row: pieces::row(&c.objects, c.layers, read, &build.kept),
             });
             if began.elapsed() >= time && !build.todo.is_empty() {
                 return None;
@@ -684,8 +727,8 @@ impl World {
 
     /// The whole list at once.
     #[cfg(test)]
-    fn standin_outfit_rows(&self, store: &PieceStore) -> (Vec<OutfitRow>, usize) {
-        let mut build = self.standin_rows_start(store);
+    fn standin_outfit_rows(&self, store: &PieceStore, number: u32) -> (Vec<OutfitRow>, usize) {
+        let mut build = self.standin_rows_start(store, number);
         loop {
             if let Some(done) = self.standin_rows_step(store, &mut build, std::time::Duration::MAX) {
                 return done;
@@ -693,20 +736,38 @@ impl World {
         }
     }
 
-    /// Ask for the outfits of the list not all read yet. One whose fetch has
-    /// failed is asked for again only with `failed_too`.
-    pub fn fetch_outfits(&mut self, rows: &[OutfitRow], failed_too: bool) -> Vec<NetCommand> {
+    fn folder_failed(&self, id: Uuid) -> bool {
+        self.inventory.folders.get(&id).is_some_and(|f| f.state == FetchState::Failed)
+    }
+
+    /// Ask for what the unread outfits of the list lack, some at a time and
+    /// on from where the last look ended. A folder whose fetch has failed is
+    /// asked for once more.
+    pub fn fetch_outfits(&mut self, rows: &[OutfitRow], asking: &mut Asking) -> Vec<NetCommand> {
         let unread: Vec<Uuid> = rows
             .iter()
             .filter(|r| r.row == Row::Unread)
             .map(|r| r.id)
-            .filter(|id| failed_too || self.inventory.folders.get(id).is_some_and(|f| f.state != FetchState::Failed))
+            .filter(|id| !(asking.retried.contains(id) && self.folder_failed(*id)))
             .collect();
+        if asking.next >= unread.len() {
+            asking.next = 0;
+        }
         let agent = self.agent_id;
-        unread
-            .into_iter()
-            .flat_map(|id| appearance::prepare_contents(&mut self.inventory, agent, id))
-            .collect()
+        let mut commands = Vec::new();
+        for &id in unread[asking.next..].iter().take(ASK_OUTFITS) {
+            let state = self.inventory.folders.get(&id).map(|f| f.state);
+            // (its folder would not be read now: the next look begins here)
+            if state != Some(FetchState::Fetched) && self.inventory.queue.len() >= ASK_QUEUE {
+                break;
+            }
+            asking.next += 1;
+            commands.extend(appearance::prepare_contents(&mut self.inventory, agent, id));
+            if state == Some(FetchState::Failed) && !self.folder_failed(id) {
+                asking.retried.insert(id);
+            }
+        }
+        commands
     }
 
     /// "Dress like" an outfit we need not wear: it keeps its shape, its skin
@@ -882,8 +943,8 @@ mod tests {
         }
     }
 
-    fn row_of(w: &World, store: &PieceStore, id: Uuid) -> Row {
-        let (rows, _) = w.standin_outfit_rows(store);
+    fn row_of(w: &World, number: u32, store: &PieceStore, id: Uuid) -> Row {
+        let (rows, _) = w.standin_outfit_rows(store, number);
         rows.into_iter().find(|r| r.id == id).expect("listed").row
     }
 
@@ -894,16 +955,14 @@ mod tests {
         let gala = named_me_outfit(&mut w, FetchState::Fetched, "Gala night", 6);
         link_piece(&mut w, gala, SCARF_ITEM, 2);
         let plain = named_me_outfit(&mut w, FetchState::Fetched, "Plain", 8);
-        assert_eq!(
-            row_of(&w, &store, gala),
-            Row::Missing(vec![Uuid::from_u128(HAT_ITEM), Uuid::from_u128(SCARF_ITEM)])
-        );
+        // (the hat of the "Me" outfit is on the stand-in: not missed)
+        assert_eq!(row_of(&w, n, &store, gala), Row::Missing(vec![Uuid::from_u128(SCARF_ITEM)]));
         // a HUD is never kept and never missed, worn or not
         link_piece(&mut w, gala, HUD_ITEM, 31);
         wear(&mut w, SCARF, SCARF_ITEM);
         keep_worn(&w, &store);
         take_off(&mut w, SCARF);
-        let (rows, left_out) = w.standin_outfit_rows(&store);
+        let (rows, left_out) = w.standin_outfit_rows(&store, n);
         assert_eq!(left_out, 1, "the Me outfit");
         assert!(rows.iter().all(|r| r.id != me));
         assert_eq!(rows.iter().map(|r| r.id).collect::<Vec<_>>(), [gala, plain]);
@@ -940,55 +999,105 @@ mod tests {
         link_piece(&mut w, gala, SCARF_ITEM, 2);
         assert_eq!(w.dress_standin_in(n, gala, &[], &store), Err(Refusal::NotKept));
         let unread = named_me_outfit(&mut w, FetchState::Unknown, "Unread", 8);
-        assert_eq!(row_of(&w, &store, unread), Row::Unread);
+        assert_eq!(row_of(&w, n, &store, unread), Row::Unread);
         assert_eq!(w.dress_standin_in(n, unread, &[], &store), Err(Refusal::OutfitUnread));
         let layers = named_me_outfit(&mut w, FetchState::Fetched, "Ink", 10);
         let link = w.inventory.folders[&layers].items[0];
         let tattoo = Uuid::from_u128(900);
         w.inventory.items.get_mut(&link).expect("link").asset_id = tattoo;
         w.inventory.items.get_mut(&link).expect("link").inv_type = 18;
-        assert_eq!(row_of(&w, &store, layers), Row::Unread, "the layer has not come");
+        assert_eq!(row_of(&w, n, &store, layers), Row::Unread, "the layer has not come");
         let entry = InvItem {
             id: tattoo,
             asset_type: 5,
             ..Default::default()
         };
         w.inventory.items.insert(tattoo, entry);
-        assert_eq!(row_of(&w, &store, layers), Row::LayersOnly);
+        assert_eq!(row_of(&w, n, &store, layers), Row::LayersOnly);
         assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM)]);
         let _ = std::fs::remove_dir_all(account);
     }
 
     #[test]
-    fn an_object_not_yet_come_is_still_a_piece_of_its_outfit() {
-        let (mut w, _, _) = made_as_me();
+    fn a_piece_not_yet_come_is_asked_for_before_it_is_missed() {
+        let (mut w, n, _) = made_as_me();
         let (account, store) = wardrobe();
-        keep_worn(&w, &store);
         let gala = named_me_outfit(&mut w, FetchState::Fetched, "Gala", 6);
+        link_piece(&mut w, gala, HUD_ITEM, 31);
+        let hud = w.inventory.items.remove(&Uuid::from_u128(HUD_ITEM)).expect("entry");
+        assert_eq!(row_of(&w, n, &store, gala), Row::Unread, "it may be a HUD");
+        let (rows, _) = w.standin_outfit_rows(&store, n);
+        let asked = w.fetch_outfits(&rows, &mut Asking::default());
+        assert!(matches!(&asked[..], [NetCommand::FetchItems { items, .. }] if items.contains(&hud.id)));
+        w.inventory.items.insert(hud.id, hud);
+        assert_eq!(row_of(&w, n, &store, gala), Row::Ready { layers: false }, "a HUD is not missed");
+        // one that cannot be read is missed, not waited for without end
         link_piece(&mut w, gala, SCARF_ITEM, 2);
-        w.inventory.items.remove(&Uuid::from_u128(SCARF_ITEM));
-        assert_eq!(row_of(&w, &store, gala), Row::Missing(vec![Uuid::from_u128(SCARF_ITEM)]));
+        let scarf = Uuid::from_u128(SCARF_ITEM);
+        w.inventory.items.remove(&scarf);
+        assert_eq!(row_of(&w, n, &store, gala), Row::Unread);
+        for _ in 0..crate::world::inventory::ITEM_FETCH_ATTEMPTS {
+            w.inventory.items_failed(&[scarf]);
+        }
+        assert_eq!(row_of(&w, n, &store, gala), Row::Missing(vec![scarf]));
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn a_me_piece_the_stand_in_wears_is_not_missed_by_an_outfit() {
+        let (mut w, n, _) = made_as_me();
+        let (account, store) = wardrobe();
+        // the hat of the "Me" outfit is in this one too, and nothing is kept
+        let gala = named_me_outfit(&mut w, FetchState::Fetched, "Gala", 6);
+        assert_eq!(row_of(&w, n, &store, gala), Row::Ready { layers: false });
+        assert_eq!(w.dress_standin_in(n, gala, &[], &store), Ok(None));
+        assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM)]);
         let _ = std::fs::remove_dir_all(account);
     }
 
     #[test]
     fn an_outfit_that_failed_to_load_is_not_asked_for_over_and_over() {
-        let (mut w, _, _) = made_as_me();
+        let (mut w, n, _) = made_as_me();
         let (account, store) = wardrobe();
         let gala = named_me_outfit(&mut w, FetchState::Failed, "Gala", 6);
-        let (rows, _) = w.standin_outfit_rows(&store);
+        let (rows, _) = w.standin_outfit_rows(&store, n);
         w.inventory.queue.clear();
-        let _ = w.fetch_outfits(&rows, false);
-        assert_eq!(w.inventory.folders[&gala].state, FetchState::Failed);
-        assert!(w.inventory.queue.iter().all(|(id, _)| *id != gala));
-        let _ = w.fetch_outfits(&rows, true);
+        let mut asking = Asking::default();
+        let _ = w.fetch_outfits(&rows, &mut asking);
         assert!(w.inventory.queue.iter().any(|(id, _)| *id == gala), "asked for once more");
+        w.inventory.queue.clear();
+        w.inventory.folders.get_mut(&gala).expect("gala").state = FetchState::Failed;
+        let _ = w.fetch_outfits(&rows, &mut asking);
+        assert!(w.inventory.queue.is_empty());
+        assert_eq!(w.inventory.folders[&gala].state, FetchState::Failed);
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn more_failed_outfits_than_are_read_at_once_are_all_asked_for_again() {
+        let (mut w, n, _) = made_as_me();
+        let (account, store) = wardrobe();
+        for i in 0..20u128 {
+            named_me_outfit(&mut w, FetchState::Failed, &format!("Gala {i:02}"), 100 + i * 2);
+        }
+        let (rows, _) = w.standin_outfit_rows(&store, n);
+        w.inventory.queue.clear();
+        let mut asking = Asking::default();
+        let mut asked = HashSet::new();
+        for _ in 0..3 {
+            let _ = w.fetch_outfits(&rows, &mut asking);
+            for (id, _) in std::mem::take(&mut w.inventory.queue) {
+                assert!(asked.insert(id), "once only");
+                w.inventory.folders.get_mut(&id).expect("folder").state = FetchState::Failed;
+            }
+        }
+        assert_eq!(asked.len(), 20);
         let _ = std::fs::remove_dir_all(account);
     }
 
     #[test]
     fn a_list_made_a_few_outfits_at_a_time_is_the_same_list() {
-        let (mut w, _, _) = made_as_me();
+        let (mut w, n, _) = made_as_me();
         let (account, store) = wardrobe();
         for (i, name) in ["Gala", "Plain", "Sunday", "me again"].into_iter().enumerate() {
             let outfit = named_me_outfit(&mut w, FetchState::Fetched, name, 6 + i as u128 * 2);
@@ -996,9 +1105,9 @@ mod tests {
         }
         wear(&mut w, SCARF, SCARF_ITEM);
         keep_worn(&w, &store);
-        let whole = w.standin_outfit_rows(&store);
+        let whole = w.standin_outfit_rows(&store, n);
         assert_eq!((whole.0.len(), whole.1), (3, 2), "the two Me outfits are left out");
-        let mut build = w.standin_rows_start(&store);
+        let mut build = w.standin_rows_start(&store, n);
         let mut steps = 1;
         let slow = loop {
             match w.standin_rows_step(&store, &mut build, std::time::Duration::ZERO) {
@@ -1015,7 +1124,7 @@ mod tests {
     #[test]
     #[ignore = "measures: cargo test ... -- --ignored --nocapture"]
     fn the_list_of_700_outfits_of_60_links_is_timed() {
-        let (mut w, _, _) = made_as_me();
+        let (mut w, n, _) = made_as_me();
         let (account, store) = wardrobe();
         for local in 0..38 {
             wear(&mut w, 20_000 + local, 700_000 + u128::from(local));
@@ -1029,7 +1138,7 @@ mod tests {
         }
         // (as the window does it: a slice of each picture)
         let start = std::time::Instant::now();
-        let mut build = w.standin_rows_start(&store);
+        let mut build = w.standin_rows_start(&store, n);
         let mut longest = start.elapsed();
         let mut steps = 0;
         let rows = loop {
@@ -1042,7 +1151,7 @@ mod tests {
             }
         };
         let listed = start.elapsed();
-        let _ = w.fetch_outfits(&rows, true);
+        let _ = w.fetch_outfits(&rows, &mut Asking::default());
         eprintln!(
             "700 outfits: {listed:?} in {steps} pictures, the longest {longest:?}; then fetch {:?}",
             start.elapsed() - listed

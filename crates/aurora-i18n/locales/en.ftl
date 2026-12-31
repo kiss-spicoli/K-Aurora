@@ -19174,6 +19174,7 @@ standin-dress-no-me-plain = No outfit that is you is known.
 standin-dress-list-unread = Your Current Outfit list has not been read yet, so what is missing cannot be told. Nothing was changed. Try again in a moment.
 standin-dress-unlisted = Listed in your outfit, but not on you: { $names }.
 standin-dress-me-missing = In your outfit “{ $outfit }”, but worn by neither you nor the stand-in: { $names }.
+standin-dress-me-not-kept = In your outfit “{ $outfit }”, not on the stand-in and not kept: { $names }.
 standin-dress-comes-off = These come off the stand-in: { $names }.
 standin-dress-unnamed = a piece with no known name
 standin-dress-go-on = Go on without them
