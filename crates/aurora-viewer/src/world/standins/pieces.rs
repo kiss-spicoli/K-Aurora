@@ -158,6 +158,8 @@ impl Keeping {
             let result = joined(writing);
             if !std::mem::take(&mut self.stale) {
                 ended = Some(result);
+            } else if let Err(e) = result {
+                log::warn!("pieces for stand-ins not kept, written before a new start: {e}");
             }
         }
         let worn = world.outfit_attachment_items();
