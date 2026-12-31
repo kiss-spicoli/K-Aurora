@@ -1161,6 +1161,25 @@ mod tests {
         let _ = std::fs::remove_dir_all(account);
     }
 
+    /// A stand-in takes no HUD in, so it holds one only when the thing was
+    /// an ordinary attachment then and has been worn as a HUD since.
+    #[test]
+    fn what_you_wear_now_keeps_no_hud_of_the_me_outfit() {
+        let mut w = crate::world::standins::tests::world();
+        take_off(&mut w, crate::world::standins::tests::HAT);
+        wear(&mut w, crate::world::standins::tests::HAT, HAT_ITEM);
+        let me = me_outfit(&mut w, FetchState::Fetched);
+        link_head(&mut w, me);
+        wear(&mut w, 9102, NEW_HEAD);
+        let n = w.new_standin(false).expect("made");
+        take_off(&mut w, 9102);
+        let (hat, head) = (Uuid::from_u128(HAT_ITEM), Uuid::from_u128(NEW_HEAD));
+        assert_eq!(items(&w, n), [hat, head]);
+        w.inventory.items.get_mut(&head).expect("item").flags = 31;
+        assert_eq!(w.dress_standin_in_worn(n, &[]), Ok(None), "and it is not asked about");
+        assert_eq!(items(&w, n), [hat]);
+    }
+
     #[test]
     fn an_outfit_not_kept_unread_or_of_layers_changes_nothing() {
         let (mut w, n, _) = made_as_me();
