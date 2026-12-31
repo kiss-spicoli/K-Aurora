@@ -541,7 +541,8 @@ fn all_of(which: f32, by: f32) -> vec3<f32> {
 
 /// What a hit mirrors is dimmed with the light it scatters, in the bounced
 /// light as in a reflection, as the view dims both: no more is taken of a face
-/// that mirrors than of a matt one, its hue stays, and it ends black.
+/// that mirrors than of a matt one, its hue stays, and it ends black. At any
+/// reflection gain.
 #[test]
 fn a_hit_that_mirrors_is_dimmed_whole_gpu() {
     let source = mirroring()
@@ -549,6 +550,7 @@ fn a_hit_that_mirrors_is_dimmed_whole_gpu() {
 // v: 0 for the indirect light and 1 for a reflection, the sky's model, the
 // face (0 legacy, 1 a PBR mirror, 2 a rough PBR one), what the lamps take
 fn rule(v: vec4<f32>) -> f32 {
+    params.lit.clouds.z = GAIN;
     params.lit.light = vec4<f32>(0.0, 0.0, 1.0, 1.0);
     params.lit.sun_color = vec4<f32>(2.0, 1.8, 1.5, 0.0);
     params.lit.sunlit = vec4<f32>(1.2, 1.1, 0.9, v.y);
@@ -562,8 +564,9 @@ fn rule(v: vec4<f32>) -> f32 {
     // the luminance that went, over what the face takes of it
     let base = base_color(0u, vec2<f32>(0.0), 0.0).rgb;
     let color = base * select(1.0, 0.96, pbr && v.y > 0.5) * select(1.0, 0.9, v.y > 0.5 && v.y < 1.5);
-    // (a legacy face keeps of its own light what its environment leaves)
-    let own = select(0.6, 1.0, pbr);
+    // (a legacy face keeps of its own light what its environment leaves,
+    // and below a reflection gain of 1 that much more)
+    let own = select(1.0 - 0.4 * min(GAIN, 1.0), 1.0, pbr);
     return dot(whole, LUMA) * (1.0 - left.g) / (dot(color, LUMA) * own * min(v.w, 1e3));
 }";
     let faces: Vec<[f32; 3]> = [0.0, 1.0]
@@ -571,26 +574,29 @@ fn rule(v: vec4<f32>) -> f32 {
         .flat_map(|which| [0.0, 1.0, 2.0].map(|sky| [*which, sky]))
         .flat_map(|[which, sky]| [0.0, 1.0, 2.0].map(|face| [which, sky, face]))
         .collect();
-    let cases: Vec<[f32; 4]> = faces.iter().map(|[a, b, c]| [*a, *b, *c, 0.4]).collect();
-    let Some(shares) = evaluate(&source, &cases) else {
-        return;
-    };
-    for (case, share) in cases.iter().zip(shares) {
-        assert!(
-            (share - 1.0).abs() < 2e-3,
-            "{share} of what the light takes went (-1: its hue changed): {case:?}"
-        );
-    }
-    let dark = source.replace("fn rule(", "fn before(")
-        + "
-fn rule(v: vec4<f32>) -> f32 {
-    before(v);
-    let c = all_of(v.x, v.w);
-    return max(abs(c.r), max(abs(c.g), abs(c.b)));
-}";
-    let cases: Vec<[f32; 4]> = faces.iter().map(|[a, b, c]| [*a, *b, *c, 1e4]).collect();
-    for (case, left) in cases.iter().zip(evaluate(&dark, &cases).expect("the GPU of the first")) {
-        assert!(left < 1e-5, "{left} left under the strongest light: {case:?}");
+    // Light balance's reflection gain: at 1, below it and above it
+    for gain in [1.0_f32, 0.5, 0.0, 3.0] {
+        let cases: Vec<[f32; 4]> = faces.iter().map(|[a, b, c]| [*a, *b, *c, 0.4]).collect();
+        let Some(shares) = evaluate(&source.replace("GAIN", &format!("{gain:?}")), &cases) else {
+            return;
+        };
+        for (case, share) in cases.iter().zip(shares) {
+            assert!(
+                (share - 1.0).abs() < 2e-3,
+                "{share} of what the light takes went (-1: its hue changed): {case:?} at {gain}"
+            );
+        }
+        let dark = source.replace("GAIN", &format!("{gain:?}")).replace("fn rule(", "fn before(")
+            + "
+    fn rule(v: vec4<f32>) -> f32 {
+        before(v);
+        let c = all_of(v.x, v.w);
+        return max(abs(c.r), max(abs(c.g), abs(c.b)));
+    }";
+        let cases: Vec<[f32; 4]> = faces.iter().map(|[a, b, c]| [*a, *b, *c, 1e4]).collect();
+        for (case, left) in cases.iter().zip(evaluate(&dark, &cases).expect("the GPU of the first")) {
+            assert!(left < 1e-5, "{left} left under the strongest light: {case:?} at {gain}");
+        }
     }
 }
 
@@ -667,7 +673,7 @@ fn rule(v: vec4<f32>) -> f32 {
 fn a_glowing_mask_keeps_its_glow_under_a_light_below_zero_gpu() {
     let (common, object) = (common(), object());
     let mut source = surroundings(&common) + &shader_function(&common, "ll_final_scale", &[]);
-    for name in ["ll_light_func", "ll_spec", "legacy_light", "face_glow"] {
+    for name in ["ll_light_func", "ll_spec", "legacy_light", "face_glow", "env_covers"] {
         source += &shader_function(&object, name, &[]);
     }
     source += "
@@ -680,6 +686,7 @@ fn face(lit: vec3<f32>, emissive: vec3<f32>, base: vec3<f32>, v: vec4<f32>) -> v
 // v: the mask, the environment, what the light takes, the emissive
 fn rule(v: vec4<f32>) -> f32 {
     frame.sun_dir = vec4<f32>(normalize(vec3<f32>(0.3, -0.5, 0.8)), 1.0);
+    frame.sky_horizon.w = GAIN;
     let n = normal_at(0.0);
     let view = normalize(n + vec3<f32>(0.2, 0.1, 0.4));
     let base = vec3<f32>(0.8, 0.5, 0.2);
@@ -693,6 +700,10 @@ fn rule(v: vec4<f32>) -> f32 {
     if (all(dark <= without + vec3<f32>(1e-5)) && all(dark >= vec3<f32>(0.0))) { out |= 2u; }
     let glow = (base * v.x + vec3<f32>(v.w)) * ll_final_scale();
     if (all(dark >= glow - vec3<f32>(1e-4))) { out |= 4u; }
+    // what a reflection gain leaves of the mask's glow: below 1 the
+    // environment covers that much less of the face
+    let kept = (base * v.x * (1.0 - v.y * min(GAIN, 1.0)) + vec3<f32>(v.w)) * ll_final_scale();
+    if (all(dark >= kept - vec3<f32>(1e-4))) { out |= 8u; }
     return f32(out);
 }";
     let mut cases = Vec::new();
@@ -705,15 +716,21 @@ fn rule(v: vec4<f32>) -> f32 {
             }
         }
     }
-    let Some(results) = evaluate(&source, &cases) else {
-        return;
-    };
-    for (case, result) in cases.iter().zip(results) {
-        let result = result as u32;
-        assert_ne!(result & 2, 0, "neither brighter nor below black: {case:?}");
-        if case[1] == 0.0 {
-            assert_eq!(result & 1 != 0, case[0] == 1.0, "a sign that is all glow stays as it is: {case:?}");
-            assert_ne!(result & 4, 0, "what glows of it stays: {case:?}");
+    // (and the lamps' share of a face goes by the same cover)
+    assert!(object.contains("* (1.0 - env_covers(m.legacy_env));"));
+    // Light balance's reflection gain: at 1, and below it
+    for gain in [1.0_f32, 0.5, 0.0] {
+        let Some(results) = evaluate(&source.replace("GAIN", &format!("{gain:?}")), &cases) else {
+            return;
+        };
+        for (case, result) in cases.iter().zip(results) {
+            let result = result as u32;
+            assert_ne!(result & 2, 0, "neither brighter nor below black: {case:?} at {gain}");
+            assert_ne!(result & 8, 0, "what the gain leaves of the mask glows on: {case:?} at {gain}");
+            if case[1] == 0.0 {
+                assert_eq!(result & 1 != 0, case[0] == 1.0, "a sign that is all glow stays as it is: {case:?}");
+                assert_ne!(result & 4, 0, "what glows of it stays: {case:?}");
+            }
         }
     }
 }
@@ -942,6 +959,6 @@ fn rule(v: vec4<f32>) -> f32 {
         assert!(apart < 1e-5, "{apart} off: {case:?}");
     }
     // (the screen-space ones too)
-    assert!(shader_function(&ssr, "fs_ssr", &[]).contains("hit.rgb * (k * held.y)"));
+    assert!(shader_function(&ssr, "fs_ssr", &[]).contains("hit.rgb * (gain * k * held.y)"));
     assert!(!ssr.contains(", g.w"), "the metallic is read with what is left");
 }

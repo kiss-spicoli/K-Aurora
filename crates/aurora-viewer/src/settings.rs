@@ -1004,6 +1004,12 @@ pub struct Settings {
     /// map's light.
     pub night_sky_milky_way: f32,
     pub exposure: f32,
+    /// "Personal lighting" > "Light balance": the gains of sunlight, ambient
+    /// light and reflections over the sky that is shown, 1 as the sky is
+    /// (`light_balance.rs`).
+    pub sun_gain: f32,
+    pub ambient_gain: f32,
+    pub reflection_gain: f32,
     /// Contrast adaptive sharpening (Firestorm RenderCASSharpness, 0.4).
     pub sharpen: f32,
     /// Glow of faces with a glow value (Firestorm RenderGlow, on).
@@ -3184,6 +3190,9 @@ impl Default for Settings {
             night_sky_gain: crate::world::night_sky::DEFAULT_GAIN,
             night_sky_milky_way: crate::world::night_sky::DEFAULT_MILKY_WAY,
             exposure: saved.exposure,
+            sun_gain: 1.0,
+            ambient_gain: 1.0,
+            reflection_gain: 1.0,
             sharpen: saved.quality.sharpen,
             glow: saved.quality.glow,
             bloom: saved.quality.effects.bloom,
@@ -4184,6 +4193,14 @@ impl Settings {
             .is_some_and(|name| !self.graphics_saved.contains_key(name))
         {
             self.graphics_saved_active = None;
+        }
+        for gain in [&mut self.sun_gain, &mut self.ambient_gain, &mut self.reflection_gain] {
+            let range = crate::light_balance::GAIN_RANGE;
+            *gain = if gain.is_finite() {
+                gain.clamp(*range.start(), *range.end())
+            } else {
+                1.0
+            };
         }
         for profile in self.world_context_menus.profiles.values_mut() {
             profile.locked = true;
