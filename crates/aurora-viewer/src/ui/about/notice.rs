@@ -244,7 +244,7 @@ mod tests {
         these files originally lgpl only or later parts under mit licence license sources s bsd clause boost software \
         beer ware revision wtfpl version apache used here cc no individual notice stated line its header history viewer \
         repository aperture black dragon sl kb world minimapoverlay catznip parallax corrected cubemaps ray sphere \
-        intersection";
+        intersection written for those";
 
     /// Where a text in lower case names someone, as whole words.
     fn places(text: &str, name: &str) -> Vec<std::ops::Range<usize>> {
