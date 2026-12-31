@@ -2407,9 +2407,10 @@ fn apply_fog_known(col: vec3<f32>, world_pos: vec3<f32>, in_water: bool) -> vec3
 // surface `apply_fog` hazed after `band_split`: the haze's own light is what
 // it gives a black surface. Aurora Weather's fog keeps its light (it carries
 // the local lights' glow), and so does the water's fog.
-fn band_haze(fogged: vec3<f32>, world_pos: vec3<f32>, gain: vec3<f32>) -> vec3<f32> {
-    if (!bands_on() || water_fogs_source(world_pos)) { return fogged; }
-    let haze = apply_fog(vec3<f32>(0.0), world_pos) - weather_fog(vec3<f32>(0.0), world_pos);
+// `in_water` is the caller's `water_fogs_source`: asked once a fragment.
+fn band_haze(fogged: vec3<f32>, world_pos: vec3<f32>, gain: vec3<f32>, in_water: bool) -> vec3<f32> {
+    if (!bands_on() || in_water) { return fogged; }
+    let haze = apply_fog_known(vec3<f32>(0.0), world_pos, false) - weather_fog(vec3<f32>(0.0), world_pos);
     return fogged + (gain - vec3<f32>(1.0)) * max(haze, vec3<f32>(0.0));
 }
 

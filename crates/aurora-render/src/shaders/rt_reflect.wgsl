@@ -509,20 +509,19 @@ fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, material: f3
     // the received indirect light and the sun as they are at the hit's distance
     let gain = hit_band_light(3u, hit);
     let lit = hit_light_at(hit);
-    var ambient = ambient_at(params.lit, hit, s.normal);
-    ambient.rgb *= gain;
-    ambient.lit *= gain;
-    var around = bounce * (occlusion * bounced_share(params.lit)) * gain;
+    let ambient = ambient_at(params.lit, hit, s.normal);
+    var around = bounce * (occlusion * bounced_share(params.lit));
     if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {
         let probe_lit = ambient.lit * open;
         around = larger_of(probe_lit, around, base) - probe_lit;
     }
+    around *= gain;
     let full = hit_diffuse(lit, base, metallic, pbr, s.normal, -normalize(ray), direct,
-                           ambient.rgb * open, open, around);
+                           ambient.rgb * open * gain, open, around);
     hit_lamps = vec3<f32>(0.0);
     if (params.band_mid.w > 0.5) {
         hit_lamps = hit_lamp_part(lit, base, metallic, pbr, s.normal, -normalize(ray), direct,
-                                  ambient.rgb * open, open, around, full);
+                                  ambient.rgb * open * gain, open, around, full);
     }
     return full;
 }

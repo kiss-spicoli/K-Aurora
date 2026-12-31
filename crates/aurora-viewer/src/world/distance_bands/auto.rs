@@ -301,8 +301,6 @@ pub struct Finder {
     history: Vec<VecDeque<Reading>>,
     /// The last values of `middle_of_picture`, the newest last.
     middle: VecDeque<Option<f32>>,
-    /// The readings last taken, as they came.
-    last: Vec<Reading>,
     /// The accepted distances, and whether the scene gave them.
     target: Option<((f32, f32), bool)>,
     /// The distances in force, on their way to the accepted ones.
@@ -325,16 +323,6 @@ impl Finder {
     /// Where Mid and Far start now; None before the first reading.
     pub fn edges(&self) -> Option<(f32, f32)> {
         self.shown
-    }
-
-    /// The readings last taken.
-    pub fn last(&self) -> &[Reading] {
-        &self.last
-    }
-
-    /// The subject of the last reading.
-    pub fn subject(&self) -> Option<(Who, f32)> {
-        self.subject
     }
 
     /// Drops what was read before: the readings and what they leave standing.
@@ -408,7 +396,6 @@ impl Finder {
                 sorted[sorted.len() / 2]
             })
             .collect();
-        self.last = readings;
         self.middle.push_back(middle);
         if self.middle.len() > HISTORY {
             self.middle.pop_front();
@@ -636,7 +623,7 @@ mod tests {
         let mut f = Finder::default();
         let scene = vec![Reading::Solid(30.0); 9];
         f.take(scene, Some(6.0), None, Vec3::ZERO, 256.0, RULE);
-        assert_eq!(f.subject(), Some((Who::Middle, 6.0)));
+        assert_eq!(f.subject, Some((Who::Middle, 6.0)));
     }
 
     #[test]
