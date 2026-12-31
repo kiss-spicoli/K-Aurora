@@ -1,6 +1,6 @@
 name: Fork check
 # names the ref, so that a script can find the run it started
-run-name: Try of the build program, three ways to build the Linux tests with less memory
+run-name: Try of the build program, the Linux tests with less memory, on two branches that died
 
 # The checks of scripts/check.ps1, on GitHub's runners instead of the
 # owner's PC: formatting, clippy with warnings as errors (Windows; Linux
@@ -112,16 +112,26 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - how: 256 pieces
+          - how: 1 small pieces alone
+            commit: 618713449334add94b5ebc3d514fd07e7ac45da7
+            args: --no-run --config profile.ci.package.aurora-viewer.codegen-units=256
+            swap: false
+          - how: 2 small pieces and swap
+            commit: 618713449334add94b5ebc3d514fd07e7ac45da7
             args: --config profile.ci.package.aurora-viewer.codegen-units=256
-          - how: 64 pieces
-            args: --config profile.ci.package.aurora-viewer.codegen-units=64
-          - how: 2 at a time
-            args: -j 2
+            swap: true
+          - how: 3 small pieces and swap, light by distance
+            commit: a39590237ec89a6663595ced17d4d226c4eabc00
+            args: --config profile.ci.package.aurora-viewer.codegen-units=256
+            swap: true
+          - how: 4 as today and swap, light by distance
+            commit: a39590237ec89a6663595ced17d4d226c4eabc00
+            args: --no-run
+            swap: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ needs.source.outputs.sha }}
+          ref: ${{ matrix.commit }}
           fetch-depth: 0
           filter: blob:none
           persist-credentials: false
@@ -146,6 +156,7 @@ jobs:
       # the viewer's own tests are the largest thing this machine compiles,
       # beside the viewer itself
       - name: More memory (swap)
+        if: ${{ matrix.swap }}
         run: |
           free -m; swapon --show; df -m / /mnt || true
           at=$(df --output=avail,target / /mnt 2>/dev/null | sort -n | tail -1 | awk '{print $2}')
@@ -163,7 +174,7 @@ jobs:
           done) &
           watch=$!
           code=0
-          cargo test --profile ci --workspace --locked --no-run ${{ matrix.args }} || code=$?
+          cargo test --profile ci --workspace --locked ${{ matrix.args }} || code=$?
           kill $watch || true
           exit $code
 
