@@ -142,7 +142,7 @@ fn far_lit(albedo: vec3<f32>, n: vec3<f32>, world_pos: vec3<f32>, pixel: vec2<f3
         let lit = shade_pbr(albedo, 0.0, 0.95, 0.95, 1.0, n, v, world_pos, 1.0, pixel, true);
         let gain = band_gain(world_pos);
         let in_water = water_fogs_source(world_pos);
-        let fogged = apply_fog_known(band_split(lit, shade_pbr_local, gain), world_pos, in_water);
+        let fogged = apply_fog_known(band_split(lit, shade_pbr_local * lamps_left, gain), world_pos, in_water);
         out.color = band_haze(fogged, world_pos, gain, in_water);
     }
     out.color = band_show(out.color, world_pos);

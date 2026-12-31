@@ -54,6 +54,8 @@ mod contact_shadows;
 pub mod curvature;
 mod cutout;
 #[cfg(test)]
+mod shade_light_tests;
+#[cfg(test)]
 mod shadow_plane_tests;
 #[cfg(test)]
 mod softbox_shadow_tests;

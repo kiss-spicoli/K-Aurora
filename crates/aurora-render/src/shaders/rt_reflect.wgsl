@@ -519,12 +519,27 @@ fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, material: f3
                            ambient.rgb * open * gain, open, around);
     hit_lamps = vec3<f32>(0.0);
     if (params.band_mid.w > 0.5) {
-        var unlit = direct;
-        unlit.lamps = vec3<f32>(0.0);
-        hit_lamps = full - hit_diffuse(lit, base, metallic, pbr, s.normal, -normalize(ray), unlit,
-                                       ambient.rgb * open * gain, open, around);
+        hit_lamps = hit_lamp_part(lit, base, metallic, pbr, s.normal, -normalize(ray), direct,
+                                  ambient.rgb * open * gain, open, around, full);
     }
     return full;
+}
+
+// What the lamps give of a hit's light `full`, which the band's gain leaves
+// as it is (`band_split`). A light below zero takes the same share of it as
+// of the rest: the parts are told apart before that share is taken.
+fn hit_lamp_part(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3<f32>, v: vec3<f32>, d: Direct,
+                 ambient: vec3<f32>, open: f32, around: vec3<f32>, full: vec3<f32>) -> vec3<f32> {
+    var plain = d;
+    plain.taken = 0.0;
+    var unlit = plain;
+    unlit.lamps = vec3<f32>(0.0);
+    let rest = hit_diffuse(lit, base, metallic, pbr, n, v, unlit, ambient, open, around);
+    if (!(d.taken > 0.0)) {
+        return full - rest;
+    }
+    let whole = hit_diffuse(lit, base, metallic, pbr, n, v, plain, ambient, open, around);
+    return (whole - rest) * (dot(full, LUMA) / max(dot(whole, LUMA), 1e-6));
 }
 
 // A fullbright face sends its colour, unlit (object.wgsl `fs_main`); the

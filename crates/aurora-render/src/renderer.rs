@@ -1797,7 +1797,12 @@ impl Coverage {
 // `fs_blend` with split 2 discards the half-covered texels. If even one
 // reserved full-alpha texel was lost, keep every fringe draw from then
 // on, including views which replay no writes of their own.
-const FRINGE_CONSTANTS: &[(&str, f64)] = &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_SPLIT", 2.0), ("WATER_CLIP", 1.0)];
+const FRINGE_CONSTANTS: &[(&str, f64)] = &[
+    ("BLEND_EARLY_DISCARD", 1.0),
+    ("BLEND_SPLIT", 2.0),
+    ("BLEND_WRITES_DEPTH", 0.0),
+    ("WATER_CLIP", 1.0),
+];
 
 fn fringe_after_uploads(lost_fixed_alpha: &AtomicBool, lost: &[u32]) -> Coverage {
     if lost.iter().copied().any(RiggedCoverage::fixed_alpha) {
@@ -6083,6 +6088,12 @@ fn make_pipeline_folded(
             write_mask,
         }));
     }
+    // (a fragment that leaves without `discard` would write its depth)
+    debug_assert!(
+        !(d.depth_write && d.constants.contains(&("BLEND_WRITES_DEPTH", 0.0))),
+        "{}: writes depth, and tells its shader that it does not",
+        d.label
+    );
     let options = wgpu::PipelineCompilationOptions {
         constants: d.constants,
         ..Default::default()
@@ -6951,7 +6962,9 @@ impl Impostors {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: DEPTH_FORMAT,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                // Only cleared and discarded within the single capture pass:
+                // stays memoryless in tile memory on Apple Silicon TBDR.
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TRANSIENT_ATTACHMENT,
                 view_formats: &[],
             })
             .create_view(&Default::default());
@@ -9216,7 +9229,7 @@ impl Backend {
                         write_mask: wgpu::ColorWrites::ALL,
                         depth_write: false,
                         depth_compare: wgpu::CompareFunction::GreaterEqual,
-                        constants: &[("BLEND_EARLY_DISCARD", 1.0), ("WATER_CLIP", 1.0)],
+                        constants: &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_WRITES_DEPTH", 0.0), ("WATER_CLIP", 1.0)],
                         samples: pass_samples,
                         ..base("stochastic accumulation", "vs_main", "fs_blend")
                     },
@@ -9615,7 +9628,11 @@ impl Backend {
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_write,
                 depth_compare,
-                constants: &[("BLEND_EARLY_DISCARD", if early { 1.0 } else { 0.0 }), ("WATER_CLIP", clip)],
+                constants: &[
+                    ("BLEND_EARLY_DISCARD", if early { 1.0 } else { 0.0 }),
+                    ("BLEND_WRITES_DEPTH", if depth_write { 1.0 } else { 0.0 }),
+                    ("WATER_CLIP", clip),
+                ],
                 ..base(label, "vs_main", "fs_blend")
             })
         };
@@ -9688,7 +9705,7 @@ impl Backend {
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_write: false,
                 depth_compare: wgpu::CompareFunction::GreaterEqual,
-                constants: &[("BLEND_EARLY_DISCARD", 1.0), ("WATER_CLIP", 1.0)],
+                constants: &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_WRITES_DEPTH", 0.0), ("WATER_CLIP", 1.0)],
                 ..base("blend rigged colour", "vs_main", "fs_blend")
             },
         );
@@ -9704,7 +9721,12 @@ impl Backend {
                 write_mask: wgpu::ColorWrites::ALL,
                 depth_write: true,
                 depth_compare: wgpu::CompareFunction::GreaterEqual,
-                constants: &[("BLEND_EARLY_DISCARD", 1.0), ("BLEND_SPLIT", 1.0), ("WATER_CLIP", 1.0)],
+                constants: &[
+                    ("BLEND_EARLY_DISCARD", 1.0),
+                    ("BLEND_SPLIT", 1.0),
+                    ("BLEND_WRITES_DEPTH", 1.0),
+                    ("WATER_CLIP", 1.0),
+                ],
                 ..base("blend rigged solid", "vs_main", "fs_blend")
             },
         );
@@ -10866,6 +10888,11 @@ impl Backend {
             blend: Some(premultiplied()),
             depth_write,
             depth_compare,
+            constants: if depth_write {
+                &[("BLEND_WRITES_DEPTH", 1.0)]
+            } else {
+                &[("BLEND_WRITES_DEPTH", 0.0)]
+            },
             ..base(label, "vs_main", "fs_reflect_blend")
         };
         let refl_blend_rigged = pipe(refl_blend_desc("reflection blended rigged", true, wgpu::CompareFunction::Greater));
@@ -11292,6 +11319,10 @@ impl Backend {
     ) -> (Targets, bool) {
         let (w, h) = (width.max(1), height.max(1));
         let att = wgpu::TextureUsages::RENDER_ATTACHMENT;
+        // Attachments cleared and discarded within a single pass stay
+        // memoryless in tile memory on Apple Silicon TBDR (and lazily
+        // allocated on Vulkan TBDR).
+        let transient = att | wgpu::TextureUsages::TRANSIENT_ATTACHMENT;
         let sampled = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         // (AURORA_GPU_OOM_TARGETS)
         let hdr_usage = if refuse {
@@ -11341,7 +11372,7 @@ impl Backend {
         // (of the format the pipelines in use were compiled for)
         let gbuffer = |format: wgpu::TextureFormat| {
             (
-                (samples > 1).then(|| make_view(device, "gbuffer msaa", w, h, format, samples, att).1),
+                (samples > 1).then(|| make_view(device, "gbuffer msaa", w, h, format, samples, transient).1),
                 Some(make_view(device, "gbuffer", w, h, format, 1, sampled).1),
             )
         };
@@ -11372,7 +11403,7 @@ impl Backend {
                     };
                 (
                     gbuf.is_none().then(|| gbuffer(GBUF_STANDARD)),
-                    (samples > 1).then(|| make_view(device, "albedo msaa", w, h, ALBEDO_FORMAT, samples, att).1),
+                    (samples > 1).then(|| make_view(device, "albedo msaa", w, h, ALBEDO_FORMAT, samples, transient).1),
                     Some(make_view(device, "albedo", w, h, ALBEDO_FORMAT, 1, sampled).1),
                     Some(RrInputs {
                         depth: make_view(device, "dlss rr depth", w, h, DEPTH_FORMAT, 1, copied),
@@ -11419,7 +11450,16 @@ impl Backend {
                 let rh = ((h as f32 * scale.min(1.0)) as u32).max(16);
                 ReflTarget {
                     color: make_view(device, label, rw, rh, HDR_FORMAT, 1, sampled).1,
-                    depth: make_view(device, label, rw, rh, DEPTH_FORMAT, 1, if sample_depth { sampled } else { att }).1,
+                    depth: make_view(
+                        device,
+                        label,
+                        rw,
+                        rh,
+                        DEPTH_FORMAT,
+                        1,
+                        if sample_depth { sampled } else { transient },
+                    )
+                    .1,
                     width: rw,
                     height: rh,
                 }
@@ -17914,7 +17954,7 @@ impl Backend {
             // (none past the first light that casts no shadow)
             let most = crate::rt_shadows::traced_of(self.settings.rt_tuning, &f.lights);
             if (snapshot.is_some() || f.photo_tile != Mat4::IDENTITY) && f.film_job.is_none() {
-                self.lamp_casters.still(f.lights.len(), most);
+                self.lamp_casters.still(&f.lights, most);
             } else {
                 let planes = crate::gpu_cull::view_planes(fu.proj * fu.view);
                 self.lamp_casters.update(&f.lights, most, &planes, Instant::now());
