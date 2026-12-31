@@ -68,6 +68,28 @@ struct ShaftsU {
     shape: [f32; 4],
     /// x [`REACH`], y [`ON_OBJECTS`], zw unused.
     reach: [f32; 4],
+    /// rgb what the mask multiplies the sky by first: the distance bands'
+    /// Far gain taken back out (the rays keep their own brightness), w
+    /// unused.
+    sky: [f32; 4],
+    /// rgb what the mask takes from the sky before that: Show bands' tint
+    /// over the sky, w unused.
+    tint: [f32; 4],
+}
+
+/// What the mask does to a sky pixel for the sky's own light under the
+/// distance bands: takes off `.1`, then multiplies by `.0`. Far's gain is
+/// in the sky, and, with Show bands on the view (`shown`), 40% of Far's
+/// colour is mixed over it (common.wgsl `band_shown`). Under water the sky
+/// takes Far before the water's fog, and what is seen there is that fog,
+/// which has no Far to take back.
+pub(crate) fn band_sky_source(far_gain: glam::Vec3, shown: bool, underwater: bool) -> (glam::Vec3, glam::Vec3) {
+    let gain = if underwater { glam::Vec3::ONE } else { far_gain };
+    let plain = glam::Vec3::ONE / gain.max(glam::Vec3::splat(1e-3));
+    if !shown {
+        return (plain, glam::Vec3::ZERO);
+    }
+    (plain / 0.6, 0.4 * glam::Vec3::new(0.03, 0.21, 1.0))
 }
 
 /// Where the light is on the image and how much of its shafts show: none
@@ -325,6 +347,7 @@ impl SunShafts {
         depth: &wgpu::TextureView,
         sun: SunOnImage,
         gain: f32,
+        (sky, tint): (glam::Vec3, glam::Vec3),
     ) -> Option<&wgpu::BindGroup> {
         let t = self.targets.as_ref()?;
         let shape = [t.size.0 as f32 / t.size.1.max(1) as f32, MASK_RADIUS, MASK_CLAMP, sun.threshold];
@@ -332,6 +355,8 @@ impl SunShafts {
             sun: [sun.uv[0], sun.uv[1], gain * GAIN, reach],
             shape,
             reach: [REACH, ON_OBJECTS, 0.0, 0.0],
+            sky: sky.extend(0.0).to_array(),
+            tint: tint.extend(0.0).to_array(),
         };
         // the mask, the blur passes, the composite: each its own buffer (the
         // writes all land before the encoder runs)
@@ -466,5 +491,24 @@ mod tests {
         assert_eq!(parse("3"), Some(1.0));
         assert_eq!(parse("0"), Some(0.0));
         assert_eq!(parse("bright"), None);
+    }
+
+    // Far's gain and Show bands' tint are taken back out of the sky exactly.
+    #[test]
+    fn the_rays_read_the_skys_own_light() {
+        let (far, own) = (glam::Vec3::new(0.25, 0.5, 2.0), glam::Vec3::new(1.0, 0.5, 0.25));
+        let tint = glam::Vec3::new(0.03, 0.21, 1.0);
+        for shown in [false, true] {
+            let seen = if shown { (own * far).lerp(tint, 0.4) } else { own * far };
+            let (scale, take) = band_sky_source(far, shown, false);
+            assert!(((seen - take) * scale - own).abs().max_element() < 1e-5, "shown {shown}");
+            // under water the fog carries no Far
+            let fog = if shown { own.lerp(tint, 0.4) } else { own };
+            let (scale, take) = band_sky_source(far, shown, true);
+            assert!(
+                ((fog - take) * scale - own).abs().max_element() < 1e-5,
+                "under water, shown {shown}"
+            );
+        }
     }
 }

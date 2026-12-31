@@ -602,6 +602,9 @@ const FLY_TIME: f32 = 0.5;
 /// Radians: a change of the viewing angle below this is not sent in AgentFOV
 /// (an eased FOV zoom creeps toward its target for ever).
 const FOV_SEND_EPSILON: f32 = 1e-3;
+/// Frames without the colours of "Show the distances" before a picture is
+/// read from the window (`pictures_wait`).
+const PICTURE_BARE_FRAMES: u8 = 30;
 /// RenderResolutionDivisor while the 3D drawing is paused behind (the 3D
 /// targets of a 3840 x 2054 window at 240 x 128; texture_budget::Background).
 const PAUSED_RESOLUTION_DIVISOR: u32 = 16;
@@ -1182,6 +1185,10 @@ pub struct App {
     /// Capture the 3D view on the next frame; a capture is on its way.
     want_scene_capture: bool,
     scene_capture_pending: bool,
+    /// Frames drawn without the colours of "Show the distances" since a
+    /// picture read from the window was asked for, and whether it still waits.
+    picture_bare_frames: u8,
+    pictures_wait: bool,
     scene_capture_place: Option<(crate::login_accounts::Account, String)>,
     /// Teleport screen: start, end (fade out), destination.
     tp_overlay: Option<TpOverlay>,
@@ -1348,6 +1355,11 @@ pub struct App {
     people_map_ui: ui::minimap::MiniMap,
     worldmap_ui: ui::worldmap::WorldMapUi,
     region_tracker_ui: ui::region_tracker::RegionTrackerUi,
+    /// `AURORA_DEMO_BANDS`: used and edited in place of the saved distance
+    /// bands, so nothing of the demo reaches the settings.
+    demo_bands: Option<crate::world::distance_bands::DistanceBands>,
+    /// Distance bands' edges found from the scene, while that way is chosen.
+    band_finder: crate::world::distance_bands::auto::Finder,
     map_tiles: ui::map_tiles::MapTiles,
     /// Far terrain while it is on (app/far_terrain.rs).
     far_terrain: Option<Box<crate::far_terrain::FarTerrain>>,
@@ -1594,7 +1606,7 @@ pub struct App {
     /// The selector's folder fetches started (the selector was opened).
     env_scan: bool,
     /// Personal Lighting changed a setting (the night sky's place, the light
-    /// balance): saved once the mouse button is up.
+    /// balance, the distances): saved once the mouse button is up.
     lighting_unsaved: bool,
     /// Sky and water editors (LLFloaterFixedEnvironment).
     env_editor: ui::env_editor::EnvEditorUi,
@@ -2890,6 +2902,8 @@ impl App {
             backdrop,
             want_scene_capture: false,
             scene_capture_pending: false,
+            picture_bare_frames: 0,
+            pictures_wait: false,
             scene_capture_place: None,
             tp_overlay: None,
             was_teleporting: false,
@@ -2994,6 +3008,8 @@ impl App {
             people_map_ui: Default::default(),
             worldmap_ui: Default::default(),
             region_tracker_ui: Default::default(),
+            demo_bands: crate::world::distance_bands::demo_bands(),
+            band_finder: Default::default(),
             map_tiles: ui::map_tiles::MapTiles::new(),
             far_terrain: None,
             far_limits: None,
@@ -3130,7 +3146,7 @@ impl App {
             region_gate: Default::default(),
             region_ui: Default::default(),
             group_profile_ui: Default::default(),
-            env_ui: Default::default(),
+            env_ui: ui::environment::EnvironmentUi::with_distance_tab(crate::world::distance_bands::demo_tab()),
             env_scan: false,
             lighting_unsaved: false,
             env_editor: Default::default(),
@@ -7213,6 +7229,24 @@ impl App {
         }
     }
 
+    /// The subject Distance Bands' Mid begins at, when the viewer knows one:
+    /// the point in focus, else our avatar, where the grid's picture shows it.
+    fn band_subject(&self, grid: &aurora_render::DepthGrid) -> Option<(crate::world::distance_bands::auto::Who, f32)> {
+        use crate::world::distance_bands::auto::Who;
+        if self.camera.mouselook() {
+            return None;
+        }
+        let focus = self.camera.picked_focus_point();
+        if let Some(point) = focus.filter(|p| grid.sees(*p)) {
+            return Some((Who::Focus, point.distance(grid.camera)));
+        }
+        let body = self.world.agent.position;
+        [body, body + Vec3::Z * 0.8]
+            .into_iter()
+            .any(|p| grid.sees(p))
+            .then(|| (Who::Avatar, body.distance(grid.camera)))
+    }
+
     /// Diagnostic depth-only picking: where a ray enters and leaves our
     /// avatar's box (the simulator's object size, widened for the arms), and
     /// where along it the ray passes within 0.2 m of the body's vertical axis
@@ -10315,6 +10349,10 @@ impl App {
             }
             let (eye, target) = crate::demo::beacons::view(&mode);
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
+        }
+        // AURORA_DEMO_BANDS=window: "Personal lighting" opens at frame 300
+        if self.frame_count == 300 && crate::world::distance_bands::demo_mode() == "window" {
+            self.panels.personal_lighting = true;
         }
         // AURORA_DEMO_MATERIAL_ARRIVALS: a material nobody uses arrives
         if let Some((id, m)) = crate::demo::material_arrival_due() {
@@ -15854,6 +15892,38 @@ impl App {
             .zip(self.world.main_origin())
             .map(|(frame, main)| crate::scene::land_map::FarDrawn::new(frame, main, self.camera.position));
         let (sun_shadows, shadows_to_come) = sun_shadows(self.photo_shadow_quality(), &self.screen);
+        // Distance bands "from the scene": take the grid read back, and ask
+        // for the next one. Held over a photo, a film and a loading screen
+        let bands = self.demo_bands.unwrap_or(self.settings.distance_bands);
+        let read_back = gfx.renderer.take_depth_grid();
+        // (and while "Personal lighting" tells the distances)
+        let tells = self.panels.personal_lighting && bands.from_scene && !bands.manual_edges;
+        let depth_grid = if bands.reads_scene() || tells {
+            // (a photo in parts, a 360° snapshot, a film: not "Freeze the
+            // world", where the camera flies on and the edges go with it)
+            let held = still
+                || self.capture_360.capturing()
+                || photo_job.is_some()
+                || self.director_film_job().is_some()
+                || self.director.recording.is_some()
+                || self.tp_overlay.is_some()
+                || studio_view.is_some()
+                || gfx.renderer.vr_engaged();
+            if let Some(grid) = read_back.filter(|_| !held) {
+                let draw_distance = self.settings.own_draw_distance();
+                // (water hidden by the rendering types is no surface)
+                let water = (!self.settings.debug.hidden_types.water).then(|| self.world.main_water_height());
+                let readings = crate::world::distance_bands::auto::readings(&grid, water);
+                let rule = crate::world::distance_bands::DistanceBands::rule_edges(draw_distance);
+                let subject = self.band_subject(&grid);
+                let middle = crate::world::distance_bands::auto::middle_of_picture(&grid, water);
+                self.band_finder.take(readings, middle, subject, grid.camera, draw_distance, rule);
+            }
+            self.band_finder.step(render_eye, dt, bands.points, held)
+        } else {
+            self.band_finder = Default::default();
+            0
+        };
         let mut fp = FrameParams {
             // (a window behind past the driver's budget, or on a card another
             // program keeps busy, pauses its 3D drawing: its 3D targets
@@ -16002,6 +16072,27 @@ impl App {
             fog_density: env.fog_density,
             exposure: self.photo_exposure(),
             exposure_lock: self.viewfinder_on() && self.snapshots.vf.ae_lock,
+            bands: bands
+                .drawn(env_held, self.settings.own_draw_distance(), self.band_finder.edges())
+                // Show bands colours the window, never a film
+                .map(|mut frame| {
+                    // not under the avatar studio's own lighting (it is not
+                    // the sky's)
+                    let studio = studio_view.is_some() && self.avatar_studio.lighting == crate::avatar_studio::Lighting::Studio;
+                    if !studio {
+                        frame.light = bands.light(
+                            &sky_frame,
+                            crate::world::env::colored_ambient_now(self.settings.colored_sky_ambient),
+                        );
+                    }
+                    let mut bands = frame;
+                    // (the demo's `show` colours the view with no window)
+                    bands.show &= self.director.recording.is_none()
+                        && (crate::world::distance_bands::demo_mode() == "show"
+                            || self.env_ui.distance_tint_drawn(&self.egui_ctx, self.panels.personal_lighting));
+                    bands
+                }),
+            depth_grid,
             tonemap_mix: self.settings.tonemap_mix,
             sharpen: self.settings.sharpen,
             glow: self.settings.glow,
@@ -16594,7 +16685,34 @@ impl App {
         //         gfx.renderer.capture_scene = true;
         //     }
         // }
-        self.report_abuse_capture(&mut gfx.renderer);
+        // "Show the distances" colours the window, never a picture read from
+        // it (an item's, an abuse report's, a loading screen's, a thumbnail):
+        // while one is asked for the colours are off, and it is taken once
+        // the anti-aliasing's history has let go of them
+        // (the Director's thumbnails are of a passing moment: no waiting for
+        // those, the colours are off for as long as it is open)
+        let director = self.panels.director || self.director.thumbnail_wanted();
+        let asked = self.inventory_images.capture.is_some() || (self.report_abuse.open && self.report_abuse.capture_at.is_some());
+        let colored = fp.bands.as_ref().is_some_and(|b| b.show);
+        self.picture_bare_frames = if asked && colored {
+            self.picture_bare_frames.saturating_add(1)
+        } else {
+            0
+        };
+        self.pictures_wait = colored && !director && self.picture_bare_frames <= PICTURE_BARE_FRAMES;
+        // (a loading screen's picture is asked as the world goes: with the
+        // colours on there is none, and the last one stays)
+        if colored && !director {
+            self.want_scene_capture = false;
+        }
+        if (asked || director)
+            && let Some(bands) = &mut fp.bands
+        {
+            bands.show = false;
+        }
+        if !self.pictures_wait {
+            self.report_abuse_capture(&mut gfx.renderer);
+        }
         // Control is Command for key events on macOS. Leave pointer
         // modifiers and ModifiersChanged alone (Command-click stays distinct).
         crate::keybinds::adopt_mac_control_keys(&mut raw.events, cfg!(target_os = "macos"));
@@ -17170,7 +17288,9 @@ impl App {
         self.poll_key_to_name();
 
         self.poll_outfit_photo(&gfx.renderer);
-        if let Some(request) = self.inventory_images.capture.take() {
+        if !self.pictures_wait
+            && let Some(request) = self.inventory_images.capture.take()
+        {
             if !gfx.renderer.can_capture() {
                 // a surface that cannot be read back never answers: refused
                 // before anything is staged, so the world's overlays stay

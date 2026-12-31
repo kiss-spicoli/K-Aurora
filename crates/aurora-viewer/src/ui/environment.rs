@@ -31,6 +31,7 @@
 
 use super::widgets::{self, ChoiceList as _, Floater};
 use crate::theme::Palette;
+use crate::world::distance_bands::{DistanceBands, RAYS_RANGE};
 use crate::world::eep::SkyFrame;
 use crate::world::eep_env::{EnvSelector, LocalView};
 use crate::world::env_select::{self, SettingsCatalog, SettingsKind, Shown};
@@ -133,6 +134,9 @@ fn paint_selector_label(ui: &mut egui::Ui, p: &Palette, label: &str, tip: &str, 
     }
 }
 
+/// The id of the "Personal lighting" window.
+const LIGHTING_WINDOW: &str = "personal_lighting";
+
 #[derive(Default)]
 pub struct EnvironmentUi {
     /// The Weather window's clean-up button was pressed (taken by the app:
@@ -155,6 +159,10 @@ pub struct EnvironmentUi {
     /// "Reset" of "Personal lighting" waits for a confirmation
     /// (PersonalSettingsConfirmReset).
     confirm_reset: bool,
+    /// Personal Lighting's distance tab (`ui::distance_bands::section`).
+    distance_tab: usize,
+    /// The Director is open (kept by the app).
+    pub director: bool,
     /// The sun and moon beacons of "Personal lighting" (kept by the app).
     pub beacons: [bool; 2],
     /// "Personal lighting"'s "Light balance": the gains of sunlight, ambient
@@ -528,6 +536,21 @@ impl EnvironmentUi {
         })
     }
 
+    /// A selector with "Personal lighting" on the distance tab `tab`.
+    pub fn with_distance_tab(tab: usize) -> Self {
+        Self {
+            distance_tab: tab,
+            ..Self::default()
+        }
+    }
+
+    /// Whether "Show the distances" colours the view: only while its switch
+    /// can be seen, so with "Personal lighting" `open` and not minimized, and
+    /// not with "All" chosen. The switch keeps its state.
+    pub fn distance_tint_drawn(&self, ctx: &egui::Context, open: bool) -> bool {
+        self.distance_tab != 0 && open && !crate::ui::widgets::floater_minimized(ctx, LIGHTING_WINDOW)
+    }
+
     /// Drops "Reset"'s open question: the window that asked it is closed.
     pub fn forget_reset_question(&mut self) {
         self.confirm_reset = false;
@@ -535,150 +558,184 @@ impl EnvironmentUi {
 
     /// "Personal lighting": edits the local sky at once. Returns
     /// [`EnvAction::Shared`] when "Reset" is confirmed.
-    pub fn show_lighting(&mut self, ctx: &egui::Context, p: &Palette, eep: &mut EnvSelector, open: &mut bool) -> Option<EnvAction> {
+    pub fn show_lighting(
+        &mut self,
+        ctx: &egui::Context,
+        p: &Palette,
+        eep: &mut EnvSelector,
+        bands: &mut DistanceBands,
+        draw_distance: f32,
+        found: Option<(f32, f32)>,
+        open: &mut bool,
+    ) -> Option<EnvAction> {
         let mut out = None;
         let screen = ctx.content_rect();
         let pos = egui::pos2(screen.right() - 1150.0, screen.top() + 90.0);
-        Floater::new(
-            "personal_lighting",
+        let mut floater = Floater::new(
+            LIGHTING_WINDOW,
             aurora_i18n::tr!("ui-environment-personal-lighting"),
             pos,
             Vec2::new(400.0, 560.0),
         )
-        .fixed()
-        .help(aurora_i18n::tr!("ui-environment-adjusts-the-sky-for-your-view-only-other-people"))
-        .show(ctx, p, open, |ui| {
-            // first and without a local sky: it acts on whatever sky is shown
-            light_balance(ui, p, &mut self.balance, self.classic_sky);
-            widgets::divider(ui, p);
+        .help(aurora_i18n::tr!("ui-environment-adjusts-the-sky-for-your-view-only-other-people"));
+        // its body scrolls: a fixed window taller than the viewer swung
+        // between its own scroll bar and the floater's, frame by frame
+        floater.height_only = true;
+        // (builds before this one kept it as tall as all its rows)
+        floater.height_rule = 1;
+        floater.min_size = Vec2::new(400.0, 260.0);
+        floater.show(ctx, p, open, |ui| {
             // without a local sky the one shown is edited, and becomes the
-            // local one at the first change: opening the window does not
-            // leave the shared environment
+            // local one at the first change: the distances work without
+            // leaving the shared environment
             let (mut s, local) = edited_sky(eep);
             let before = s;
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
             ui.spacing_mut().slider_width = 160.0;
-            section(ui, p, aurora_i18n::tr!("ui-environment-sky"));
-            egui::Grid::new("personal_lighting_colors")
-                .num_columns(4)
-                .spacing(Vec2::new(8.0, 4.0))
+            crate::ui::scroll_area::ScrollArea::vertical()
+                .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    color(ui, p, aurora_i18n::tr!("common-ambient"), &mut s.ambient, SLIDER_SCALE_SUN_AMBIENT);
-                    color(
+                    // first, and outside the distances' choice: it acts on the
+                    // whole view, whatever sky is shown
+                    light_balance(ui, p, &mut self.balance, self.classic_sky);
+                    widgets::divider(ui, p);
+                    crate::ui::distance_bands::section(
                         ui,
                         p,
-                        aurora_i18n::tr!("ui-environment-sun"),
-                        &mut s.sunlight,
+                        bands,
+                        &mut self.distance_tab,
+                        &mut s,
                         SLIDER_SCALE_SUN_AMBIENT,
+                        draw_distance,
+                        found,
+                        self.director,
                     );
-                    ui.end_row();
-                    color(
+                    widgets::divider(ui, p);
+                    // (with "All" the whole window is the whole view)
+                    if self.distance_tab != 0 {
+                        section(ui, p, aurora_i18n::tr!("distance-bands-whole-view"));
+                    }
+                    egui::Grid::new("personal_lighting_colors")
+                        .num_columns(4)
+                        .spacing(Vec2::new(8.0, 4.0))
+                        .show(ui, |ui| {
+                            color(
+                                ui,
+                                p,
+                                aurora_i18n::tr!("ui-environment-blue-horizon"),
+                                &mut s.blue_horizon,
+                                SLIDER_SCALE_BLUE_HORIZON_DENSITY,
+                            );
+                            color(
+                                ui,
+                                p,
+                                aurora_i18n::tr!("ui-environment-blue-density"),
+                                &mut s.blue_density,
+                                SLIDER_SCALE_BLUE_HORIZON_DENSITY,
+                            );
+                            ui.end_row();
+                            color(ui, p, aurora_i18n::tr!("ui-environment-clouds"), &mut s.cloud_color, 1.0);
+                            ui.end_row();
+                        });
+                    slider(
                         ui,
                         p,
-                        aurora_i18n::tr!("ui-environment-blue-horizon"),
-                        &mut s.blue_horizon,
-                        SLIDER_SCALE_BLUE_HORIZON_DENSITY,
+                        aurora_i18n::tr!("ui-environment-haze-horizon"),
+                        &mut s.haze_horizon,
+                        0.0..=5.0,
                     );
-                    color(
+                    slider(
                         ui,
                         p,
-                        aurora_i18n::tr!("ui-environment-blue-density"),
-                        &mut s.blue_density,
-                        SLIDER_SCALE_BLUE_HORIZON_DENSITY,
+                        aurora_i18n::tr!("ui-environment-haze-density"),
+                        &mut s.haze_density,
+                        0.0..=5.0,
                     );
-                    ui.end_row();
-                    color(ui, p, aurora_i18n::tr!("ui-environment-clouds"), &mut s.cloud_color, 1.0);
-                    ui.end_row();
+                    slider(
+                        ui,
+                        p,
+                        aurora_i18n::tr!("ui-environment-cloud-coverage"),
+                        &mut s.cloud_shadow,
+                        0.0..=1.0,
+                    );
+                    slider(ui, p, aurora_i18n::tr!("ui-environment-cloud-size"), &mut s.cloud_scale, 0.01..=3.0);
+                    let mut ambiance = s.probe_ambiance;
+                    if slider(ui, p, aurora_i18n::tr!("ui-environment-probe-ambiance"), &mut ambiance, 0.0..=10.0)
+                        .on_hover_text(aurora_i18n::tr!(
+                            "ui-environment-intensity-of-indirect-environment-lighting-at-zero-hdr-scale"
+                        ))
+                        .changed()
+                    {
+                        // setReflectionProbeAmbiance: the sky is no longer "classic"
+                        s.probe_ambiance = ambiance;
+                        s.can_auto_adjust = false;
+                    }
+                    // updateGammaLabel
+                    let hdr = s.probe_ambiance != 0.0;
+                    let r = slider(
+                        ui,
+                        p,
+                        if hdr {
+                            aurora_i18n::tr!("ui-environment-hdr-scale")
+                        } else {
+                            aurora_i18n::tr!("common-brightness")
+                        },
+                        &mut s.gamma,
+                        0.0..=20.0,
+                    );
+                    if hdr {
+                        r.on_hover_text(aurora_i18n::tr!(
+                            "ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies"
+                        ));
+                    }
+                    section(ui, p, aurora_i18n::tr!("ui-environment-sun"));
+                    // floater_adjust_environment's sunbeacon / moonbeacon
+                    widgets::checkbox(ui, p, &mut self.beacons[0], aurora_i18n::tr!("ui-env-editor-sun-beacon"));
+                    let (mut az, mut el) = azimuth_elevation(s.sun_rotation);
+                    let a = slider(ui, p, aurora_i18n::tr!("ui-environment-azimuth"), &mut az, 0.0..=359.99).changed();
+                    let e = slider(ui, p, aurora_i18n::tr!("ui-environment-elevation"), &mut el, -90.0..=90.0).changed();
+                    if a || e {
+                        s.sun_rotation = rotation_from(az, el);
+                    }
+                    slider(ui, p, aurora_i18n::tr!("common-scale"), &mut s.sun_scale, 0.25..=20.0);
+                    // glow: 40..0.2 shown as 0..1.99 (size), focus scaled by -5
+                    let mut focus = s.glow.z / SLIDER_SCALE_GLOW_B;
+                    let mut size = 2.0 - s.glow.x / SLIDER_SCALE_GLOW_R;
+                    let f = slider(ui, p, aurora_i18n::tr!("ui-environment-glare-sharpness"), &mut focus, -2.0..=2.0).changed();
+                    let z = slider(ui, p, aurora_i18n::tr!("ui-environment-glow-size"), &mut size, 0.0..=1.99).changed();
+                    if f || z {
+                        s.glow = Vec3::new((2.0 - size) * SLIDER_SCALE_GLOW_R, 0.0, focus * SLIDER_SCALE_GLOW_B);
+                    }
+                    slider(
+                        ui,
+                        p,
+                        aurora_i18n::tr!("ui-environment-star-brightness"),
+                        &mut s.star_brightness,
+                        0.0..=500.0,
+                    );
+                    section(ui, p, aurora_i18n::tr!("ui-environment-moon"));
+                    widgets::checkbox(ui, p, &mut self.beacons[1], aurora_i18n::tr!("ui-env-editor-moon-beacon"));
+                    let (mut az, mut el) = azimuth_elevation(s.moon_rotation);
+                    let a = slider(ui, p, aurora_i18n::tr!("ui-environment-azimuth"), &mut az, 0.0..=359.99).changed();
+                    let e = slider(ui, p, aurora_i18n::tr!("ui-environment-elevation"), &mut el, -90.0..=90.0).changed();
+                    if a || e {
+                        s.moon_rotation = rotation_from(az, el);
+                    }
+                    widgets::divider(ui, p);
+                    slider(ui, p, aurora_i18n::tr!("distance-bands-rays"), &mut bands.rays_exposure, RAYS_RANGE)
+                        .on_hover_text(aurora_i18n::tr!("distance-bands-rays-help"));
+                    if let Some(night) = &mut self.night {
+                        night_sky_rows(ui, p, night);
+                    }
+                    ui.add_space(4.0);
+                    out = foot_reset(ui, p, &mut self.confirm_reset, &mut self.balance);
+                    // the distances' values go with it, their colors off, and
+                    // the window is back at "All" with their settings folded away
+                    if out.is_some() {
+                        bands.reset_values();
+                        self.distance_tab = 0;
+                    }
                 });
-            slider(
-                ui,
-                p,
-                aurora_i18n::tr!("ui-environment-haze-horizon"),
-                &mut s.haze_horizon,
-                0.0..=5.0,
-            );
-            slider(
-                ui,
-                p,
-                aurora_i18n::tr!("ui-environment-haze-density"),
-                &mut s.haze_density,
-                0.0..=5.0,
-            );
-            slider(
-                ui,
-                p,
-                aurora_i18n::tr!("ui-environment-cloud-coverage"),
-                &mut s.cloud_shadow,
-                0.0..=1.0,
-            );
-            slider(ui, p, aurora_i18n::tr!("ui-environment-cloud-size"), &mut s.cloud_scale, 0.01..=3.0);
-            let mut ambiance = s.probe_ambiance;
-            if slider(ui, p, aurora_i18n::tr!("ui-environment-probe-ambiance"), &mut ambiance, 0.0..=10.0)
-                .on_hover_text(aurora_i18n::tr!(
-                    "ui-environment-intensity-of-indirect-environment-lighting-at-zero-hdr-scale"
-                ))
-                .changed()
-            {
-                // setReflectionProbeAmbiance: the sky is no longer "classic"
-                s.probe_ambiance = ambiance;
-                s.can_auto_adjust = false;
-            }
-            // updateGammaLabel
-            let hdr = s.probe_ambiance != 0.0;
-            let r = slider(
-                ui,
-                p,
-                if hdr {
-                    aurora_i18n::tr!("ui-environment-hdr-scale")
-                } else {
-                    aurora_i18n::tr!("common-brightness")
-                },
-                &mut s.gamma,
-                0.0..=20.0,
-            );
-            if hdr {
-                r.on_hover_text(aurora_i18n::tr!(
-                    "ui-environment-intensity-of-lighting-effects-such-as-realistic-bright-skies"
-                ));
-            }
-            section(ui, p, aurora_i18n::tr!("ui-environment-sun"));
-            // floater_adjust_environment's sunbeacon / moonbeacon
-            widgets::checkbox(ui, p, &mut self.beacons[0], aurora_i18n::tr!("ui-env-editor-sun-beacon"));
-            let (mut az, mut el) = azimuth_elevation(s.sun_rotation);
-            let a = slider(ui, p, aurora_i18n::tr!("ui-environment-azimuth"), &mut az, 0.0..=359.99).changed();
-            let e = slider(ui, p, aurora_i18n::tr!("ui-environment-elevation"), &mut el, -90.0..=90.0).changed();
-            if a || e {
-                s.sun_rotation = rotation_from(az, el);
-            }
-            slider(ui, p, aurora_i18n::tr!("common-scale"), &mut s.sun_scale, 0.25..=20.0);
-            // glow: 40..0.2 shown as 0..1.99 (size), focus scaled by -5
-            let mut focus = s.glow.z / SLIDER_SCALE_GLOW_B;
-            let mut size = 2.0 - s.glow.x / SLIDER_SCALE_GLOW_R;
-            let f = slider(ui, p, aurora_i18n::tr!("ui-environment-glare-sharpness"), &mut focus, -2.0..=2.0).changed();
-            let z = slider(ui, p, aurora_i18n::tr!("ui-environment-glow-size"), &mut size, 0.0..=1.99).changed();
-            if f || z {
-                s.glow = Vec3::new((2.0 - size) * SLIDER_SCALE_GLOW_R, 0.0, focus * SLIDER_SCALE_GLOW_B);
-            }
-            slider(
-                ui,
-                p,
-                aurora_i18n::tr!("ui-environment-star-brightness"),
-                &mut s.star_brightness,
-                0.0..=500.0,
-            );
-            section(ui, p, aurora_i18n::tr!("ui-environment-moon"));
-            widgets::checkbox(ui, p, &mut self.beacons[1], aurora_i18n::tr!("ui-env-editor-moon-beacon"));
-            let (mut az, mut el) = azimuth_elevation(s.moon_rotation);
-            let a = slider(ui, p, aurora_i18n::tr!("ui-environment-azimuth"), &mut az, 0.0..=359.99).changed();
-            let e = slider(ui, p, aurora_i18n::tr!("ui-environment-elevation"), &mut el, -90.0..=90.0).changed();
-            if a || e {
-                s.moon_rotation = rotation_from(az, el);
-            }
-            if let Some(night) = &mut self.night {
-                night_sky_rows(ui, p, night);
-            }
-            ui.add_space(4.0);
-            out = foot_reset(ui, p, &mut self.confirm_reset, &mut self.balance);
             if !same_sky(&before, &s) {
                 write_sky(eep, local, s);
             }
@@ -691,6 +748,31 @@ impl EnvironmentUi {
         }
         out
     }
+}
+
+/// The sky "Personal lighting" shows, and whether it is the local one already.
+/// A photo light chosen (a photo window's, the Director's sun) is what the user
+/// sees: it is shown, and drawing it keeps nothing of it.
+fn edited_sky(eep: &EnvSelector) -> (SkyFrame, bool) {
+    if !eep.photo_choice().is_empty() {
+        return (eep.photo_sky(), false);
+    }
+    match eep.personal_sky() {
+        Some(sky) => (sky, true),
+        None => (eep.shown_sky(), false),
+    }
+}
+
+/// A change in the window: `sky` becomes the local sky (`local`: it is edited
+/// already), the light shown becoming the user's first.
+fn write_sky(eep: &mut EnvSelector, local: bool, sky: SkyFrame) {
+    if !local {
+        eep.capture_personal();
+    }
+    eep.edit_personal(|own| {
+        *own = sky;
+        true
+    });
 }
 
 /// Personal Lighting's night sky rows: the same place, latitude and
@@ -787,9 +869,10 @@ fn foot_reset(ui: &mut egui::Ui, p: &Palette, asked: &mut bool, gains: &mut [f32
             }
         } else {
             let hint = format!(
-                "{}\n{}",
+                "{}\n{}\n{}",
                 aurora_i18n::tr!("ui-environment-close-and-return-to-shared-environment"),
-                aurora_i18n::tr!("lighting-reset-also-balance")
+                aurora_i18n::tr!("lighting-reset-also-balance"),
+                aurora_i18n::tr!("distance-bands-reset-also")
             );
             if widgets::flat_button(ui, p, aurora_i18n::tr!("common-reset"))
                 .on_hover_text(hint)
@@ -849,6 +932,18 @@ pub(super) fn slider(ui: &mut egui::Ui, p: &Palette, label: &str, v: &mut f32, r
     slider_w(ui, p, label, v, range, 130.0)
 }
 
+/// [`slider`] whose typed value applies on Enter or on leaving the box, for a
+/// value that moves another one.
+pub(super) fn slider_on_commit(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    v: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+) -> egui::Response {
+    labelled_slider(ui, p, label, v, range, 130.0, false)
+}
+
 /// [`slider`] with a wider label column (the sky and water editors).
 pub(super) fn slider_w(
     ui: &mut egui::Ui,
@@ -857,6 +952,18 @@ pub(super) fn slider_w(
     v: &mut f32,
     range: std::ops::RangeInclusive<f32>,
     label_w: f32,
+) -> egui::Response {
+    labelled_slider(ui, p, label, v, range, label_w, true)
+}
+
+fn labelled_slider(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    label: &str,
+    v: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    label_w: f32,
+    live_typing: bool,
 ) -> egui::Response {
     ui.horizontal(|ui| {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(label_w, 18.0), egui::Sense::hover());
@@ -875,6 +982,7 @@ pub(super) fn slider_w(
                 .step_by(0.01)
                 .max_decimals(2)
                 .clamping(egui::SliderClamping::Edits)
+                .update_while_editing(live_typing)
                 .trailing_fill(true),
             widgets::TextPolicy::Decimal,
         ))
@@ -1290,35 +1398,70 @@ pub(crate) fn colour_names() -> [&'static str; 4] {
     ]
 }
 
-/// The sky "Personal lighting" shows, and whether it is the local one already.
-/// A photo light chosen (a photo window's, the Director's sun) is what the user
-/// sees: it is shown, and drawing it keeps nothing of it.
-fn edited_sky(eep: &EnvSelector) -> (SkyFrame, bool) {
-    if !eep.photo_choice().is_empty() {
-        return (eep.photo_sky(), false);
-    }
-    match eep.personal_sky() {
-        Some(sky) => (sky, true),
-        None => (eep.shown_sky(), false),
-    }
-}
-
-/// A change in the window: `sky` becomes the local sky (`local`: it is edited
-/// already), the light shown becoming the user's first.
-fn write_sky(eep: &mut EnvSelector, local: bool, sky: SkyFrame) {
-    if !local {
-        eep.capture_personal();
-    }
-    eep.edit_personal(|own| {
-        *own = sky;
-        true
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::ui::widgets::elide_tests::{Frames, painted};
+
+    /// The trial of 2026-12-29: the window grew past the viewer's height and
+    /// then swung, frame by frame, between two sizes and two contents with
+    /// nothing pressed.
+    #[test]
+    fn personal_lighting_holds_still_with_nothing_pressed() {
+        let p = crate::theme::Theme::default().palette();
+        let cases = [(1280.0, 720.0, 0.0), (1280.0, 720.0, 70.0), (2560.0, 1417.0, 70.0)];
+        // `older`: egui still holds the size of the window of an older build,
+        // which had no scroll area of its own and was as tall as its rows
+        for (width, height, bars, older) in cases.iter().flat_map(|c| [(c.0, c.1, c.2, false), (c.0, c.1, c.2, true)]) {
+            let ctx = egui::Context::default();
+            for _ in 0..if older { 4 } else { 0 } {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(2560.0, 1417.0))),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    Floater::new(LIGHTING_WINDOW, "Older", egui::pos2(100.0, 90.0), Vec2::new(400.0, 640.0))
+                        .fixed()
+                        .silent()
+                        .show(ui.ctx(), &p, &mut true, |ui| {
+                            ui.allocate_space(egui::vec2(380.0, 930.0));
+                        });
+                });
+                output.textures_delta.clear();
+            }
+            let mut eep = EnvSelector::default();
+            let mut window = EnvironmentUi::default();
+            let mut bands = DistanceBands::default();
+            let room = egui::Rect::from_min_max(egui::pos2(0.0, bars), egui::pos2(width, height - bars));
+            let mut seen = Vec::new();
+            for frame in 0..60 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, height))),
+                    time: Some(f64::from(frame) / 60.0),
+                    ..Default::default()
+                };
+                let mut output = ctx.run_ui(input, |ui| {
+                    crate::ui::layout::set_move_area(ui.ctx(), room);
+                    window.show_lighting(ui.ctx(), &p, &mut eep, &mut bands, 256.0, None, &mut true);
+                });
+                output.textures_delta.clear();
+                let rect = ctx.memory(|m| m.area_rect(egui::Id::unique(LIGHTING_WINDOW)));
+                seen.push(rect.expect("shown"));
+            }
+            // the first frames measure it
+            let settled = &seen[10..];
+            assert!(
+                settled.iter().all(|r| *r == settled[0]),
+                "{width} x {height}, bars {bars}, older {older}: {:?}",
+                settled.iter().map(|r| r.height()).collect::<Vec<_>>()
+            );
+            assert!(
+                settled[0].height() <= 560.5,
+                "{width} x {height}, bars {bars}, older {older}: {} tall",
+                settled[0].height()
+            );
+        }
+    }
 
     #[test]
     fn a_photos_light_is_shown_and_kept_only_at_a_change() {
@@ -1343,9 +1486,10 @@ mod tests {
         let ctx = egui::Context::default();
         let p = crate::theme::Theme::default().palette();
         let mut window = EnvironmentUi::default();
+        let mut bands = DistanceBands::default();
         for _ in 0..3 {
             let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-                window.show_lighting(ui.ctx(), &p, &mut eep, &mut true);
+                window.show_lighting(ui.ctx(), &p, &mut eep, &mut bands, 256.0, None, &mut true);
             });
             output.textures_delta.clear();
         }
@@ -1358,6 +1502,112 @@ mod tests {
         write_sky(&mut eep, local, sky);
         let kept = eep.personal_sky().expect("a change keeps the light");
         assert!((kept.gamma - 3.0).abs() < 1e-6 && kept.sun_rotation.abs_diff_eq(sun, 1e-6));
+    }
+
+    #[test]
+    fn a_confirmed_reset_leaves_the_distances_folded_away_at_all() {
+        let p = crate::theme::Theme::default().palette();
+        let ctx = egui::Context::default();
+        let mut eep = EnvSelector::default();
+        let mut window = EnvironmentUi::with_distance_tab(2);
+        let mut bands = DistanceBands {
+            show: true,
+            manual_edges: true,
+            ..DistanceBands::default()
+        };
+        bands.own[1].exposure = Some(-1.0);
+        let mut open = true;
+        let mut time = 0.0;
+        let mut frame = |window: &mut EnvironmentUi, bands: &mut DistanceBands, open: &mut bool, events: Vec<egui::Event>| {
+            time += 0.1;
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 900.0))),
+                time: Some(time),
+                events,
+                ..Default::default()
+            };
+            crate::ui::login::test_output(ctx.run_ui(input, |ui| {
+                window.show_lighting(ui.ctx(), &p, &mut eep, bands, 256.0, None, open);
+            }))
+        };
+        for _ in 0..4 {
+            frame(&mut window, &mut bands, &mut open, Vec::new());
+        }
+        // to the foot of the window, where the large Reset is
+        let over = ctx
+            .memory(|m| m.area_rect(egui::Id::unique(LIGHTING_WINDOW)))
+            .expect("shown")
+            .center();
+        frame(&mut window, &mut bands, &mut open, vec![egui::Event::PointerMoved(over)]);
+        let (reset, no, yes) = (
+            aurora_i18n::tr!("common-reset"),
+            aurora_i18n::tr!("common-no"),
+            aurora_i18n::tr!("common-yes"),
+        );
+        for label in [reset, no, reset, yes] {
+            // (the question adds lines below the fold)
+            frame(
+                &mut window,
+                &mut bands,
+                &mut open,
+                vec![egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -20000.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Default::default(),
+                }],
+            );
+            let mut out = frame(&mut window, &mut bands, &mut open, Vec::new());
+            for _ in 0..20 {
+                out = frame(&mut window, &mut bands, &mut open, Vec::new());
+            }
+            let pos = out
+                .shapes
+                .iter()
+                .filter_map(|s| text_rect(&s.shape, label))
+                .next_back()
+                .unwrap_or_else(|| panic!("no button {label}"))
+                .center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            frame(&mut window, &mut bands, &mut open, vec![egui::Event::PointerMoved(pos)]);
+            frame(&mut window, &mut bands, &mut open, vec![button(true)]);
+            frame(&mut window, &mut bands, &mut open, vec![button(false)]);
+            if label == no {
+                assert!(open && window.distance_tab == 2, "No closes nothing");
+                assert!(bands.show && bands.exposure_of(1) == -1.0, "No keeps the distances");
+            }
+        }
+        assert!(!open && bands.exposure_of(1) == 0.0, "the Reset was confirmed");
+        assert!(!bands.show && !bands.active(), "the distances' colours are off");
+        assert!(bands.manual_edges);
+        // opened again: "All", with no distance's settings
+        open = true;
+        frame(&mut window, &mut bands, &mut open, Vec::new());
+        assert_eq!(window.distance_tab, 0);
+        assert!(!window.distance_tint_drawn(&ctx, true));
+        // after a restart: neither is saved
+        let saved: DistanceBands = serde_json::from_str(&serde_json::to_string(&bands).expect("written")).expect("read");
+        assert!(!saved.show);
+        assert_eq!(EnvironmentUi::default().distance_tab, 0);
+    }
+
+    #[test]
+    fn the_distances_colour_the_view_only_while_their_window_is_up() {
+        let ctx = egui::Context::default();
+        let lighting = EnvironmentUi::with_distance_tab(2);
+        assert!(lighting.distance_tint_drawn(&ctx, true));
+        assert!(!lighting.distance_tint_drawn(&ctx, false), "closed");
+        crate::ui::widgets::minimize_floater(&ctx, LIGHTING_WINDOW);
+        assert!(!lighting.distance_tint_drawn(&ctx, true), "minimized");
+        crate::ui::widgets::unminimize_floater(&ctx, LIGHTING_WINDOW);
+        assert!(lighting.distance_tint_drawn(&ctx, true), "expanded again");
+        assert!(!EnvironmentUi::with_distance_tab(0).distance_tint_drawn(&ctx, true), "All");
     }
 
     #[test]
@@ -1410,16 +1660,17 @@ mod tests {
         }
     }
 
+    fn text_rect(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
+        match shape {
+            egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text_rect(s, label)),
+            _ => None,
+        }
+    }
+
     /// Clicks the `label` row of an open sky list showing `shown`: what the
     /// list returns.
     fn click_in_open_list(shown: Shown, shared_pickable: bool, label: &str) -> Option<ListPick> {
-        fn text_rect(shape: &egui::Shape, label: &str) -> Option<egui::Rect> {
-            match shape {
-                egui::Shape::Text(t) if t.galley.text() == label => Some(egui::Rect::from_min_size(t.pos, t.galley.size())),
-                egui::Shape::Vec(shapes) => shapes.iter().find_map(|s| text_rect(s, label)),
-                _ => None,
-            }
-        }
         let theme = crate::theme::Theme::default();
         let p = theme.palette();
         let catalog = SettingsCatalog {

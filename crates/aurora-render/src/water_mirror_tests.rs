@@ -71,10 +71,19 @@ fn a_waves_ray_finds_what_it_truly_meets_on_gpu() {
     let env = shader.replace("\r\n", "\n");
     let start = env.find("fn water_mirror(").expect("water_mirror");
     let end = start + env[start..].find("\n}\n").expect("the end of water_mirror") + 3;
+    // the picture's own sky has Far's distance band, so has the sky given
+    // where the picture hides it
+    const BAND: &str = " * select(vec3<f32>(1.0), frame.band_far.rgb, bands_on())";
+    assert!(
+        env[start..end].contains(&format!("return sky_color(dir){BAND};")),
+        "the far sky in the water"
+    );
     let body = env[start..end]
         .replace("textureDimensions(water_refl_depth)", "SIZE")
         .replace("textureLoad(water_refl_depth, ", "picture_depth(")
-        .replace("textureSampleLevel(water_refl_tex, lin_clamp, ", "picture_colour(");
+        .replace("textureSampleLevel(water_refl_tex, lin_clamp, ", "picture_colour(")
+        // (bands off here: the plain sky)
+        .replace(BAND, "");
     assert!(
         !body.contains("water_refl_"),
         "a read of the picture the test does not stand in for"

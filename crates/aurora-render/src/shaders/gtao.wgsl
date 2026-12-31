@@ -114,6 +114,12 @@ struct GtaoParams {
     // and `context.x` 1 when the samples past it read `photo_context`
     photo: vec4<f32>,
     context: vec4<f32>,
+    // Distance bands, as the main view has them (common.wgsl `band_gain`):
+    // the edges, and the Near, Mid and Far gains, w of `band_mid` 0 when off
+    band_edges: vec4<f32>,
+    band_near: vec4<f32>,
+    band_mid: vec4<f32>,
+    band_far: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> g: GtaoParams;
@@ -619,6 +625,44 @@ fn sectors_between(t0: f32, t1: f32) -> u32 {
     return ones << lo;
 }
 
+// What a pixel `c` was before a distance's `gain`: c / gain. Lamps and glow
+// never took the gain, so no more than the brightest the sun and sky light a
+// surface (`ceiling`), unless the pixel is seen brighter than that.
+fn band_lit(c: vec3<f32>, gain: vec3<f32>, ceiling: f32) -> vec3<f32> {
+    let lit = c / max(gain, vec3<f32>(1.0 / 4096.0));
+    let y = dot(lit, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let seen = dot(c, vec3<f32>(0.2126, 0.7152, 0.0722));
+    let most = max(seen, ceiling);
+    if (y <= most) {
+        return lit;
+    }
+    // (from the seen colour toward the divided one: a lamp-lit pixel never
+    // took the tint, and keeps its hue)
+    return mix(c, lit, (most - seen) / (y - seen));
+}
+
+// The lit colour of a frame before already has the distance bands
+// (common.wgsl `band_split`), and the surface this light falls on takes its
+// own: what is read is divided by the band of where it was shown, `d` metres
+// from the camera, or the bands would count twice and feed on themselves.
+fn unband(light: vec3<f32>, d: f32) -> vec3<f32> {
+    if (g.band_mid.w < 0.5) {
+        return light;
+    }
+    let e = g.band_edges;
+    let w = vec2<f32>(smoothstep(e.x, e.y, d), smoothstep(e.z, e.w, d));
+    let gain = mix(mix(g.band_near.rgb, g.band_mid.rgb, w.x), g.band_far.rgb, w.y);
+    var own = light;
+    // Show bands: what is read was tinted (common.wgsl `band_shown`), and
+    // the tint is no light
+    if (g.band_mid.w > 1.5) {
+        let tint = mix(vec3<f32>(1.0, 0.32, 0.01), vec3<f32>(0.03, 0.21, 1.0), w.y);
+        let k = 0.4 * max(w.x, w.y);
+        own = max(light - tint * k, vec3<f32>(0.0)) / (1.0 - k);
+    }
+    return band_lit(own, gain, g.band_near.w);
+}
+
 // The lit colour of the previous frame where the view-space point `p` was.
 fn previous_radiance(p: vec3<f32>) -> vec4<f32> {
     let clip = g.reproj * vec4<f32>(p, 1.0);
@@ -631,7 +675,7 @@ fn previous_radiance(p: vec3<f32>) -> vec4<f32> {
     }
     let size = vec2<f32>(textureDimensions(scene_tex));
     let c = vec2<i32>(clamp((vec2<f32>(ndc.x, -ndc.y) * 0.5 + vec2<f32>(0.5)) * size, vec2<f32>(0.0), size - vec2<f32>(1.0)));
-    let l = textureLoad(scene_tex, c, 0).rgb;
+    let l = unband(textureLoad(scene_tex, c, 0).rgb, length(p));
     // (no light from an unlit or broken texel)
     return vec4<f32>(clamp(l, vec3<f32>(0.0), vec3<f32>(16.0)), 1.0);
 }

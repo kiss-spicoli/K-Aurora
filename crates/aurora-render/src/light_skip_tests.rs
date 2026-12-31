@@ -50,6 +50,7 @@ var<private> lamps_share: vec3<f32> = vec3<f32>(1.0);
 var<private> sun_glass: vec3<f32> = vec3<f32>(1.0);
 var<private> shade_pbr_local: vec3<f32> = vec3<f32>(0.0);
 var<private> lamps_taken: vec3<f32> = vec3<f32>(0.0);
+var<private> lamps_left: f32 = 1.0;
 var<private> classic_mode: bool = true;
 var<private> lookups: u32 = 0u;
 var<private> sky_reads: u32 = 0u;
@@ -116,9 +117,15 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
     // an ambiance, and no reflection probe unless asked for: the sky's
     // reflection, which the sun's shadow dims
     return ProbePair(vec4<f32>(0.2, 0.3, 0.4, 1.0), select(vec4<f32>(0.0), vec4<f32>(0.6, 0.5, 0.4, 1.0), reflection_probe),
-                     vec3<f32>(0.1));
+                     vec3<f32>(0.1), vec3<f32>(0.6, 0.5, 0.4));
 }
 fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> { return vec4<f32>(0.0); }
+fn band_sky_reflected(surface: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
+// no distance has a light of its own
+var<private> band_indirect: vec3<f32> = vec3<f32>(1.0);
+fn band_sun_gain(world_pos: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
+fn band_ambient_gain(world_pos: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
+fn ll_banded(a: LLAtmos, world_pos: vec3<f32>) -> LLAtmos { return a; }
 // a normal `angle` away from the sun's direction
 fn normal_at(angle: f32) -> vec3<f32> {
     let sun = normalize(frame.sun_dir.xyz);

@@ -82,7 +82,42 @@ struct Params {
     // z: 1 when `shown_ao` holds the view's occlusion, w: 1 when
     // `shown_light` holds its traced indirect light.
     indirect: vec4<f32>,
+    // Distance bands, as the main view has them (common.wgsl `band_gain`):
+    // the edges, and the Near, Mid and Far gains, w of `band_mid` 0 when
+    // they are off. A hit the view does not show takes the band of where it
+    // stands (`hit_band`), measured from `camera`.
+    band_edges: vec4<f32>,
+    band_near: vec4<f32>,
+    band_mid: vec4<f32>,
+    band_far: vec4<f32>,
+    // Sun [0..3] and received indirect light [3..6] by distance, Near, Mid,
+    // Far (common.wgsl `frame.band_light`); [0].w 0: neither differs.
+    band_light: array<vec4<f32>, 6>,
 };
+// The hit's light as the view has it at the distance of `p` (common.wgsl
+// `frame.band_light`): the sun and the sky's ambient of that distance.
+fn hit_light_at(p: vec3<f32>) -> HitLight {
+    var lit = params.lit;
+    if (params.band_light[0].w > 0.5) {
+        let sun = hit_band_light(0u, p);
+        let amb = hit_band_light(3u, p);
+        lit.sun_color = vec4<f32>(lit.sun_color.rgb * sun, lit.sun_color.w);
+        lit.sunlit = vec4<f32>(lit.sunlit.rgb * pow(sun, vec3<f32>(1.0 / 2.2)), lit.sunlit.w);
+        lit.amblit = vec4<f32>(lit.amblit.rgb * pow(amb, vec3<f32>(1.0 / 2.2)), lit.amblit.w);
+    }
+    return lit;
+}
+
+fn hit_band_light(first: u32, p: vec3<f32>) -> vec3<f32> {
+    if (params.band_light[0].w < 0.5) {
+        return vec3<f32>(1.0);
+    }
+    let e = params.band_edges;
+    let d = distance(p, params.camera.xyz);
+    return mix(mix(params.band_light[first].rgb, params.band_light[first + 1u].rgb, smoothstep(e.x, e.y, d)),
+               params.band_light[first + 2u].rgb, smoothstep(e.z, e.w, d));
+}
+
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var depth_tex: texture_depth_2d;
@@ -224,7 +259,25 @@ fn seen(p: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
 struct Sent {
     body: vec3<f32>,
     mirror: vec3<f32>,
+    // the point lights' share of `body`, which the distance bands leave
+    lamps: vec3<f32>,
 };
+
+// The distance band of a hit (common.wgsl `band_gain`, from the main view's
+// camera): what a reflection shows takes the light of where it stands, as
+// the view shows it there, not the mirror's.
+fn hit_band(p: vec3<f32>) -> vec3<f32> {
+    if (params.band_mid.w < 0.5) {
+        return vec3<f32>(1.0);
+    }
+    let d = distance(p, params.camera.xyz);
+    let e = params.band_edges;
+    let w = vec2<f32>(smoothstep(e.x, e.y, d), smoothstep(e.z, e.w, d));
+    return mix(mix(params.band_near.rgb, params.band_mid.rgb, w.x), params.band_far.rgb, w.y);
+}
+
+// The point lights' share of the last `hit_color`, with the bands on.
+var<private> hit_lamps: vec3<f32> = vec3<f32>(0.0);
 
 // The hits of a ray: a mirror met off the screen sends it on once.
 const BOUNCES: u32 = 2u;
@@ -453,14 +506,42 @@ fn hit_color(s: Surface, base: vec3<f32>, metallic: f32, pbr: bool, material: f3
     }
     let open = sky_reach(params.lit, sky) * occlusion;
     let direct = hit_direct(params.lit, s, hit, offset, params.mode.x, params.mode.y > 0.5, lamps);
-    let ambient = ambient_at(params.lit, hit, s.normal);
-    var around = bounce * (occlusion * bounced_share(params.lit));
+    // the received indirect light and the sun as they are at the hit's distance
+    let gain = hit_band_light(3u, hit);
+    let lit = hit_light_at(hit);
+    var ambient = ambient_at(params.lit, hit, s.normal);
+    ambient.rgb *= gain;
+    ambient.lit *= gain;
+    var around = bounce * (occlusion * bounced_share(params.lit)) * gain;
     if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {
-        let lit = ambient.lit * open;
-        around = larger_of(lit, around, base) - lit;
+        let probe_lit = ambient.lit * open;
+        around = larger_of(probe_lit, around, base) - probe_lit;
     }
-    return hit_diffuse(params.lit, base, metallic, pbr, s.normal, -normalize(ray), direct,
-                       ambient.rgb * open, open, around);
+    let full = hit_diffuse(lit, base, metallic, pbr, s.normal, -normalize(ray), direct,
+                           ambient.rgb * open, open, around);
+    hit_lamps = vec3<f32>(0.0);
+    if (params.band_mid.w > 0.5) {
+        hit_lamps = hit_lamp_part(lit, base, metallic, pbr, s.normal, -normalize(ray), direct,
+                                  ambient.rgb * open, open, around, full);
+    }
+    return full;
+}
+
+// What the lamps give of a hit's light `full`, which the band's gain leaves
+// as it is (`band_split`). A light below zero takes the same share of it as
+// of the rest: the parts are told apart before that share is taken.
+fn hit_lamp_part(lit: HitLight, base: vec3<f32>, metallic: f32, pbr: bool, n: vec3<f32>, v: vec3<f32>, d: Direct,
+                 ambient: vec3<f32>, open: f32, around: vec3<f32>, full: vec3<f32>) -> vec3<f32> {
+    var plain = d;
+    plain.taken = 0.0;
+    var unlit = plain;
+    unlit.lamps = vec3<f32>(0.0);
+    let rest = hit_diffuse(lit, base, metallic, pbr, n, v, unlit, ambient, open, around);
+    if (!(d.taken > 0.0)) {
+        return full - rest;
+    }
+    let whole = hit_diffuse(lit, base, metallic, pbr, n, v, plain, ambient, open, around);
+    return (whole - rest) * (dot(full, LUMA) / max(dot(whole, LUMA), 1e-6));
 }
 
 // A fullbright face sends its colour, unlit (object.wgsl `fs_main`); the
@@ -488,10 +569,12 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
     let lamps = Lamps(u32(params.mode.z), params.mode.w > 0.5, -1.0);
     if ((flags & FLAG_FULLBRIGHT) != 0u) {
         var shown = (bare + glow) * (1.0 - snow);
+        var shown_lamps = vec3<f32>(0.0);
         if (snow > 0.0) {
             shown += snow * hit_color(s, snow_hit_albedo(params.lit), 0.0, false, 1.0, hit, dir * t, offset, lamps, shown_there);
+            shown_lamps = snow * hit_lamps;
         }
-        return Sent(shown, vec3<f32>(0.0));
+        return Sent(shown, vec3<f32>(0.0), shown_lamps);
     }
     // (softenLightF's final scale, on a classic sky: common.wgsl
     // `ll_final_scale`)
@@ -504,8 +587,10 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         let metallic = orm.z * (1.0 - snow);
         // (a metal has no diffuse: no light to find for it)
         var diffuse = vec3<f32>(0.0);
+        var diffuse_lamps = vec3<f32>(0.0);
         if (metallic < 0.999) {
             diffuse = hit_color(s, base, metallic, true, occlusion, hit, dir * t, offset, lamps, shown_there);
+            diffuse_lamps = hit_lamps;
         }
         let f0 = mix(vec3<f32>(0.04), base, metallic);
         let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * occlusion;
@@ -513,9 +598,10 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         // Light balance's reflection gain on what the hit mirrors itself
         let gain = params.lit.clouds.z;
         let blurred = fresnel * (1.0 - sharp) * gain * mirrored_at(params.lit, hit, reflect(dir, s.normal), roughness);
-        return Sent(diffuse + blurred + glow_lit, fresnel * sharp * gain);
+        return Sent(diffuse + blurred + glow_lit, fresnel * sharp * gain, diffuse_lamps);
     }
     var lit = hit_color(s, base, 0.0, false, 1.0, hit, dir * t, offset, lamps, shown_there);
+    var lit_lamps = hit_lamps;
     var mirror = vec3<f32>(0.0);
     if ((flags & FLAG_LEGACY_MAT) != 0u && snow < 1.0) {
         let m = legacy_mirror(s.record, grazing, lit);
@@ -526,9 +612,11 @@ fn hit_sent(s: Surface, hit: vec3<f32>, dir: vec3<f32>, t: f32, lod: f32, offset
         // more of it, as object.wgsl `legacy_light`)
         let each = select(vec3<f32>(min(gain, 1.0)), vec3<f32>(gain), m.xyz > vec3<f32>(0.0));
         mirror = m.xyz * (1.0 - snow) * each;
-        lit *= mix(mix(1.0, m.w, min(gain, 1.0)), 1.0, snow);
+        let left = mix(mix(1.0, m.w, min(gain, 1.0)), 1.0, snow);
+        lit *= left;
+        lit_lamps *= left;
     }
-    return Sent(lit + glow_lit, mirror);
+    return Sent(lit + glow_lit, mirror, lit_lamps);
 }
 
 // The smooth normal of the surface at `pixel` for this pass, or `flat`, the
@@ -680,7 +768,8 @@ fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32, pixel: v
             if (bounce == 0u) {
                 return vec4<f32>(0.0);
             }
-            color += worth * sky_along(params.lit, dir);
+            // (the sky is always Far)
+            color += worth * sky_along(params.lit, dir) * hit_band(dir * 1e7 + params.camera.xyz);
             break;
         }
         let hit = origin + dir * t;
@@ -710,6 +799,10 @@ fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32, pixel: v
             }
         }
         let sent = hit_sent(s, hit, dir, t, log2(1.0 + along), offset, snow, shown_there);
+        // the band of where the hit stands, its point lights left as they
+        // are (common.wgsl `band_split`)
+        let band = hit_band(hit);
+        let body = (sent.body - sent.lamps) * band + sent.lamps;
         worth *= 1.0 - on_screen.a;
         // behind the haze between the eye and the hit, as the scene copy's
         // colour is: what the hit sends and what it mirrors (an opaque
@@ -717,16 +810,19 @@ fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32, pixel: v
         // `fs_main`)
         let fullbright = (record_vec(s.record, RECORD_FLAGS).x & FLAG_FULLBRIGHT) != 0u;
         if (fullbright && params.lit.sunlit.w > 0.5) {
-            color += worth * sent.body;
+            color += worth * body;
         } else {
-            let clear = hit_hazed(params.lit, vec3<f32>(1.0), hit - params.camera.xyz) - hit_hazed(params.lit, vec3<f32>(0.0), hit - params.camera.xyz);
-            color += worth * hit_hazed(params.lit, sent.body, hit - params.camera.xyz);
+            let haze = hit_hazed(params.lit, vec3<f32>(0.0), hit - params.camera.xyz);
+            let clear = hit_hazed(params.lit, vec3<f32>(1.0), hit - params.camera.xyz) - haze;
+            // the haze takes the band of what lies behind it, as the view's
+            // (common.wgsl `band_haze`)
+            color += worth * (hit_hazed(params.lit, body, hit - params.camera.xyz) + (band - vec3<f32>(1.0)) * max(haze, vec3<f32>(0.0)));
             worth *= clear;
         }
         worth *= sent.mirror;
         let onward = reflect(dir, s.normal);
         if (bounce + 1u == bounces || max(max(abs(worth.r), abs(worth.g)), abs(worth.b)) < MIRROR_MIN) {
-            color += worth * mirrored_at(params.lit, hit, onward, 0.0);
+            color += worth * mirrored_at(params.lit, hit, onward, 0.0) * band;
             break;
         }
         origin = hit + s.normal * offset;
@@ -996,7 +1092,11 @@ fn cs_reflect(@builtin(global_invocation_id) id: vec3<u32>) {
         // not. Here it brings that image itself, to be averaged with the
         // hits of the frames before.
         if (now.a <= 0.0 && frames > 1.0) {
+            // (in the bands of what it shows, as the hits are)
+            probe_bands = ProbeBands(params.camera, params.band_edges,
+                vec4<f32>(params.band_near.rgb, params.band_mid.w), params.band_mid, params.band_far);
             now = vec4<f32>(mirrored_at(params.lit, world, r, 0.0), 1.0);
+            probe_bands = ProbeBands();
         }
         let kept = mirror_kept(back);
         if (now.a > 0.0 && kept.a > 0.0) {

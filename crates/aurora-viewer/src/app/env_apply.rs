@@ -227,10 +227,20 @@ impl App {
         let s = &self.settings;
         let balance = [s.sun_gain, s.ambient_gain, s.reflection_gain];
         self.env_ui.balance = balance;
+        self.env_ui.director = self.panels.director;
         self.env_ui.classic_sky = !self.options_ui.sky_tone_mapped;
         // (the sky is captured as the local one at the first change of it,
-        // not on opening)
-        let reset = self.env_ui.show_lighting(ctx, p, &mut self.world.eep, &mut open);
+        // not on opening: the distances' values alone stay with the shared
+        // environment)
+        let draw_distance = self.settings.own_draw_distance();
+        let found = self.band_finder.edges();
+        let demo = self.demo_bands.is_some();
+        let bands = self.demo_bands.as_mut().unwrap_or(&mut self.settings.distance_bands);
+        let before = *bands;
+        let reset = self
+            .env_ui
+            .show_lighting(ctx, p, &mut self.world.eep, bands, draw_distance, found, &mut open);
+        self.lighting_unsaved |= !demo && *bands != before;
         if self.env_ui.balance != balance {
             let s = &mut self.settings;
             [s.sun_gain, s.ambient_gain, s.reflection_gain] = self.env_ui.balance;

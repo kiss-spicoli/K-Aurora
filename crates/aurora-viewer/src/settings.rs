@@ -2179,6 +2179,9 @@ pub struct Settings {
     /// from 64 up draws the same lights here. 8 in Potato, as the Legacy
     /// Viewer's Low.
     pub local_light_count: u32,
+    /// Distance bands (`world::distance_bands`): the environment's light by
+    /// distance from the camera. Off by default.
+    pub distance_bands: crate::world::distance_bands::DistanceBands,
     /// Maximum simultaneous projector shadows, independent of local-light count.
     pub projector_shadow_limit: u8,
     /// Screen-space contact shadows of the sun or the moon, beyond the
@@ -3584,6 +3587,7 @@ impl Default for Settings {
             projector_shadows: true,
             others_attached_lights: true,
             local_light_count: crate::scene::lights::MAX_LIGHTS as u32,
+            distance_bands: Default::default(),
             projector_shadow_limit: 2,
             contact_shadows: false,
             soft_shadows: false,
@@ -5162,6 +5166,21 @@ impl Settings {
             }
             None => own,
         }
+    }
+
+    /// The draw distance the user chose, whatever a photo's quality, the
+    /// steps after a teleport or Autotune hold the live one at.
+    pub(crate) fn own_draw_distance(&self) -> f32 {
+        let mut distance = self
+            .photo_held
+            .as_ref()
+            .map_or(self.draw_distance, |held| held.user_values(self).0.draw_distance);
+        if let Some(steps) = self.draw_stepping
+            && distance == steps.step
+        {
+            distance = steps.user;
+        }
+        self.autotune_hold.map_or(distance, |hold| hold.own_draw_distance(distance))
     }
 
     /// The values the viewer holds for a while (a photo's quality, the draw

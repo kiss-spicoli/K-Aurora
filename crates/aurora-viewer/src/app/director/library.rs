@@ -83,6 +83,11 @@ impl Default for DirectorLibrary {
 }
 
 impl DirectorLibrary {
+    /// A thumbnail is still to be asked of the renderer.
+    pub(in crate::app) fn thumbnail_wanted(&self) -> bool {
+        self.thumb_request.is_some()
+    }
+
     /// What is listed belongs to an account that leaves: read again for the
     /// next one. Its montage goes too, as its shots are saved tracks.
     pub(super) fn forget_lists(&mut self) {

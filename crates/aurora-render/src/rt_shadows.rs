@@ -4058,6 +4058,10 @@ struct GiU {
     prev_clip_from_clip: [[f32; 4]; 4],
     jitter_back: [f32; 4],
     fibers: [[f32; 4]; FIBER_SLOTS],
+    /// `TraceLight::unband`.
+    bands: [[f32; 4]; 4],
+    /// `TraceLight::band_light`.
+    band_light: [[f32; 4]; 6],
 }
 
 /// Last frame's clip position of what this frame draws at a clip position
@@ -4348,6 +4352,11 @@ struct ReflectU {
     changed: [[f32; 4]; crate::rt_light_changes::MAX_CHANGES],
     changes: [f32; 4],
     indirect: [f32; 4],
+    /// The distance bands' edges and Near, Mid and Far gains
+    /// (`TraceLight::bands`).
+    bands: [[f32; 4]; 4],
+    /// `TraceLight::band_light`.
+    band_light: [[f32; 4]; 6],
 }
 
 /// Last frame's projection as a traced pass reads its history through it
@@ -4435,6 +4444,16 @@ pub(crate) struct TraceLight<'a> {
     /// and the weather's memory they read it from (shaders/rt_snow.wgsl).
     pub snow: crate::rt_hit_light::SnowRows,
     pub snow_memory: &'a wgpu::TextureView,
+    /// The main view's distance bands, for the reflected hits it does not
+    /// show (rt_reflect.wgsl `hit_band`): the edges, then the Near, Mid
+    /// and Far gains, w of Mid 0 when they are off.
+    pub bands: [[f32; 4]; 4],
+    /// `bands` as the indirect light takes them out of the frame before
+    /// (types.rs `DistanceBands::unband_uniform`).
+    pub unband: [[f32; 4]; 4],
+    /// The sun's and the indirect light's gains by distance, at the hits
+    /// (common.wgsl `frame.band_light` [0..6]).
+    pub band_light: [[f32; 4]; 6],
 }
 
 impl TraceLight<'_> {
@@ -6178,6 +6197,8 @@ pub(crate) fn put(
 /// The view's last lit frame, kept through a photo for the hits of its
 /// indirect light and of the view's next frame (`RtShadows::hold_screen`).
 struct HeldScreen {
+    /// The view carries Show bands' tint.
+    tinted: bool,
     view: wgpu::TextureView,
     /// The depth it was drawn with: what it shows of a hit is told by it,
     /// the same in every tile of a photo.
@@ -9066,12 +9087,13 @@ impl RtShadows {
     /// counts (its tiles and faces follow one another with no frame of the
     /// view between them); nothing is kept unless the indirect light was
     /// traced into `t` last frame, which is when that view is known.
-    pub(crate) fn hold_screen(&mut self, t: &Targets, scene_copy: &wgpu::TextureView, depth: &wgpu::TextureView) {
+    pub(crate) fn hold_screen(&mut self, t: &Targets, scene_copy: &wgpu::TextureView, depth: &wgpu::TextureView, tinted: bool) {
         if let Some(g) = self.gi.as_mut()
             && g.screen.is_none()
             && g.history_for == Some(t.serial)
         {
             g.screen = Some(HeldScreen {
+                tinted,
                 view: scene_copy.clone(),
                 depth: depth.clone(),
                 clip_from_world: g.prev_clip_from_world,
@@ -9206,6 +9228,10 @@ impl RtShadows {
             (None, true) => (scene_copy, None, g.prev_clip_from_world, None),
             (_, false) => (scene_copy, None, g.prev_clip_from_world, Some(t.size)),
         };
+        let unband = match (&g.screen, round.still() || !valid) {
+            (Some(s), true) => crate::gtao::bands_read(light.unband, s.tinted),
+            _ => light.unband,
+        };
         let history_frames = gi_history_frames(g.frame_seconds);
         let changed = g.changes.update(
             point_lights,
@@ -9220,6 +9246,8 @@ impl RtShadows {
             fibers.copy_from_slice(&self.fibers);
         }
         let u = GiU {
+            bands: unband,
+            band_light: light.band_light,
             clip_from_world: light.clip_from_world.to_cols_array_2d(),
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
             prev_clip_from_world: g.prev_clip_from_world.to_cols_array_2d(),
@@ -9711,6 +9739,8 @@ impl RtShadows {
                 if ao.is_some() { 1.0 } else { 0.0 },
                 if shown_light.is_some() { 1.0 } else { 0.0 },
             ],
+            bands: light.bands,
+            band_light: light.band_light,
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {
@@ -11698,11 +11728,12 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert!(reflect.contains("var sky = gi_sky_share(r);"));
         assert!(reflect.contains("let open = sky_reach(params.lit, sky) * occlusion;"));
         assert!(reflect.contains("let ambient = ambient_at(params.lit, hit, s.normal);"));
-        assert!(reflect.contains("ambient.rgb * open, open, around);"));
+        assert!(reflect.contains("ambient.rgb * open * gain, open, around);"));
         // the lamps' light once: the larger of the probes' and the traced,
         // by the view's own rule and switch
         assert!(reflect.contains("if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {"));
-        assert!(reflect.contains("around = larger_of(lit, around, base) - lit;"));
+        assert!(reflect.contains("around = larger_of(probe_lit, around, base) - probe_lit;"));
+        assert!(reflect.contains("let probe_lit = ambient.lit * open;"));
         let probes = norm(RT_PROBES)
             .replace("dot(base, LUMA)", "grey_of(base)")
             .replace("dot(p * sent, LUMA)", "grey_of(p * sent)")
