@@ -120,6 +120,23 @@ impl World {
         pieces
     }
 
+    /// The "Me" pieces dressing reckons with: those of `me_pieces` and those
+    /// whose item is gone. One gone that the stand-in wears stays on it, like
+    /// one in the Trash, and one it does not wear is named.
+    fn me_pieces_to_dress(&self, outfit: Uuid) -> Vec<Uuid> {
+        let (inv, points) = (&self.inventory, self.outfit_attachment_points());
+        let mut pieces = Vec::new();
+        for id in inv.folders.get(&outfit).map_or(&[][..], |f| &f.items) {
+            if let Some(item) = inv.items.get(id).and_then(|link| outfit::linked_object(inv, link))
+                && !self.is_hud_item_at(item, &points)
+                && !pieces.contains(&item)
+            {
+                pieces.push(item);
+            }
+        }
+        pieces
+    }
+
     /// The "Me" outfits all of whose attachments are among `worn`: those
     /// worn with their HUDs, or else those worn but for HUDs.
     fn me_fits(&self, worn: &[Uuid]) -> Vec<Uuid> {
@@ -470,7 +487,7 @@ impl World {
         let listed = outfit::current_outfit_objects(&self.inventory).ok_or(Refusal::ListUnread)?;
         let its = self.standin_worn_items(number);
         let ours = self.outfit_attachment_items();
-        let keep = self.me_pieces(me);
+        let keep = self.me_pieces_to_dress(me);
         let me_missing: Vec<Uuid> = keep
             .iter()
             .copied()
@@ -559,7 +576,7 @@ impl World {
         let index = self.standins.position_of(number).ok_or(Refusal::NoSuchStandIn)?;
         let old = self.standins.list[index].outfit.clone().ok_or(Refusal::OutfitLoading)?;
         let ours = self.capture_outfit(old.generation + 1).ok_or(Refusal::NotReady)?;
-        let keep = outfit::cof_objects(&self.inventory, me).into_iter().collect();
+        let keep = self.me_pieces_to_dress(me).into_iter().collect();
         let parts = old.parts.dressed_with(&keep, &ours.parts);
         if !parts.is_sound() {
             return Err(Refusal::TooMuch);
@@ -866,7 +883,7 @@ impl World {
             return Err(Refusal::NotKept);
         }
         let its = old.parts.worn_items();
-        let keep = self.me_pieces(me);
+        let keep = self.me_pieces_to_dress(me);
         let mut add = Vec::new();
         let (mut lacking, mut unreadable) = (false, Vec::new());
         for item in &contents.objects {
@@ -1079,6 +1096,68 @@ mod tests {
         take_off(&mut w, SCARF);
         assert_eq!(w.dress_standin_in(n, plain, &[], &store), Ok(None));
         assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM), Uuid::from_u128(NEW_HEAD)]);
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    /// The thing of `item` no longer exists: the server has answered so.
+    fn gone(w: &mut World, item: u128) {
+        let id = Uuid::from_u128(item);
+        w.inventory.items.remove(&id);
+        w.inventory.items_missing(vec![id]);
+    }
+
+    /// Add to the outfit a head, its link named as the thing was.
+    fn link_head(w: &mut World, outfit: Uuid) {
+        link_piece(w, outfit, NEW_HEAD, 2);
+        let link = Uuid::from_u128(NEW_HEAD + 1000);
+        w.inventory.items.get_mut(&link).expect("link").name = "Demo head".into();
+    }
+
+    #[test]
+    fn a_me_piece_gone_stays_on_the_stand_in_that_wears_it() {
+        let mut w = crate::world::standins::tests::world();
+        take_off(&mut w, crate::world::standins::tests::HAT);
+        wear(&mut w, crate::world::standins::tests::HAT, HAT_ITEM);
+        let me = me_outfit(&mut w, FetchState::Fetched);
+        link_head(&mut w, me);
+        // (an object of its own: the scarf worn below is another one)
+        wear(&mut w, 9102, NEW_HEAD);
+        let n = w.new_standin(false).expect("made");
+        take_off(&mut w, 9102);
+        gone(&mut w, NEW_HEAD);
+        let (hat, head) = (Uuid::from_u128(HAT_ITEM), Uuid::from_u128(NEW_HEAD));
+        assert_eq!(items(&w, n), [hat, head]);
+        assert_eq!(w.standin_me_outfit(n).map(|(id, _)| id), Ok(me), "still the Me outfit");
+        let (account, store) = wardrobe();
+        let plain = named_me_outfit(&mut w, FetchState::Fetched, "Plain", 8);
+        keep_worn(&w, &store);
+        assert_eq!(w.dress_standin_in(n, plain, &[], &store), Ok(None));
+        assert_eq!(items(&w, n), [hat, head], "dressed like an outfit");
+        wear(&mut w, SCARF, SCARF_ITEM);
+        assert_eq!(w.dress_standin_in_worn(n, &[]), Ok(None));
+        assert_eq!(items(&w, n), [hat, Uuid::from_u128(SCARF_ITEM), head], "what you wear now");
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn a_me_piece_gone_that_the_stand_in_lacks_is_named() {
+        let (mut w, n, me) = made_as_me();
+        link_head(&mut w, me);
+        gone(&mut w, NEW_HEAD);
+        let head = Uuid::from_u128(NEW_HEAD);
+        let asked = DressQuestion {
+            unlisted: Vec::new(),
+            me_missing: vec![head],
+            comes_off: Vec::new(),
+        };
+        assert_eq!(w.dress_standin_in_worn(n, &[]), Ok(Some(asked.clone())), "what you wear now");
+        let (account, store) = wardrobe();
+        let plain = named_me_outfit(&mut w, FetchState::Fetched, "Plain", 8);
+        keep_worn(&w, &store);
+        assert_eq!(w.dress_standin_in(n, plain, &[], &store), Ok(Some(asked)), "dressed like an outfit");
+        assert_eq!(w.standin_piece_name_in(me, head).as_deref(), Some("Demo head"));
+        assert_eq!(w.dress_standin_in(n, plain, &[head], &store), Ok(None));
+        assert_eq!(items(&w, n), [Uuid::from_u128(HAT_ITEM)]);
         let _ = std::fs::remove_dir_all(account);
     }
 
