@@ -6,6 +6,10 @@
 //   newview/app_settings/commands.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//     with changes by Chanayane (the two avatar alignment commands)
+//     with changes by Ansariel Hiller, Whirly Fizzle, Cinder Roxley, Drake
+//     Arconis (region tracker, with Cinder Roxley), Zi Ree, Angeldark Raymaker,
+//     Beq Janus and Liny Odell (the other commands Firestorm adds)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -65,7 +69,7 @@ pub const COMMANDS: &[Command] = commands![
     "report_bug", "bug-filled", "bug-title", true;
     // Command Search on a button, where no keyboard brings it up (a touch
     // screen): `BarAction::CommandSearch`, ui/command_search.rs
-    "command_search", "keyboard-filled", "command-search-title", true;
+    "command_search", "bolt-filled", "command-search-title", true;
     "import_texture", "photo-filled", "toolbar-import-textures", true;
     "import_sound", "file-music-filled", "toolbar-import-sounds", true;
     "import_animation", "run", "toolbar-import-animations", true;
@@ -185,7 +189,6 @@ pub const COMMANDS: &[Command] = commands![
     "assetblacklist", "shield-off", "toolbar-command-asset-blacklist", true;
     "phototools", "camera-cog", "toolbar-command-phototools", true;
     "phototools_view", "video-filled", "toolbar-command-phototools-camera", false;
-    "my_lights", "bulb-filled", "toolbar-command-my-lights", true;
     "distance_bands", "stack-3-filled", "toolbar-command-distance-bands", true;
     "pose_stand", "man-filled", "toolbar-command-pose-stand", true;
     "conversation_log", "file-text-filled", "toolbar-command-conversation-log", true;
@@ -216,7 +219,15 @@ impl Command {
 /// "Customize interface" alone, and its main menu entry's copy, are no
 /// button any more: the Interfaces block ends with it (human request,
 /// 2026-11-26; `drawers::migrate_interfaces` turns one on a bar into it).
-const RETIRED: &[&str] = &["howto", "edit_interface", "menu:toolbar-interface-edit"];
+/// `my_lights`, and its row of the main menu, opened a window Aurora no
+/// longer has.
+const RETIRED: &[&str] = &[
+    "howto",
+    "edit_interface",
+    "menu:toolbar-interface-edit",
+    "my_lights",
+    "menu:common-world/toolbar-command-my-lights",
+];
 
 /// Whether `id` names a command that no longer exists.
 pub fn retired(id: &str) -> bool {

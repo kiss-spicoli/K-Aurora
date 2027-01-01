@@ -415,9 +415,7 @@ fn light_target(i: u32, world: vec3<f32>, n: vec3<f32>) -> f32 {
     // room in its colour (2026-11-22, grid report). Its ray is traced now,
     // and the wall stops it.
     let nl = max(dot(n, l), BEHIND);
-    // a negative light (a My Light below 0) is weighed by its magnitude: it
-    // darkens as much as its opposite lights, and its shadow matters as much
-    let lum = dot(abs(lt.color_falloff.rgb), vec3<f32>(0.2126, 0.7152, 0.0722));
+    let lum = dot(lt.color_falloff.rgb, vec3<f32>(0.2126, 0.7152, 0.0722));
     return lum * light_atten(dist / radius, lt.color_falloff.w) * nl;
 }
 
@@ -429,9 +427,7 @@ const BEHIND: f32 = 0.05;
 // Point light `i`'s colour over its luminance: `light_target` times it is
 // the red, green and blue the light gives.
 fn light_tint(i: u32) -> vec3<f32> {
-    // (the magnitude of a negative light's colour: the tint says how much of
-    // each colour the light's shadow counts, the sign is the shading's)
-    let c = abs(lights[i].color_falloff.rgb);
+    let c = lights[i].color_falloff.rgb;
     return c / max(dot(c, vec3<f32>(0.2126, 0.7152, 0.0722)), 1e-6);
 }
 

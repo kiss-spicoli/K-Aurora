@@ -50,6 +50,7 @@ pub mod dock;
 pub mod favorites;
 mod graphics;
 pub mod islands;
+pub(crate) use islands::fps_color;
 pub(crate) mod location_popup;
 mod location_suggest;
 pub(crate) mod place;
@@ -1875,17 +1876,6 @@ pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st
         ) {
             super::widgets::toggle_floater(ui.ctx(), super::second_camera::WINDOW, &mut panels.second_camera);
         }
-        // My Lights, after KStorm's (its Photo menu: lights for this viewer)
-        menu::identified(ui, "toolbar-command-my-lights", |ui| {
-            flip_window(
-                ui,
-                p,
-                "bulb-filled",
-                aurora_i18n::tr!("toolbar-command-my-lights"),
-                super::my_lights::WINDOW,
-                &mut panels.my_lights,
-            )
-        });
     });
     if let Some(chosen) = super::vehicle_hud::submenu(ui, p, &st.vehicle_hud) {
         *action = BarAction::VehicleHud(chosen);
@@ -3032,13 +3022,7 @@ pub fn top_bars(
                         }
                     }
                     let shown_fps = islands::shown_fps(st);
-                    let fps_col = if shown_fps >= 50.0 {
-                        p.teal
-                    } else if shown_fps >= 25.0 {
-                        p.amber
-                    } else {
-                        p.danger
-                    };
+                    let fps_col = fps_color(p, shown_fps, st.fps_target);
                     // frame generation's tag follows the frames shown
                     if st.fg_rates.is_some() {
                         super::perf::fg_tag(ui, p, 12.0, fps_col);
@@ -3300,8 +3284,6 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "minimap" => panels.minimap = !panels.minimap,
         "worldmap" => toggle("worldmap", &mut panels.world_map),
         "regiontracker" => toggle(super::region_tracker::WINDOW, &mut panels.region_tracker),
-        // buried under another window, it comes forward first (KStorm's)
-        "my_lights" => super::widgets::toggle_floater_or_front(ctx, super::my_lights::WINDOW, &mut panels.my_lights),
         // the distances are part of "Personal lighting"
         "distance_bands" => super::widgets::toggle_floater_or_front(ctx, "personal_lighting", &mut panels.personal_lighting),
         "places" => toggle("places", &mut panels.places),
@@ -3469,7 +3451,6 @@ fn command_active(cmd: &str, panels: &Panels, flying: bool, seated: bool, mousel
         "group_titles" => panels.group_titles,
         "wearable_favorites" => panels.wearable_favorites,
         "regiontracker" => panels.region_tracker,
-        "my_lights" => panels.my_lights,
         "distance_bands" => panels.personal_lighting,
         "gridstatus" => panels.grid_status,
         "avatar_align" => panels.avatar_align,
@@ -4411,6 +4392,8 @@ fn toolbar_row_dyn(
             toolbar.photo_roll_active
         } else if b.command == "gaming_mode" {
             toolbar.gaming_mode_active
+        } else if b.command == "command_search" {
+            toolbar.command_search_active
         } else if b.command == "defaultchatbar" {
             toolbar.chat_bar_active
         } else if b.command == "name_tags" {

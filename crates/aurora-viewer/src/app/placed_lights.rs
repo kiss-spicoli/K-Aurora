@@ -3,8 +3,9 @@
 //!
 //! They shine while the viewfinder, their own window or the Avatar Studio is
 //! open: closing them puts them out, opening them again brings them back, and
-//! the logout ends them. Those that are kept on shine at any time, and are
-//! back after the next login (`snapshot::kept_lights`).
+//! the logout ends them. Those that are kept on shine at any time, except
+//! under the Calibration Reference, and are back after the next login
+//! (`snapshot::kept_lights`).
 //! RLVa's @setenv and @setsphere put them all out: they own the scene's
 //! light, and a lamp of one's own would light an imposed darkness.
 //! "Only studio lights" holds in the photo mode and the Avatar Studio, no
@@ -21,7 +22,7 @@ use crate::ik_edit::gizmo::{DEFAULT_SENSITIVITY, Geometry, Pose, Tool};
 use crate::snapshot::gobos;
 use crate::snapshot::kept_lights::KeptFile;
 use crate::snapshot::placed_lights::cloud::{Cloud, Glow};
-use crate::snapshot::placed_lights::{FrameLight, Kind, LightTexture, Orbit, PlacedLight, Stage, Stays, Tint, harden};
+use crate::snapshot::placed_lights::{BRIGHTNESS, FrameLight, Kind, LightTexture, Orbit, PlacedLight, Stage, Stays, Tint, harden};
 use crate::theme::Palette;
 use crate::ui::hud::Projector;
 use crate::ui::viewfinder::placed_lights::{HANDLES, Lens, OnTrack, PlacedView, ShownTexture, Textures, TrackAsk, window};
@@ -91,6 +92,13 @@ fn shine(open: bool, directed: bool, track: bool) -> Shine {
     }
 }
 
+/// The Calibration Reference shows the world without one's own lights: where
+/// those kept on would shine alone ([`Shine::Kept`]), none does. No light is
+/// changed, so they are back as it is switched off.
+fn under_reference(shine: Shine, reference: bool) -> Option<Shine> {
+    (!(reference && shine == Shine::Kept)).then_some(shine)
+}
+
 /// Whether the lights of the Director's track are the ones that shine: the
 /// Director is `open`, its track `has_lights`, and nothing keeps the track from
 /// the view (`restricted`). What is seen then is the film, at rest too. Not
@@ -113,7 +121,7 @@ fn same_desk(last: &mut Desk, now: Desk) -> bool {
 impl App {
     /// RLVa holds the scene's light: no studio light.
     pub(super) fn placed_locked(&self) -> bool {
-        self.world.scene_light_held()
+        self.world.rlva.has("setenv") || self.world.rlva.has("setsphere")
     }
 
     /// The photo mode or the Avatar Studio is on screen: a picture is being
@@ -133,7 +141,8 @@ impl App {
             return None;
         }
         let open = self.placed_staged() || self.panels.studio_lights;
-        Some(shine(open, self.placed_directed(), self.track_lights_on()))
+        let lit = shine(open, self.placed_directed(), self.track_lights_on());
+        under_reference(lit, crate::looks::reference_on(&self.settings))
     }
 
     /// The lights of the Director's track are the ones that shine, unless RLVa
@@ -296,7 +305,7 @@ impl App {
     /// of a group), else our avatar's head, else what the camera looks at.
     /// Outside the photo mode nothing is in focus: what the camera was turned
     /// to in the world (Alt and a click), else our avatar's head.
-    fn placed_subject(&self) -> Vec3 {
+    pub(super) fn placed_subject(&self) -> Vec3 {
         let now = Instant::now();
         let stage = self.studio_view(1.0);
         let head = || {
@@ -569,6 +578,7 @@ impl App {
         let beams = lights.iter().filter(|l| l.light.projector.is_some()).count();
         // (a light kept on in the world asks for no more than Preferences give)
         self.snapshots.ui.light.placed_spots = if self.placed_staged() { beams as u8 } else { 0 };
+        self.snapshots.ui.light.painted_torches = self.painting_torches();
         // (the Avatar Studio draws no probe: none holds the light of its
         // stage, and those of the world wait for it to close)
         if self.avatar_studio.active {
@@ -619,7 +629,8 @@ impl App {
     /// settings from there at 780, `folded` with
     /// every row closed, `picker` the choice of the first one's texture too,
     /// `only` with "Only studio lights" on; `kept` keeps them on, `follow` does
-    /// too and has them stay with our avatar. With
+    /// too and has them stay with our avatar; `shade` has them take light away
+    /// instead of giving it, as much as they can. With
     /// `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or `save-object`), the presets
     /// saved at 610 keep them, they are taken away at 650 and the preset
     /// applied at 660 brings them back: the log gives where they are at 605 and
@@ -693,6 +704,7 @@ impl App {
         let (picker, folded, only) = (said("picker"), said("folded"), said("only"));
         let follow = said("follow");
         let keep = follow || said("kept");
+        let shade = said("shade");
         let panel = picker || folded || only || said("settings") || said("panel");
         let front = PlacedLight {
             brightness: 0.8,
@@ -834,7 +846,7 @@ impl App {
                 .collect(),
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, new, new-<metres>, bulb, spot, angled, softbox, softbox-far, bokeh, bokeh-warm, bokeh-colors, bokeh-plain, bokeh-most, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :settings, :folded, :picker, :only, :kept or :follow"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, new, new-<metres>, bulb, spot, angled, softbox, softbox-far, bokeh, bokeh-warm, bokeh-colors, bokeh-plain, bokeh-most, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :settings, :folded, :picker, :only, :kept, :follow or :shade"
                 );
                 return;
             }
@@ -880,6 +892,11 @@ impl App {
             let slot = light.slot;
             if follow {
                 placed.stay(&view.stage, slot, Stays::Avatar);
+            }
+        }
+        if shade {
+            for light in &mut placed.lights {
+                light.brightness = *BRIGHTNESS.start();
             }
         }
         placed.only = only;
@@ -959,6 +976,26 @@ mod tests {
         for (open, directed) in [(false, false), (false, true), (true, true)] {
             assert_eq!(shine(open, directed, false), Shine::Kept, "open {open}, directed {directed}");
         }
+    }
+
+    /// Under the Calibration Reference the lights kept on are out in the world
+    /// and in a film, and back when it is switched off. Where one works with
+    /// them (photo mode, the Studio, their window), and under a track with
+    /// lights of its own, nothing changes.
+    #[test]
+    fn the_calibration_reference_puts_the_lights_kept_on_out() {
+        let mut settings = crate::settings::Settings::default();
+        let lit = |settings: &crate::settings::Settings, open, directed, track| {
+            under_reference(shine(open, directed, track), crate::looks::reference_on(settings))
+        };
+        assert_eq!(lit(&settings, false, false, false), Some(Shine::Kept));
+        crate::looks::set_reference(&mut settings, true);
+        assert_eq!(lit(&settings, false, false, false), None, "in the world");
+        assert_eq!(lit(&settings, true, true, false), None, "in a film");
+        assert_eq!(lit(&settings, true, false, false), Some(Shine::All));
+        assert_eq!(lit(&settings, false, false, true), Some(Shine::Track));
+        crate::looks::set_reference(&mut settings, false);
+        assert_eq!(lit(&settings, false, false, false), Some(Shine::Kept), "given back");
     }
 
     /// The table "What is seen" of the design (AV-5522).

@@ -182,9 +182,15 @@ const IMG_DEFAULT_GREY: [u8; 4] = [0x7f, 0x7f, 0x7f, 0xff];
 /// The Legacy Viewer fills it locally and does not keep the downloaded
 /// texels (`LLViewerTextureManager::init`, llviewertexture.cpp), so faces
 /// and particles that acquire it bind the missing grey and queue no fetch.
+///
+/// `BLANK_NORMAL` too is the viewer's own (flatnormal.tga,
+/// `LLViewerTextureList::doPreloadImages`): the grid's copy has compression
+/// artifacts.
 fn reserved_slot(id: &Uuid) -> Option<u32> {
     if id.is_nil() || *id == aurora_prim::te::BLANK_TEXTURE {
         Some(aurora_render::textures::WHITE)
+    } else if *id == aurora_prim::te::BLANK_NORMAL {
+        Some(aurora_render::textures::FLAT_NORMAL)
     } else if is_builtin_transparent(id) {
         Some(aurora_render::textures::TRANSPARENT)
     } else if *id == aurora_prim::te::IMG_DEFAULT {
@@ -200,6 +206,8 @@ fn reserved_preview(id: &Uuid) -> Option<[u8; 4]> {
         Some([0; 4])
     } else if *id == aurora_prim::te::BLANK_TEXTURE {
         Some([255; 4])
+    } else if *id == aurora_prim::te::BLANK_NORMAL {
+        Some([128, 128, 255, 255])
     } else if *id == aurora_prim::te::IMG_DEFAULT {
         Some(IMG_DEFAULT_GREY)
     } else {
@@ -2724,6 +2732,12 @@ impl PreviewSource {
     /// Inspector pixels at the resident resolution, decoded on a worker.
     /// Exports must wait for discard 0.
     pub fn inspector_image(self, id: Uuid) -> Option<Arc<aurora_render::preview::Image>> {
+        if let Some(rgba) = reserved_preview(&id) {
+            return Some(Arc::new(aurora_render::preview::Image {
+                size: [1, 1],
+                rgba: rgba.to_vec().into(),
+            }));
+        }
         if let Some(image) = self.made_here(id) {
             return Some(image);
         }
@@ -2917,8 +2931,8 @@ impl PreviewSource {
         if let Some(rgba) = reserved_preview(&id) {
             return Some(image(1, 1, rgba.to_vec()));
         }
-        // (a gobo, or a My Lights image, is shown without a texture of its own)
-        if (self.procedural || gobos::find(&id).is_some() || super::spot_images::is_spot_image(&id))
+        // (a gobo is shown in the picker without a texture of its own)
+        if (self.procedural || gobos::find(&id).is_some())
             && let Some((pixels, w, h)) = made_picture(&id)
         {
             return Some(image(w, h, pixels));
@@ -3471,8 +3485,8 @@ impl TextureStreamer {
     }
 
     fn acquire_new(&mut self, table: &mut impl SlotTable, id: Uuid, source: TexSource, read_as: ReadAs) -> u32 {
-        // Made here, never asked of the grid: the photo mode's gobos, My
-        // Lights' spot images, and the procedural textures of the offline demo.
+        // Made here, never asked of the grid: the photo mode's gobos, and the
+        // procedural textures of the offline demo.
         let gobo = gobos::find(&id).is_some();
         // (a worker made the gobo beforehand: `gobo_ready`)
         let ready = self.gobos_made.remove(&id).and_then(|made| Arc::into_inner(made)?.into_inner());
@@ -4681,9 +4695,8 @@ impl TextureStreamer {
         if gobos::find(&id).is_some() {
             return false;
         }
-        // My Lights' spot images and the offline demo's procedural textures
-        // are never streamed
-        if let Some((px, w, h)) = super::spot_images::built_in(&id) {
+        // procedural textures of the offline demo are never streamed
+        if let Some((px, w, h)) = crate::demo::local_texture(&id) {
             self.ui_ready.insert(id, (w, h, px));
             return true;
         }
@@ -4719,7 +4732,7 @@ impl TextureStreamer {
             self.ui_ready.insert(id, (1, 1, rgba.to_vec()));
             return;
         }
-        if let Some((px, w, h)) = super::spot_images::built_in(&id) {
+        if let Some((px, w, h)) = crate::demo::local_texture(&id) {
             self.ui_ready.insert(id, (w, h, px));
             return;
         }
@@ -4841,6 +4854,13 @@ impl TextureStreamer {
         reserved_slot(id)
             .or_else(|| self.local_slots.get(id).copied())
             .or_else(|| self.entries.get(id).map(|e| e.slot))
+    }
+
+    /// Whether the slot `acquire` gave shows the picture itself, for what draws
+    /// something else until then (the water's own waves, a plain particle).
+    /// The flat normal map is the viewer's own: it never loads.
+    pub fn is_ready(&self, id: &Uuid) -> bool {
+        self.is_loaded(id) || self.is_local(id) || *id == aurora_prim::te::BLANK_NORMAL
     }
 
     pub fn is_loaded(&self, id: &Uuid) -> bool {
@@ -7862,10 +7882,9 @@ fn mips_alpha_weighted() -> bool {
 }
 
 /// The picture of a texture made here, never asked of the grid: a gobo of the
-/// photo mode's spots, a spot image of My Lights, or a procedural one of the
-/// offline demo.
+/// photo mode's spots, or a procedural one of the offline demo.
 fn made_picture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
-    gobos::picture(id).or_else(|| super::spot_images::built_in(id))
+    gobos::picture(id).or_else(|| crate::demo::local_texture(id))
 }
 
 /// A texture made here (`made_picture`), ready to send (`acquire`,
@@ -7883,7 +7902,7 @@ impl LocalMade {
         let alpha = super::jobs::classify_alpha(&px);
         let pick_mask = (alpha != AlphaKind::Opaque).then(|| PickMask::from_rgba(w, h, &px)).flatten();
         // (a spot's blur reads the smaller sizes of a gobo)
-        let mips = gobos::find(id).is_some() || super::spot_images::built_in_mips(id);
+        let mips = gobos::find(id).is_some() || crate::demo::local_texture_mips(id);
         let levels = mips_for(w, h, px, if mips { 16 } else { 1 }, alpha);
         Some(Self { levels, alpha, pick_mask })
     }
@@ -16663,6 +16682,13 @@ mod tests {
         let mut b = RefreshBench::with_pack();
         assert!(!b.s.refresh(&Uuid::nil()));
         assert!(!b.s.refresh(&aurora_prim::te::BLANK_TEXTURE));
+        // the flat normal map, the viewer's own, bends nothing
+        let flat = aurora_prim::te::BLANK_NORMAL;
+        assert!(!b.s.refresh(&flat));
+        assert_eq!(reserved_slot(&flat), Some(aurora_render::textures::FLAT_NORMAL));
+        assert_eq!(reserved_preview(&flat), Some([128, 128, 255, 255]));
+        assert!(b.s.is_ready(&flat), "still water stays still, without waiting for a download");
+        assert!(!b.s.is_ready(&Uuid::from_u128(77)));
         assert!(!b.s.refresh(&aurora_prim::te::TRANSPARENT_TEXTURE));
         assert!(!b.s.refresh(&aurora_prim::te::WATER_EXCLUSION_TEXTURE));
         // the invisible bake is never downloaded, so never refreshed either

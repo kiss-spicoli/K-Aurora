@@ -671,7 +671,8 @@ fn fs_sky(in: SkyOut) -> @location(0) vec4<f32> {
 fn fs_sky_g(in: SkyOut) -> GOut {
     var o: GOut;
     o.color = sky_pixel(in);
-    o.gbuf = vec4<f32>(0.5, 0.5, 1.0, 0.0);
+    // (as the G-buffer is cleared: renderer.rs `gbuf_matte`)
+    o.gbuf = vec4<f32>(0.5, 0.5, 1.0, metal_and_left(0.0, 1.0));
     o.albedo = vec4<f32>(0.0);
     return o;
 }
@@ -1049,17 +1050,20 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         // a classic sky's `sh` is not lifted: `sun_shadow` leaves that to
         // `classic_shadowed`, so the caustics lift it here)
         let local = ll_local_diffuse(albedo, n, in.world_pos, in.clip.xy);
-        let hazed = ll_haze(ll_classic_sun_ambient(albedo, n, sh, in.clip.xy, ll_banded(a, in.world_pos)) * ll_final_scale() + local + wet_light + albedo*water_caustic_light(in.world_pos,n)*shadow_lift(sh), a);
+        var lit = ll_classic_sun_ambient(albedo, n, sh, in.clip.xy, ll_banded(a, in.world_pos)) * ll_final_scale() + local + wet_light + albedo*water_caustic_light(in.world_pos,n)*shadow_lift(sh);
+        lit = darkened(lit, vec3<f32>(0.0));
+        let hazed = ll_haze(lit, a);
         let gain=band_gain(in.world_pos);
-        var color=water_scene_lit(band_split(hazed,local*a.atten,gain),local*a.atten,in.world_pos);
+        var color=water_scene_lit(band_split(hazed,local*a.atten*lamps_left,gain),local*a.atten*lamps_left,in.world_pos);
         if(in_water){color=apply_fog_known(color,in.world_pos,true);}
         else{color=weather_fog(color,in.world_pos);}
         color=band_show(color,in.world_pos);
         return light_tiles_checked(debug_view(color, in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
     }
-    let col = shade_pbr(albedo, 0.0, mix(0.92,0.4,wet), mix(0.92,0.4,wet), 1.0, n, v, in.world_pos, sh, in.clip.xy, true) + wet_light + albedo*water_caustic_light(in.world_pos,n)*sh;
+    var col = shade_pbr(albedo, 0.0, mix(0.92,0.4,wet), mix(0.92,0.4,wet), 1.0, n, v, in.world_pos, sh, in.clip.xy, true) + wet_light + albedo*water_caustic_light(in.world_pos,n)*sh;
+    col = darkened(col, vec3<f32>(0.0));
     let gain = band_gain(in.world_pos);
-    let lit = water_scene_lit(band_split(col, shade_pbr_local, gain), shade_pbr_local, in.world_pos);
+    let lit = water_scene_lit(band_split(col, shade_pbr_local * lamps_left, gain), shade_pbr_local * lamps_left, in.world_pos);
     let color = band_show(band_haze(apply_fog_known(lit, in.world_pos, in_water), in.world_pos, gain, in_water), in.world_pos);
     return light_tiles_checked(debug_view(color, in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
 }
@@ -1098,6 +1102,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
         if (is_classic_sky()) {
             let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
             var local: vec3<f32>;
+            var glow = vec3<f32>(0.0);
             if (base_only) {
                 local = ll_local_diffuse(material.color.rgb, n, in.world_pos, in.clip.xy);
                 color = ll_classic_sun_ambient(material.color.rgb, n, sh, in.clip.xy, ll_banded(a, in.world_pos)) * ll_final_scale() + local;
@@ -1105,24 +1110,28 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
                 local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
                 color = (ll_classic_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, a)
                     + emissive) * ll_final_scale() + local;
+                glow = emissive * ll_final_scale();
             }
             // (the caustics lift the classic sky's shadow themselves, as above)
-            color = ll_haze(color + material.color.rgb * water_caustic_light(in.world_pos, n) * shadow_lift(sh), a);
+            color += material.color.rgb * water_caustic_light(in.world_pos, n) * shadow_lift(sh);
+            color = darkened(color, glow);
+            color = ll_haze(color, a);
             let gain = band_gain(in.world_pos);
             let lamps = local * a.atten;
-            color = band_split(color, lamps, gain);
+            color = band_split(color, lamps * lamps_left, gain);
             if (in_water) {
-                let own = band_split((local + emissive * ll_final_scale()) * a.atten, lamps, gain);
+                let own = band_split((local * lamps_left + emissive * ll_final_scale()) * a.atten, lamps * lamps_left, gain);
                 color = apply_fog_known(water_scene_lit(color, own, in.world_pos), in.world_pos, true);
             } else {
                 color = weather_fog(color, in.world_pos);
             }
         } else {
             color = shade_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, base_only) + emissive;
-            let gain = band_gain(in.world_pos);
-            let own = band_split(shade_pbr_local + emissive, shade_pbr_local, gain);
             color += material.color.rgb * water_caustic_light(in.world_pos, n) * sh;
-            color = band_split(color, shade_pbr_local, gain);
+            color = darkened(color, emissive);
+            let gain = band_gain(in.world_pos);
+            let own = band_split(shade_pbr_local * lamps_left + emissive, shade_pbr_local * lamps_left, gain);
+            color = band_split(color, shade_pbr_local * lamps_left, gain);
             color = band_haze(apply_fog_known(water_scene_lit(color, own, in.world_pos), in.world_pos, in_water), in.world_pos, gain, in_water);
         }
         color = band_show(color, in.world_pos);
@@ -1155,7 +1164,7 @@ fn fs_terrain(in: TerrainOut) -> @location(0) vec4<f32> {
 fn fs_terrain_g(in: TerrainOut) -> GOut {
     var o: GOut;
     o.color = vec4<f32>(terrain_color(in), 1.0);
-    o.gbuf = vec4<f32>(oct_encode(normalize(in.normal)), 1.0, 0.0);
+    o.gbuf = gbuffer_matte(normalize(in.normal));
     o.albedo = vec4<f32>(g_albedo, 1.0);
     return o;
 }
@@ -4025,19 +4034,21 @@ fn rain_sheltered_slanted(world: vec3<f32>) -> f32 {
 
 // The light local lights give a drop: some all around it, much more when the
 // lamp is behind it seen from the camera (the halo of rain around a street
-// light). Point lights only; projectors are left out of the prototype.
+// light). Point lights only; projectors are left out of the prototype. One
+// below zero leaves the drops as they are.
 fn rain_lamps(world: vec3<f32>, frag: vec2<f32>, view: vec3<f32>) -> vec3<f32> {
     var lights = light_walk(world, frag);
     var sum = vec3<f32>(0.0);
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
-        let lt = frame.lights[i];
+        let lt = frame_light(i);
         let to_l = lt.pos_radius.xyz - world;
         let dist = length(to_l);
         let radius = lt.pos_radius.w;
         if (dist >= radius) { continue; }
+        lights.at += 1u;
         let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
         let behind = max(dot(-view, to_l / max(dist, 1e-4)), 0.0);
-        sum += lt.color_falloff.rgb * atten * (0.06 + pow(behind, 8.0) * 1.1);
+        sum += max(lt.color_falloff.rgb, vec3<f32>(0.0)) * atten * (0.06 + pow(behind, 8.0) * 1.1);
     }
     return sum;
 }
@@ -4399,10 +4410,11 @@ fn rain_wet_lamps(world: vec3<f32>, frag: vec2<f32>, n: vec3<f32>, view: vec3<f3
     var lights = light_walk(world, frag);
     var sum = vec3<f32>(0.0);
     for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
-        let lt = frame.lights[i];
+        let lt = frame_light(i);
         let to_l = lt.pos_radius.xyz - world;
         let dist = length(to_l);
         if (dist >= lt.pos_radius.w) { continue; }
+        lights.at += 1u;
         let l = to_l / max(dist, 1e-4);
         if (dot(l, n) <= 0.0) { continue; }
         let atten = ll_light_atten(dist / lt.pos_radius.w, lt.color_falloff.w);
@@ -4410,7 +4422,7 @@ fn rain_wet_lamps(world: vec3<f32>, frag: vec2<f32>, n: vec3<f32>, view: vec3<f3
         let hn = max(dot(h, n), 1e-3);
         let sx = dot(h, b) / (across * hn);
         let sy = dot(h, t) / (along * hn);
-        sum += lt.color_falloff.rgb * atten * exp(-(sx * sx + sy * sy)) * peak;
+        sum += max(lt.color_falloff.rgb, vec3<f32>(0.0)) * atten * exp(-(sx * sx + sy * sy)) * peak;
     }
     return sum;
 }
@@ -5626,10 +5638,12 @@ fn snow_cover_unfogged(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n:
     if (softbox_on()) { softbox_prepare(world, sn, clip, vec3<f32>(0.0), false); }
     if (is_classic_sky()) {
         let a = ll_atmos(world - cam);
-        color = ll_haze(ll_classic_diffuse(base, sn, world, shade, clip, a) + (sheen + glint) * tint.rgb + through, a);
-        color = weather_fog(color, world);
+        color = ll_classic_diffuse(base, sn, world, shade, clip, a) + (sheen + glint) * tint.rgb + through;
+        color = darkened(color, vec3<f32>(0.0));
+        color = weather_fog(ll_haze(color, a), world);
     } else {
         color = shade_pbr(base, 0.0, 0.85, 0.85, 1.0, sn, view, world, lifted, clip, false) + (sheen + glint) * tint.rgb + through;
+        color = darkened(color, vec3<f32>(0.0));
         fog = true;
     }
     // a thinner tint lets the ground show through (opacity 1: as before)
@@ -5912,6 +5926,12 @@ fn rain_oct_decode(e_in: vec2<f32>) -> vec3<f32> {
     return normalize(n);
 }
 
+// Whether the G-buffer holds no facing there: what it is cleared to, and what a
+// matte face that is dead level writes too.
+fn rain_cleared(g: vec4<f32>) -> bool {
+    return abs(g.x - 0.5) < 0.004 && abs(g.y - 0.5) < 0.004 && g.z > 0.996 && metal_left_of(g.w).x < 0.004;
+}
+
 // How level a build is all around a point: the least upward of the smooth
 // facings (G-buffer) at the point and at eight points about 15 and 30 cm
 // around it. A floor faces up everywhere; a log, a rock's top or a mound
@@ -5941,7 +5961,7 @@ fn rain_build_level(uv: vec2<f32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
         let p = world_from_depth(at, d);
         if (rain_off_ground(world, p) || p.z - world.z > 0.03 + 0.08 * distance(p, world)) { continue; }
         let g = textureLoad(rain_gbuf, vec2<i32>(at * frame.screen.xy), 0);
-        if (abs(g.x - 0.5) < 0.004 && abs(g.y - 0.5) < 0.004 && g.z > 0.996 && g.w < 0.004) { continue; }
+        if (rain_cleared(g)) { continue; }
         var gn = rain_oct_decode(g.xy);
         if (dot(gn, frame.camera_pos.xyz - p) < 0.0) { gn = -gn; }
         // insert, keeping them sorted
@@ -5964,7 +5984,7 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
     let world = world_from_depth(uv, depth);
     if (world.z < frame.params.y) { discard; }
     let g = textureLoad(rain_gbuf, vec2<i32>(in.clip.xy), 0);
-    let cleared = abs(g.x - 0.5) < 0.004 && abs(g.y - 0.5) < 0.004 && g.z > 0.996 && g.w < 0.004;
+    let cleared = rain_cleared(g);
     if (rain_debug > 1.5 && rain_debug < 2.5) {
         // the facing the snow is judged by below, the G-buffer's where it has one
         var dn = rain_depth_normal(uv, world);
@@ -5991,7 +6011,7 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
         var n = rain_oct_decode(g.xy);
         if (dot(n, frame.camera_pos.xyz - world) < 0.0) { n = -n; }
         // rough reads as porous; metal never soaks anything up
-        let porosity = clamp((g.z - 0.15) / 0.7, 0.0, 1.0) * (1.0 - g.w);
+        let porosity = clamp((g.z - 0.15) / 0.7, 0.0, 1.0) * (1.0 - metal_left_of(g.w).x);
         // the median around says whether a surface is level, but only one
         // that is itself near level: a leg in front of the ground is mostly
         // ground around it. Its own facing is the G-buffer's, smooth across
@@ -8165,7 +8185,7 @@ fn fs_snow_fill_g(in: SnowMeshOut) -> GOut {
     let c = snow_mesh_lit(in, snow_mesh_marked(in));
     var o: GOut;
     o.color = vec4<f32>(c.rgb / max(c.a, 0.001) * snow_mesh_tint(in), 1.0);
-    o.gbuf = vec4<f32>(oct_encode(normalize(in.n)), 1.0, 0.0);
+    o.gbuf = gbuffer_matte(normalize(in.n));
     o.albedo = vec4<f32>(vec3<f32>(0.92) * snow_tint().rgb, 1.0);
     return o;
 }

@@ -64,7 +64,13 @@ fn is_zero(revision: &u32) -> bool {
 /// load, and the editor infers the interface again.
 pub(crate) fn or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Selection>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(d)?;
-    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+    let mut selection = value.and_then(|value| serde_json::from_value::<Selection>(value).ok());
+    // what the bars are compared with loses a retired command as they do:
+    // the interface does not read as edited for it
+    if let Some(selection) = &mut selection {
+        selection.baseline.toolbar.sanitize();
+    }
+    Ok(selection)
 }
 
 impl Selection {
@@ -115,13 +121,14 @@ impl Selection {
 
     /// Whether the user left `current` (`profile::snapshot`) as the interface
     /// was: the button that discovery added is no change of theirs, one they
-    /// added themselves is.
+    /// added themselves is. Nor is an icon still to be renewed
+    /// (`ToolbarSettings::migrate_build_icons`): the login asks before the
+    /// frame that renews it.
     pub fn untouched(&self, current: &profile::Profile) -> bool {
-        if self.as_saved(current) {
-            return true;
-        }
-        let mut clean = self.baseline.clone();
-        clean.toolbar.migrate_command_search_button() && *current == clean
+        let (mut clean, mut current) = (self.clone(), current.clone());
+        clean.baseline.toolbar.migrate_build_icons();
+        current.toolbar.migrate_build_icons();
+        clean.as_saved(&current) || clean.baseline.toolbar.migrate_command_search_button() && current == clean.baseline
     }
 }
 
@@ -263,6 +270,38 @@ mod tests {
                 "{source:?} edited"
             );
         }
+    }
+
+    /// Settings and a saved interface from when the Quick Find button had a
+    /// keyboard: it takes its bolt in all of them, which is no edit.
+    #[test]
+    fn the_quick_find_buttons_new_icon_is_no_edit_of_an_interface() {
+        let layout = Layout::default();
+        let former = |toolbar: &mut ToolbarSettings| {
+            let buttons = toolbar.buttons.as_mut().expect("a bundled bottom bar");
+            let button = buttons.iter_mut().find(|b| b.command == "command_search").expect("Quick Find");
+            button.icon = "keyboard-filled".into();
+        };
+        let mut settings = crate::settings::Settings::default();
+        assert!(Preset::Light.apply(&mut settings, &layout));
+        former(settings.toolbar.as_mut().expect("layout"));
+        let selection = settings.toolbar_selection.as_mut().expect("selection");
+        former(&mut selection.baseline.toolbar);
+        settings.toolbar_previous = Some(selection.baseline.clone());
+        assert!(settings.migrate_toolbar(Uuid::from_u128(1)));
+        assert!(!settings.migrate_toolbar(Uuid::from_u128(1)), "once");
+        let selection = settings.toolbar_selection.as_ref().expect("selection");
+        let toolbar = settings.toolbar.as_ref().expect("layout");
+        let mut view = View::default();
+        view.refresh(toolbar, &layout, true);
+        assert!(!view.dirty(Some(selection)));
+        assert_eq!(settings.toolbar_previous.as_ref(), Some(&selection.baseline));
+
+        let mut saved = toolbar.clone();
+        former(&mut saved);
+        let text = profile::write(&saved, &layout, true).expect("interface");
+        assert!(text.contains("keyboard-filled"));
+        assert_eq!(profile::read(&text), Ok(profile::snapshot(toolbar, &layout, true)));
     }
 
     #[test]

@@ -144,8 +144,8 @@ fn wet_lamp_highlights_and_glass_glare_stay_out_of_the_bands() {
     let object = crate::object_wgsl().replace("\r\n", "\n");
     for line in [
         "let wet_lamps = avatar_wet_local_light(in);",
-        "lamps = (local + wet_lamps * ll_final_scale()) * a.atten;",
-        "lamps += wet_lamps;\n",
+        "lamps = (local * lamps_left + wet_lamps * ll_final_scale()) * a.atten;",
+        "lamps = lamps * lamps_left + wet_lamps;\n",
         "legacy_glare += clamp(max(max(glare_sky.r, glare_sky.g), glare_sky.b), 0.0, 1.0) * env;",
         "glare_sky = both.b_plain * probe_pass_radiance();",
     ] {
