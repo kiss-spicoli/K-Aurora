@@ -1700,6 +1700,61 @@ fn rule(v: vec4<f32>) -> f32 {
         assert_eq!(places(&taken), places(&[lights[64], lights[66]]));
     }
 
+    /// A walk through many more lamps than a picture holds, in steps of a
+    /// centimetre: lamps come into the chosen 64 and leave them at every few
+    /// steps, and the light they give the avatar must not jump for it.
+    #[test]
+    fn a_walk_through_many_lamps_does_not_jump_a_pictures_light() {
+        let mut seed = 5_u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+        let lamps: Vec<PointLight> = (0..1500)
+            .map(|i| PointLight {
+                source_id: i,
+                color: Vec3::splat(0.2 + rnd() * 0.8),
+                ..light(
+                    Vec3::new(rnd() * 40.0 - 15.0, rnd() * 30.0 - 15.0, rnd() * 6.0),
+                    4.0 + rnd() * 8.0,
+                    false,
+                )
+            })
+            .collect();
+        // what some lamps give to a point
+        let on = |some: &[PointLight], p: Vec3| -> f32 {
+            let one = |l: &PointLight| l.color.max_element() * attenuation(l.position.distance(p) / l.radius, l.falloff);
+            some.iter().map(one).sum()
+        };
+        // the avatar's middle, its head and its feet
+        for point in [Vec3::ZERO, Vec3::Z, -Vec3::Z] {
+            let mut last: Option<(f32, f32, Vec<u32>)> = None;
+            let (mut jump, mut smooth, mut share, mut changes) = (0.0_f32, 0.0_f32, 1.0_f32, 0);
+            for step in 0..=1000 {
+                let at = Vec3::new(step as f32 * 0.01, 0.0, 1.0);
+                let taken = for_picture(&lamps, at, PICTURE).unwrap();
+                let ids: Vec<u32> = taken.iter().map(|l| l.source_id).collect();
+                let (chosen, all) = (on(&taken, at + point), on(&lamps, at + point));
+                if let Some((chosen_before, all_before, ids_before)) = &last {
+                    jump = jump.max((chosen - chosen_before).abs() / chosen);
+                    smooth = smooth.max((all - all_before).abs() / all);
+                    changes += usize::from(*ids_before != ids);
+                }
+                share = share.min(chosen / all);
+                last = Some((chosen, all, ids));
+            }
+            println!(
+                "point {:+}: largest step of the chosen {:.3} %, of all lamps {:.3} %; {changes} changes of the set; chosen hold at least {:.0} % of all",
+                point.z,
+                jump * 100.0,
+                smooth * 100.0,
+                share * 100.0
+            );
+            assert!(changes > 50, "{changes}");
+            assert!(jump < 0.02, "{jump}");
+        }
+    }
+
     /// `cargo test -p aurora-render --release -- --ignored --nocapture pictures_lamps`
     #[test]
     #[ignore = "a measurement"]
