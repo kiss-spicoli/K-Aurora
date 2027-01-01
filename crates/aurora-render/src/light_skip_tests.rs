@@ -120,7 +120,11 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
                      vec3<f32>(0.1), vec3<f32>(0.6, 0.5, 0.4));
 }
 fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> { return vec4<f32>(0.0); }
-fn band_sky_reflected(surface: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }
+// the face's own distance gain, the sky's being 1: what is mirrored arrives
+// with it taken back out
+var<private> face_gain: f32 = 1.0;
+fn band_sky_reflected(surface: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0 / face_gain); }
+fn band_unbanded(surface: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0 / face_gain); }
 // no distance has a light of its own
 var<private> band_indirect: vec3<f32> = vec3<f32>(1.0);
 fn band_sun_gain(world_pos: vec3<f32>) -> vec3<f32> { return vec3<f32>(1.0); }

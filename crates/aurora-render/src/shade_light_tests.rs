@@ -923,6 +923,47 @@ fn rule(v: vec4<f32>) -> f32 {
     }
 }
 
+/// Distance bands: a shiny face of the old kind whose own distance is far
+/// darker than the sky's mirrors the sky no darker than any other, and a very
+/// bright sky is still cut at the same brightness on both.
+#[test]
+fn a_darkened_shiny_face_mirrors_the_sky_at_its_own_brightness_gpu() {
+    let (common, object) = (common(), object());
+    let mut source = surroundings(&common);
+    for name in ["ll_light_func", "ll_spec", "legacy_light"] {
+        source += &shader_function(&object, name, &[]);
+    }
+    source += "
+var<private> legacy_glare: f32 = 0.0;
+fn legacy_finite(x: f32) -> f32 { return x; }
+fn legacy_finite3(c: vec3<f32>) -> vec3<f32> { return c; }
+// v: the face's gain, the sky's brightness. A face of full environment and no
+// colour of its own, as it is seen: after its gain (blue).
+fn rule(v: vec4<f32>) -> f32 {
+    frame.sun_dir = vec4<f32>(normalize(vec3<f32>(0.3, -0.5, 0.8)), 1.0);
+    frame.sky_horizon.w = 1.0;
+    face_gain = v.x;
+    let n = normal_at(0.0);
+    let view = normalize(n + vec3<f32>(0.2, 0.1, 0.4));
+    let lit = legacy_light(vec3<f32>(0.0), vec3<f32>(0.0), 0.0, vec4<f32>(0.0), 1.0, n, view, vec3<f32>(0.0), vec2<f32>(0.0), 1.0, vec3<f32>(0.0), v.y);
+    return lit.b * v.x;
+}";
+    let dark = 1.0 / 64.0;
+    let cases = [
+        [1.0, 1.0, 0.0, 0.0],
+        [dark, 1.0, 0.0, 0.0],
+        [1.0, 100.0, 0.0, 0.0],
+        [dark, 100.0, 0.0, 0.0],
+    ];
+    let Some(seen) = evaluate(&source, &cases) else {
+        return;
+    };
+    assert!(seen[0] > 0.3 && seen[0] < 0.5, "the sky in the face: {seen:?}");
+    assert!((seen[1] - seen[0]).abs() < 1e-4, "on a face darkened 64 times: {seen:?}");
+    assert!((seen[2] - 5.0).abs() < 1e-3, "a very bright sky is cut: {seen:?}");
+    assert!((seen[3] - seen[2]).abs() < 1e-3, "and at the same on a darkened face: {seen:?}");
+}
+
 /// Without a light below zero, a hit's light is left alone: a colour that is
 /// not a number stays the one that is not.
 #[test]
