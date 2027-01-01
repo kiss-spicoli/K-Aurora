@@ -644,7 +644,7 @@ fn sample_cards(texels: [[f32; 4]; 4], asks: &[([f32; 2], u32)]) -> Option<Vec<(
     device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
     let bytes = readback.slice(..).get_mapped_range().expect("mapped");
     let values = bytemuck::cast_slice::<u8, [f32; 4]>(&bytes);
-    Some(values.chunks_exact(2).map(|pair| (pair[0], pair[1])).collect())
+    Some(values.as_chunks::<2>().0.iter().map(|pair| (pair[0], pair[1])).collect())
 }
 
 // A card reads coverage and the local lights' light apart from a picture whose
@@ -705,5 +705,5 @@ fn the_cards_flags_are_the_shaders_and_leave_the_tile_alone() {
     }
     let flags = crate::IMPOSTOR_FULLBRIGHT | crate::IMPOSTOR_PENDING | crate::IMPOSTOR_SHARES | crate::IMPOSTOR_USE_SHARES;
     assert_eq!(flags & crate::IMPOSTOR_TILE_MASK, 0);
-    assert!(crate::IMPOSTOR_MAX_TILES <= crate::IMPOSTOR_TILE_MASK);
+    const { assert!(crate::IMPOSTOR_MAX_TILES <= crate::IMPOSTOR_TILE_MASK) };
 }
