@@ -33,6 +33,7 @@ fn run_in(source: &str, functions: &[&str], cases: &[String]) -> Option<Vec<[f32
         var<private> frame: Frame;
         var<private> picture_share: f32;
         var<private> band_less: f32 = 0.0;
+        var<private> band_worn: bool = false;
         const FOLD_NO_BANDS: bool = false;
         @group(0) @binding(0) var<storage, read_write> results: array<vec4<f32>>;
         {body}
@@ -495,6 +496,7 @@ fn an_avatar_takes_its_share_of_a_distance() {
         "band_gain",
         "band_take",
         "band_own",
+        "band_own_at",
         "band_sky_reflected",
         "band_unbanded",
     ];
@@ -517,9 +519,9 @@ fn the_haze_takes_the_distance_and_the_surface_its_share() {
     let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
     for line in [
         "band_take((rec.flags.x & FLAG_SKINNED) != 0u || (rec.identity.x & RECORD_WORN) != 0u);",
-        "let far_gain = band_gain(in.world_pos);\n    let gain = band_own(far_gain);",
+        "let far_gain = band_gain(in.world_pos);\n    let gain = band_own_at(in.world_pos);",
         "band_haze(apply_fog_known(col, in.world_pos, in_water), in.world_pos, far_gain, in_water);",
-        "band_take(true);\n    let gain = band_gain(in.world_pos);\n    col = band_split(col, lamps, band_own(gain));",
+        "band_take(true);\n    let gain = band_gain(in.world_pos);\n    col = band_split(col, lamps, band_own_at(in.world_pos));",
     ] {
         assert!(object.contains(line), "object.wgsl: {line}");
     }

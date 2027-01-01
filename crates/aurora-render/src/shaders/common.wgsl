@@ -1286,10 +1286,14 @@ fn bands_shown() -> bool {
 // distance, 0 unless it is an avatar's or worn. Private: `shade_material` and
 // the flat avatar's card set it for their own pixel.
 var<private> band_less: f32 = 0.0;
+// Tests only (kiss-spicoli/K-Aurora#57): the surface is an avatar's or worn,
+// for the bound of what it takes of its distance (`band_own_at`).
+var<private> band_worn: bool = false;
 
 fn band_take(avatar: bool) {
     if (FOLD_NO_BANDS) { return; }
     band_less = select(0.0, frame.band_water.w, avatar);
+    band_worn = avatar;
 }
 
 // What the pixel's own surface takes of a distance's `gain`: all of it, an
@@ -1338,6 +1342,20 @@ fn band_gain(world_pos: vec3<f32>) -> vec3<f32> {
     return mix(mix(frame.band_near.rgb, frame.band_mid.rgb, w.x), frame.band_far.rgb, w.y);
 }
 
+// What the pixel's own surface takes of its distance at `world_pos`:
+// `band_own` of `band_gain`, an avatar's with each distance's gain first held
+// in the bounds of the sample pictures (`w` of `band_light`'s rows 2 to 4,
+// one number a distance, less 1; 0, no bound). The held gains are mixed, not
+// the mix multiplied by mixed numbers, which would rise inside an edge.
+fn band_own_at(world_pos: vec3<f32>) -> vec3<f32> {
+    if (!bands_on() || !band_worn) { return band_own(band_gain(world_pos)); }
+    let w = band_weights(world_pos);
+    let near = frame.band_near.rgb * (1.0 + frame.band_light[2].w);
+    let mid = frame.band_mid.rgb * (1.0 + frame.band_light[3].w);
+    let far = frame.band_far.rgb * (1.0 + frame.band_light[4].w);
+    return band_own(mix(mix(near, mid, w.x), far, w.y));
+}
+
 // A flat avatar's picture keeps, texel by texel, what share of the light is
 // the local lights', so that its card can leave that share while the distance
 // dims the rest (object.wgsl `impostor_sample`). The view that takes such a
@@ -1365,13 +1383,13 @@ fn band_split(col: vec3<f32>, lamps: vec3<f32>, gain: vec3<f32>) -> vec3<f32> {
 // wall at Mid's light and the sky through its window at Far's.
 fn band_reflected(surface: vec3<f32>, seen_at: vec3<f32>) -> vec3<f32> {
     if (!bands_on()) { return vec3<f32>(1.0); }
-    return band_gain(seen_at) / max(band_own(band_gain(surface)), vec3<f32>(1e-3));
+    return band_gain(seen_at) / max(band_own_at(surface), vec3<f32>(1e-3));
 }
 
 // The same for the sky mirrored at `surface`: the sky is always Far.
 fn band_sky_reflected(surface: vec3<f32>) -> vec3<f32> {
     if (!bands_on()) { return vec3<f32>(1.0); }
-    return frame.band_far.rgb / max(band_own(band_gain(surface)), vec3<f32>(1e-3));
+    return frame.band_far.rgb / max(band_own_at(surface), vec3<f32>(1e-3));
 }
 
 // A planar reflection's image (water, mirror) is drawn with the bands of
@@ -1379,7 +1397,7 @@ fn band_sky_reflected(surface: vec3<f32>) -> vec3<f32> {
 // light will be given.
 fn band_unbanded(surface: vec3<f32>) -> vec3<f32> {
     if (!bands_on()) { return vec3<f32>(1.0); }
-    return vec3<f32>(1.0) / max(band_own(band_gain(surface)), vec3<f32>(1e-3));
+    return vec3<f32>(1.0) / max(band_own_at(surface), vec3<f32>(1e-3));
 }
 
 // The sky's own light, always Far: taken before the water's fog, so that

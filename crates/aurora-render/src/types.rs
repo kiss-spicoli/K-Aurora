@@ -2950,6 +2950,44 @@ impl DistanceBands {
         lum(sun_color) * sun / 3.0 + lum(zenith).max(lum(horizon)) * ambient * ambient_gain * probe_ambiance.max(1.0)
     }
 
+    /// Tests only (kiss-spicoli/K-Aurora#57, sample pictures for the user):
+    /// AURORA_DEMO_BANDS_BOUND="way,down,up". A distance's brightness as an
+    /// avatar takes it is held at most `down` stops below and `up` stops
+    /// above nothing set: as set up to half of that, then ever closer to it.
+    /// Way 1: in the Background; way 2: in all three distances.
+    pub fn demo_avatar_bound() -> Option<(u32, f32, f32)> {
+        static BOUND: std::sync::OnceLock<Option<(u32, f32, f32)>> = std::sync::OnceLock::new();
+        *BOUND.get_or_init(|| {
+            let v = std::env::var("AURORA_DEMO_BANDS_BOUND").ok()?;
+            let mut f = v.split(',').map(|f| f.trim().parse::<f32>().ok());
+            let (way, down, up) = (f.next()??, f.next()??, f.next()??);
+            (way >= 1.0).then_some((way as u32, down, up))
+        })
+    }
+
+    /// `stops` held within -`down` and `up`: as given up to half of either,
+    /// then ever closer to it, without a corner.
+    fn held(stops: f32, down: f32, up: f32) -> f32 {
+        let knee = 0.5 * if stops < 0.0 { down } else { up }.max(0.0);
+        let size = stops.abs();
+        if size <= knee {
+            return stops;
+        }
+        (knee + knee * ((size - knee) / knee.max(1e-6)).tanh()).copysign(stops)
+    }
+
+    /// What a distance's `gain` is times, less 1, on an avatar's surface, so
+    /// that what the avatar takes of it (`gain` to the power of "On avatars",
+    /// `p`) has its luminance held (`held`). 0: as it is.
+    fn bound_more(gain: Vec3, p: f32, down: f32, up: f32) -> f32 {
+        let lum = gain.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        if p <= 0.0 || lum <= 0.0 {
+            return 0.0;
+        }
+        let stops = p * lum.log2();
+        ((Self::held(stops, down, up) - stops) / p).exp2() - 1.0
+    }
+
     /// The frame's `band_light` (common.wgsl): the sun's and the received
     /// indirect light's gains, then the sky's ambient and the objects' sun
     /// colour, Near, Mid, Far each. All zero without `light`; [0].w 1 with it.
@@ -2966,6 +3004,15 @@ impl DistanceBands {
                 *row = v.extend(0.0).to_array();
             }
             rows[0][3] = 1.0;
+        }
+        // (tests only: `w` of rows 2 to 4, `band_own_at` in common.wgsl)
+        if let Some((way, down, up)) = Self::demo_avatar_bound() {
+            let p = self.avatars.clamp(0.0, 1.0);
+            for (i, gain) in [self.near_gain, self.mid_gain, self.far_gain].into_iter().enumerate() {
+                if way >= 2 || i == 2 {
+                    rows[2 + i][3] = Self::bound_more(gain, p, down, up);
+                }
+            }
         }
         rows
     }
@@ -5300,5 +5347,35 @@ mod tests {
                      if ((frame_light_mode_z() & A) != 0u && (frame_light_mode_z() & 0xffu) == 1u) {}\n\
                      if ((frame_light_mode_z() & B) != 0u || (frame_light_mode_z() & C) != 0u) {}";
         assert_eq!(sharing_a_bit(&light_mode_flags(&[clash])), [("A", "B")]);
+    }
+}
+
+#[cfg(test)]
+mod demo_bound_tests {
+    use super::*;
+
+    /// A bound leaves what is small as it is, never passes its limit and
+    /// turns nothing back; what the avatar takes of the gain it is times is
+    /// the held one, whatever "On avatars" says.
+    #[test]
+    fn the_sample_pictures_bound() {
+        let held = DistanceBands::held;
+        assert_eq!(held(-0.9, 2.0, 1.0), -0.9);
+        assert_eq!(held(0.4, 2.0, 1.0), 0.4);
+        let mut last = -2.0;
+        for i in 0..=100 {
+            let stops = -5.0 + i as f32 * 0.1;
+            let now = held(stops, 2.0, 1.0);
+            assert!(now >= last && (-2.0..=1.0).contains(&now), "{stops}: {now} after {last}");
+            last = now;
+        }
+        for p in [1.0, 0.5] {
+            let gain = Vec3::splat(1.0 / 16.0);
+            let more = DistanceBands::bound_more(gain, p, 2.0, 1.0);
+            let taken = (gain.x * (1.0 + more)).powf(p).log2();
+            assert!((taken - held(p * -4.0, 2.0, 1.0)).abs() < 1e-3, "{p}: {taken}");
+        }
+        assert_eq!(DistanceBands::bound_more(Vec3::ONE, 1.0, 2.0, 1.0), 0.0);
+        assert_eq!(DistanceBands::bound_more(Vec3::ZERO, 1.0, 2.0, 1.0), 0.0);
     }
 }

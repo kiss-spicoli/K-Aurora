@@ -10372,6 +10372,61 @@ fn crowd_body_te(k: u32, dark: bool) -> Arc<TextureEntry> {
     Arc::new(t)
 }
 
+/// Tests only (kiss-spicoli/K-Aurora#57, sample pictures for the user):
+/// AURORA_DEMO_LINEUP=1 places the first ten of the crowd as a line-up seen
+/// from `lineup_view`, the same avatar in pale and in dark clothes at each
+/// distance, facing the eye, with no attachments: (degrees to the right of the
+/// view, meters from the eye along the floor, dark). With inner edge 8 m and
+/// outer 14 m: two Near, two Mid, one before and one behind the outer edge,
+/// two Far, and two more a little behind them, which AURORA_MAX_AVATARS=9
+/// leaves as flat pictures.
+const LINEUP: [(f32, f32, bool); 10] = [
+    (-23.0, 6.0, false),
+    (-15.5, 6.0, true),
+    (-8.5, 10.5, false),
+    (-4.0, 10.5, true),
+    (1.0, 12.6, false),
+    (5.5, 15.4, false),
+    (10.5, 18.5, false),
+    (14.0, 18.5, true),
+    (18.5, 18.8, false),
+    (22.0, 18.8, true),
+];
+
+pub fn lineup() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("AURORA_DEMO_LINEUP").is_some())
+}
+
+/// The line-up's camera: eye and focus.
+pub fn lineup_view() -> (Vec3, Vec3) {
+    let (x, y) = (128.5, 130.0);
+    let eye = Vec3::new(x, y, floor_at(x, y) + 2.2);
+    (eye, Vec3::new(x + 12.0, y, floor_at(x + 12.0, y) + 0.9))
+}
+
+/// Where the line-up's `k`-th stands, turned to the eye, and what it wears.
+fn lineup_place(k: u32) -> Option<(Vec3, f32, Arc<TextureEntry>)> {
+    let &(right, meters, dark) = LINEUP.get(k as usize).filter(|_| lineup())?;
+    let eye = lineup_view().0;
+    let (sin, cos) = right.to_radians().sin_cos();
+    // (the view looks along +X: right of it is -Y)
+    let (x, y) = (eye.x + meters * cos, eye.y - meters * sin);
+    let mut t = (*te([1.0; 4], 0, false, 0.0)).clone();
+    for (slot, name, _) in crate::scene::avatar::BAKES {
+        let kind = match name {
+            "head" if dark => TEX_BAKE_DARK_SKIN,
+            "upper" | "lower" | "skirt" | "hair" | "leftarm" | "leftleg" if dark => TEX_BAKE_DARK_CLOTH,
+            _ => continue,
+        };
+        if let Some(f) = t.faces.get_mut(slot) {
+            f.texture = kind;
+        }
+    }
+    let yaw = (eye.y - y).atan2(eye.x - x);
+    Some((Vec3::new(x, y, floor_at(x, y) + 0.84), yaw, Arc::new(t)))
+}
+
 pub fn crowd_events(n: u32, rigged: bool) -> Vec<NetEvent> {
     let boxp = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
     let sphere = shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, 100, 0, 0);
@@ -10391,13 +10446,14 @@ pub fn crowd_events(n: u32, rigged: bool) -> Vec<NetEvent> {
     let panels = shirt_option("panels");
     for k in 0..n {
         let avatar_id = crowd_skin::local_id(k);
+        let line = lineup_place(k);
         let mut a = prim(
             avatar_id,
-            crowd_skin::origin(k, n, shirts),
-            Quat::from_rotation_z(k as f32 * 0.7),
+            line.as_ref().map_or_else(|| crowd_skin::origin(k, n, shirts), |l| l.0),
+            Quat::from_rotation_z(line.as_ref().map_or(k as f32 * 0.7, |l| l.1)),
             Vec3::new(0.45, 0.6, 1.9),
             boxp,
-            crowd_body_te(k, dark),
+            line.as_ref().map_or_else(|| crowd_body_te(k, dark), |l| l.2.clone()),
             ExtraParams::default(),
             "",
         );
@@ -10410,6 +10466,9 @@ pub fn crowd_events(n: u32, rigged: bool) -> Vec<NetEvent> {
             sources: Vec::new(),
         });
         objects.push(a);
+        if line.is_some() {
+            continue;
+        }
         // the meshes of a dressed avatar: body, hair, clothes; some with a
         // script and see-through faces, which the hover search must test
         for i in 0..club.map_or(0, |c| if shirts { 1 } else { c.0 }) {
