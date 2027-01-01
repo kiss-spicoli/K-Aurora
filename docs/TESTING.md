@@ -6722,7 +6722,11 @@ both open states and the selection count. Capture at frame 620.
   the bands on they are drawn from the sky's light without Far's gain, at
   their own brightness; `AURORA_DEMO_BANDS_RAYS=<-2..2>` sets it in stops
   ("Personal lighting"'s Sun and moon rays slider, 0 by default). Nothing is
-  saved. Local lights keep their brightness. The water surface follows (its
+  saved. Local lights keep their brightness, on flat avatar pictures too: put a
+  crowd under lamps (`AURORA_DEMO_CROWD=40`, `AURORA_DEMO_LIGHTS=64`) and
+  compare the run where `AURORA_MAX_AVATARS=4` makes the far ones flat with
+  one where all are drawn in full (the same brightness; under a coloured lamp
+  not quite the same hue). The water surface follows (its
   own brightness by band stays at 0). Clouds take Far's light, as the sky
   does; particles, debris and falling rain and snow do not follow the bands.
   The exposure takes the bands out of what it meters, but not fully at lamps,
