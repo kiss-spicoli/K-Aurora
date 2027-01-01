@@ -6725,7 +6725,9 @@ both open states and the selection count. Capture at frame 620.
   saved. Local lights keep their brightness. The water surface follows (its
   own brightness by band stays at 0). Clouds take Far's light, as the sky
   does; particles, debris and falling rain and snow do not follow the bands.
-  The exposure meters the picture without the bands, so they do not move it.
+  The exposure takes the bands out of what it meters, but not fully at lamps,
+  glow and highlights: a strongly darkened distance can still move it a
+  little.
 - **`AURORA_DEMO_PROJECTOR=1|point`**: four lights, three of them
   projectors: a white projector facing a wall at 4.5 m, which projects
   the demo image (four colour quarters around a white disc), with

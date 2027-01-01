@@ -229,9 +229,11 @@ impl App {
         self.env_ui.balance = balance;
         self.env_ui.director = self.panels.director;
         self.env_ui.classic_sky = !self.options_ui.sky_tone_mapped;
-        // (the sky is captured as the local one at the first change of it,
-        // not on opening: the distances' values alone stay with the shared
-        // environment)
+        // The sky is captured as the local one at the first change of it, not
+        // on opening, so that the distances' values alone stay with the shared
+        // environment. The Legacy Viewer and Firestorm take the sky over when
+        // their window opens (`LLFloaterEnvironmentAdjust::onOpen` calls
+        // `captureCurrentEnvironment`).
         let draw_distance = self.settings.own_draw_distance();
         let found = self.band_finder.edges();
         let demo = self.demo_bands.is_some();

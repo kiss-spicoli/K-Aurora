@@ -138,8 +138,10 @@ fn band_at(uv: vec2<f32>) -> Band {
     return Band(gain, w, d > 0.0 && !sea);
 }
 
-// A distance has a value of its own (Distance Bands). Off, the metering has
-// no code for them: `Exposure` picks the pipeline by `band_mid.w`.
+// Something of the distances is drawn (Distance Bands: a value of a distance
+// or of "All", the sun rays' brightness among them, or the colours of "Show
+// the distances"). Off, the metering has no code for them: `Exposure` picks
+// the pipeline by `band_mid.w`.
 override BANDS: bool = false;
 
 // The luminance of one cell of the grid (luminanceF.glsl).

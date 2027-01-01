@@ -10,10 +10,11 @@
 // See NOTICE.md.
 
 //! The distance part at the top of "Personal lighting": KStorm's Distance
-//! Bands, without its Subject, which is not ported yet, and with a Near band
-//! of Aurora's own. "All" is the whole view; Foreground, Midground and
-//! Background follow it until one of their values is changed. It edits
-//! `world::distance_bands` and, for "All", the sky's ambient and sun colour.
+//! Bands, without its "Subject" setting (here the viewer finds what Midground
+//! lies around by itself), and with a Near band of Aurora's own. "All" is the
+//! whole view; Foreground, Midground and Background follow it until one of
+//! their values is changed. It edits `world::distance_bands` and, for "All",
+//! the sky's ambient and sun colour.
 
 use egui::{RichText, Vec2};
 use glam::Vec3;

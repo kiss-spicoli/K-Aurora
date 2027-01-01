@@ -399,9 +399,11 @@ const FOLD_PROBES_ENABLED: u32 = 0u;
 // No water or snow marked in any of this frame's joint palettes.
 const FOLD_AVATAR_NO_WATER: bool = false;
 const FOLD_AVATAR_NO_SNOW: bool = false;
-// No distance has a value of its own this frame (Distance Bands, the light
-// balance's gains and colours with them): the bands' functions return what
-// they are given, and their code is left out. Off, the uniforms are read.
+// Nothing of the distances is drawn this frame (Distance Bands: no value of
+// theirs or of "All", the ambient and sun colours and the sun rays'
+// brightness among them, is set, and "Show the distances" draws no colours):
+// the bands' functions return what they are given, and their code is left
+// out. Off, the uniforms are read.
 const FOLD_NO_BANDS: bool = false;
 // The water's own, in its sets alone (pipeline_fold.rs `WaterSwitches`): the
 // eye is over the water, and no rain falls on it. Off, the uniforms are read.
@@ -4876,8 +4878,6 @@ fn ll_local_scale() -> f32 {
     return select(1.0, 0.9, ll_classic_mode());
 }
 
-// Sun and sky lighting of a classic (Blinn-Phong) surface: softenLightF
-// legacy branch before its final_scale. `base` is the linear albedo.
 // The indirect light's gain where `ll_banded` was last asked for, for
 // `ll_classic_sun_ambient`, which has no place to ask with.
 var<private> band_indirect: vec3<f32> = vec3<f32>(1.0);
@@ -4902,6 +4902,8 @@ fn ll_banded(a: LLAtmos, world_pos: vec3<f32>) -> LLAtmos {
     return o;
 }
 
+// Sun and sky lighting of a classic (Blinn-Phong) surface: softenLightF
+// legacy branch before its final_scale. `base` is the linear albedo.
 fn ll_classic_sun_ambient(base: vec3<f32>, n: vec3<f32>, shadow: f32, frag: vec2<f32>, a: LLAtmos) -> vec3<f32> {
     let nl_sun = max(dot(n, frame.sun_dir.xyz), 0.0);
     if (ll_classic_mode()) {
