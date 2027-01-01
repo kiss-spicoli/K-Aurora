@@ -1010,6 +1010,9 @@ pub struct ImpostorCapture {
     pub at: Vec3,
     pub opaque: Vec<DrawCmd>,
     pub blend: Vec<DrawCmd>,
+    /// Keep the local lights' share of each texel for the card (Distance
+    /// bands): the picture's alpha is then coverage plus share.
+    pub shares: bool,
 }
 
 impl ImpostorCapture {
@@ -1024,13 +1027,23 @@ impl ImpostorCapture {
 /// silhouette of an avatar over the complexity limit), so its card takes no
 /// haze on a classic sky, as the silhouette drawn in full.
 pub const IMPOSTOR_FULLBRIGHT: u32 = 1 << 31;
+/// Flag of `ImpostorSprite::tile`: its picture's alpha holds the local
+/// lights' share of each texel's light over the coverage
+/// (`ImpostorCapture::shares`), and so is read texel by texel.
+pub const IMPOSTOR_SHARES: u32 = 1 << 29;
+/// Flag of `ImpostorSprite::tile`, with `IMPOSTOR_SHARES`: the card leaves
+/// that share as it is while its distance dims the rest.
+pub const IMPOSTOR_USE_SHARES: u32 = 1 << 28;
+/// The atlas tile's bits of `ImpostorSprite::tile`.
+pub const IMPOSTOR_TILE_MASK: u32 = IMPOSTOR_USE_SHARES - 1;
 
 /// Impostor card: `center ± right ± up` (half extents, world space).
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct ImpostorSprite {
     pub center: [f32; 3],
-    /// Atlas tile, with `IMPOSTOR_FULLBRIGHT`.
+    /// Atlas tile (`IMPOSTOR_TILE_MASK`), with `IMPOSTOR_FULLBRIGHT`,
+    /// `IMPOSTOR_PENDING`, `IMPOSTOR_SHARES` and `IMPOSTOR_USE_SHARES`.
     pub tile: u32,
     pub right: [f32; 3],
     pub up: [f32; 3],
@@ -4487,6 +4500,7 @@ mod tests {
             at: Vec3::ZERO,
             opaque: vec![cmd(11)],
             blend: vec![cmd(12)],
+            shares: false,
         });
         scene.gpu = Some(crate::gpu_cull::GpuCullView {
             first_person: None,

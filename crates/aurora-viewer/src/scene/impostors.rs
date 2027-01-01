@@ -17,8 +17,8 @@
 //! near, at once when the view turns or the avatar moves).
 
 use aurora_render::{
-    IMPOSTOR_CAPTURES, IMPOSTOR_FULLBRIGHT, IMPOSTOR_MAX_TILES, IMPOSTOR_PENDING, IMPOSTOR_TILE, IMPOSTOR_TILES, ImpostorCapture,
-    ImpostorSprite, PointLight,
+    IMPOSTOR_CAPTURES, IMPOSTOR_FULLBRIGHT, IMPOSTOR_MAX_TILES, IMPOSTOR_PENDING, IMPOSTOR_SHARES, IMPOSTOR_TILE, IMPOSTOR_TILES,
+    IMPOSTOR_USE_SHARES, ImpostorCapture, ImpostorSprite, PointLight,
 };
 use glam::Vec3;
 use std::collections::{HashMap, HashSet};
@@ -27,6 +27,7 @@ use std::time::Instant;
 use super::blend_order::{self, BlendEntry};
 use super::{CullView, Scene};
 use crate::snapshot::placed_lights::FrameLight;
+use crate::world::distance_bands::DistanceBands;
 
 /// Half size of the framed square around an avatar (m): body, hair, worn
 /// objects.
@@ -208,6 +209,12 @@ struct State {
     shown: bool,
     /// Its picture holds light that is no more (`Impostors::lights_changed`).
     due: bool,
+    /// Its picture keeps the local lights' share of each texel
+    /// (`ImpostorCapture::shares`).
+    holds_shares: bool,
+    /// That share is of lamps that no longer shine ("Only studio lights" was
+    /// switched): the card leaves it be until the picture is taken again.
+    stale_share: bool,
 }
 
 #[derive(Default)]
@@ -221,11 +228,19 @@ pub struct Impostors {
     /// last knew them (`studio_lights`).
     studio_only: bool,
     studio: Vec<FrameLight>,
+    /// What of the distances the pictures hold (`DistanceBands::in_pictures`);
+    /// None while they are not in use (`distance_pictures`).
+    distances: Option<DistanceBands>,
     /// The due pictures that may be taken next (`line_up`).
     next: Vec<usize>,
 }
 
 impl Scene {
+    /// See [`Impostors::distance_pictures`].
+    pub fn distance_pictures(&mut self, distances: Option<DistanceBands>) {
+        self.impostors.distance_pictures(distances);
+    }
+
     /// See [`Impostors::studio_lights`].
     pub fn studio_lights(&mut self, only: bool, lights: &[FrameLight]) {
         self.impostors.studio_lights(only, lights);
@@ -342,6 +357,17 @@ impl Impostors {
         self.line_up();
     }
 
+    /// What of the distances the pictures are to hold from this frame on
+    /// (`DistanceBands::in_pictures`). A change takes every picture anew;
+    /// until its turn an avatar keeps the one it has, and its card dims that
+    /// whole where it holds no share of the lamps.
+    fn distance_pictures(&mut self, distances: Option<DistanceBands>) {
+        if self.distances != distances {
+            self.distances = distances;
+            self.lights_changed();
+        }
+    }
+
     /// The studio lights of this frame, and whether they alone shine ("Only
     /// studio lights"). A picture from before a change would show a far avatar
     /// lit by a lamp that is off, so it is not left to its period: a change of
@@ -362,6 +388,11 @@ impl Impostors {
         self.studio.clear();
         self.studio.extend_from_slice(lights);
         if switched {
+            // (a share of lamps that went out would leave a card bright where
+            // none shines)
+            for s in self.states.values_mut() {
+                s.stale_share = true;
+            }
             self.lights_changed();
         } else {
             // (the corner of the framed volume: as far as the picture shows)
@@ -476,6 +507,8 @@ impl Impostors {
                         seen: now,
                         shown: true,
                         due: false,
+                        holds_shares: false,
+                        stale_share: false,
                     },
                 );
             }
@@ -523,6 +556,7 @@ impl Impostors {
             captures: Vec::new(),
             sprites: Vec::new(),
         };
+        let shares = self.distances.is_some();
         for idx in take {
             let Some(a) = avatars.iter().find(|a| a.idx == idx) else {
                 continue;
@@ -539,6 +573,8 @@ impl Impostors {
             s.taken = Some((now, dir, center));
             s.silhouette = a.silhouette;
             s.due = false;
+            s.holds_shares = shares;
+            s.stale_share = false;
             plan.capture.insert(idx, plan.captures.len());
             plan.captures.push(ImpostorCapture {
                 tile: s.tile,
@@ -549,6 +585,7 @@ impl Impostors {
                 at: center,
                 opaque: Vec::new(),
                 blend: Vec::new(),
+                shares,
             });
         }
         // A card for every visible impostor, even before its first capture
@@ -576,7 +613,12 @@ impl Impostors {
                 record: a.record,
                 center: a.center.to_array(),
                 tile: s.map_or(IMPOSTOR_PENDING | IMPOSTOR_FULLBRIGHT, |s| {
-                    s.tile | if s.silhouette { IMPOSTOR_FULLBRIGHT } else { 0 }
+                    let shares = match (s.holds_shares, s.stale_share) {
+                        (false, _) => 0,
+                        (true, true) => IMPOSTOR_SHARES,
+                        (true, false) => IMPOSTOR_SHARES | IMPOSTOR_USE_SHARES,
+                    };
+                    s.tile | shares | if s.silhouette { IMPOSTOR_FULLBRIGHT } else { 0 }
                 }),
                 right: (right * HALF).to_array(),
                 up: (up * HALF).to_array(),
@@ -1074,6 +1116,7 @@ mod tests {
             at: Vec3::ZERO,
             opaque: Vec::new(),
             blend: Vec::new(),
+            shares: false,
         }
     }
 
@@ -1616,6 +1659,71 @@ mod tests {
             assert!(plan.sprites.iter().all(|s| s.tile & IMPOSTOR_PENDING == 0));
         }
         all
+    }
+
+    /// The share flags of the cards of the frame after `now`, by avatar.
+    fn share_flags(impostors: &mut Impostors, far: &[Far], now: &mut Instant) -> Vec<u32> {
+        *now += Duration::from_millis(1);
+        let plan = impostors.plan(far, Vec3::ZERO, *now);
+        plan.sprites
+            .iter()
+            .map(|s| s.tile & (IMPOSTOR_SHARES | IMPOSTOR_USE_SHARES))
+            .collect()
+    }
+
+    const KEPT: u32 = IMPOSTOR_SHARES | IMPOSTOR_USE_SHARES;
+
+    fn dimmed(exposure: f32) -> Option<DistanceBands> {
+        DistanceBands {
+            exposure,
+            ..Default::default()
+        }
+        .in_pictures(false)
+    }
+
+    #[test]
+    fn pictures_keep_the_lamps_share_from_the_time_the_distances_are_in_use() {
+        let (mut impostors, far, mut now) = pictured();
+        assert_eq!(share_flags(&mut impostors, &far, &mut now), [0; 5]);
+        // into use: every picture anew, two a frame
+        aged(&mut impostors, now, OLD_ENOUGH);
+        impostors.distance_pictures(dimmed(-2.0));
+        let first = share_flags(&mut impostors, &far, &mut now);
+        assert_eq!(first.iter().filter(|&&f| f == KEPT).count(), 2, "{first:?}");
+        retaken(&mut impostors, &far, &mut now, 3);
+        assert_eq!(share_flags(&mut impostors, &far, &mut now), [KEPT; 5]);
+        // another strength of them is the card's to apply
+        aged(&mut impostors, now, OLD_ENOUGH);
+        impostors.distance_pictures(dimmed(-3.0));
+        assert_eq!(retaken(&mut impostors, &far, &mut now, 1), [0usize; 0]);
+        // out of use: a picture that holds shares is still read as one until
+        // it is taken anew
+        impostors.distance_pictures(None);
+        let first = share_flags(&mut impostors, &far, &mut now);
+        assert_eq!(first.iter().filter(|&&f| f == KEPT).count(), 3, "{first:?}");
+        assert_eq!(first.iter().filter(|&&f| f == 0).count(), 2, "{first:?}");
+        retaken(&mut impostors, &far, &mut now, 3);
+        assert_eq!(share_flags(&mut impostors, &far, &mut now), [0; 5]);
+    }
+
+    #[test]
+    fn a_studio_light_that_moves_leaves_the_cards_their_share() {
+        let (mut impostors, far, mut now) = pictured();
+        impostors.distance_pictures(dimmed(-2.0));
+        aged(&mut impostors, now, OLD_ENOUGH);
+        retaken(&mut impostors, &far, &mut now, 4);
+        for frame in 0..8 {
+            impostors.studio_lights(false, &[studio_lamp(frame as f32 * 0.1)]);
+            assert_eq!(share_flags(&mut impostors, &far, &mut now), [KEPT; 5], "frame {frame}");
+        }
+        // "Only studio lights": the lamps of the old shares went out
+        aged(&mut impostors, now, OLD_ENOUGH);
+        impostors.studio_lights(true, &[studio_lamp(0.0)]);
+        let first = share_flags(&mut impostors, &far, &mut now);
+        assert_eq!(first.iter().filter(|&&f| f == KEPT).count(), 2, "{first:?}");
+        assert_eq!(first.iter().filter(|&&f| f == IMPOSTOR_SHARES).count(), 3, "{first:?}");
+        retaken(&mut impostors, &far, &mut now, 3);
+        assert_eq!(share_flags(&mut impostors, &far, &mut now), [KEPT; 5]);
     }
 
     fn studio_lamp(x: f32) -> FrameLight {

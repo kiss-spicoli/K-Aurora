@@ -7097,7 +7097,7 @@ impl Impostors {
             .impostor_sprites
             .iter()
             .filter(|s| s.tile & IMPOSTOR_PENDING == 0)
-            .map(|s| s.tile & !IMPOSTOR_FULLBRIGHT)
+            .map(|s| s.tile & IMPOSTOR_TILE_MASK)
             .chain(lists.impostor_captures.iter().map(|c| c.tile))
             .max()
             .map_or(0, |tile| tile + 1);
@@ -19101,6 +19101,9 @@ impl Backend {
             if let Some(bands) = &f.bands {
                 (u.band_light, u.band_water[3]) = bands.picture_light(c.at.distance(f.camera_pos));
             }
+            // and what share of each texel is the local lights', so that the
+            // card can leave it as it is (common.wgsl `picture_lamp_share`)
+            u.band_light[1][3] = f32::from(c.shares);
             // flat: the card is bent where it stands (vs_impostor)
             u.curvature = [0.0; 4];
             let r = IMPOSTOR_TILE as f32;

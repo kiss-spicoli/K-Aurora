@@ -3770,6 +3770,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     // the air's light in front, the same before an avatar as beside it.
     let far_gain = band_gain(in.world_pos);
     let gain = band_own(far_gain);
+    picture_lamp_share(col, lamps);
     col = band_split(col, lamps, gain);
     own = band_split(own, lamps, gain);
     if ((rec.flags.x & FLAG_HIGHLIGHT) != 0u) {
@@ -6366,6 +6367,11 @@ struct SpriteIn {
 // of an avatar over the complexity limit).
 const IMPOSTOR_FULLBRIGHT: u32 = 0x80000000u;
 const IMPOSTOR_PENDING: u32 = 0x40000000u;
+// Its picture's alpha is coverage plus the local lights' share of each texel
+// (common.wgsl `picture_lamp_share`), and whether the card keeps that share.
+const IMPOSTOR_SHARES: u32 = 0x20000000u;
+const IMPOSTOR_USE_SHARES: u32 = 0x10000000u;
+const IMPOSTOR_TILE_MASK: u32 = 0x0fffffffu;
 
 struct SpriteOut {
     @builtin(position) clip: vec4<f32>,
@@ -6386,7 +6392,7 @@ fn vs_impostor(in: SpriteIn) -> SpriteOut {
     let c = corners[in.vid % 6u];
     let p = in.center + in.right * c.x + in.up * c.y;
     let per = u32(impostor_tiles_per_row);
-    let tile = (in.tile & ~(IMPOSTOR_FULLBRIGHT | IMPOSTOR_PENDING)) % (per * per);
+    let tile = (in.tile & IMPOSTOR_TILE_MASK) % (per * per);
     let origin = vec2<f32>(f32(tile % per), f32(tile / per));
     var out: SpriteOut;
     out.clip = world_clip(p);
@@ -6399,8 +6405,13 @@ fn vs_impostor(in: SpriteIn) -> SpriteOut {
     return out;
 }
 
+// The local lights' light in the texel `impostor_sample` read last, over the
+// same coverage as the colour it returned; zero for a picture without shares.
+var<private> impostor_lamps: vec3<f32>;
+
 // Bounded capture work and memory must never make a resident disappear.
 // A neutral silhouette card costs no skeleton or attachment draws while waiting.
+// The one reader of the atlas: its alpha is always the coverage alone.
 fn impostor_sample(in: SpriteOut) -> vec4<f32> {
     if ((in.tile & IMPOSTOR_PENDING) != 0u) {
         let p = fract(in.uv * impostor_tiles_per_row) * 2.0 - 1.0;
@@ -6409,8 +6420,29 @@ fn impostor_sample(in: SpriteOut) -> vec4<f32> {
         return vec4<f32>(vec3<f32>(0.35), select(0.0, 1.0, min(head, body) < 1.0));
     }
     let per = u32(impostor_tiles_per_row);
-    let layer = i32((in.tile & ~IMPOSTOR_FULLBRIGHT) / (per * per));
-    return textureSampleLevel(impostor_atlas, impostor_sampler, in.uv, layer, 0.0);
+    let layer = i32((in.tile & IMPOSTOR_TILE_MASK) / (per * per));
+    if ((in.tile & IMPOSTOR_SHARES) == 0u) {
+        return textureSampleLevel(impostor_atlas, impostor_sampler, in.uv, layer, 0.0);
+    }
+    // a picture with shares: the filter would mix coverage and share in one
+    // number, so the four texels are weighted here, each one's two apart
+    let size = textureDimensions(impostor_atlas);
+    let p = in.uv * vec2<f32>(size) - 0.5;
+    let base = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    let last = vec2<i32>(size) - vec2<i32>(1);
+    var sum = vec4<f32>(0.0);
+    var lamps = vec3<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        let corner = vec2<i32>(i & 1, i >> 1u);
+        let side = select(vec2<f32>(1.0) - f, f, corner == vec2<i32>(1));
+        let weight = side.x * side.y;
+        let t = textureLoad(impostor_atlas, clamp(base + corner, vec2<i32>(0), last), layer, 0);
+        sum += vec4<f32>(t.rgb, min(t.a, 1.0)) * weight;
+        lamps += t.rgb * (clamp(t.a - 1.0, 0.0, 1.0) * weight);
+    }
+    impostor_lamps = lamps;
+    return sum;
 }
 
 fn impostor_color(in: SpriteOut) -> vec4<f32> {
@@ -6423,17 +6455,24 @@ fn impostor_color(in: SpriteOut) -> vec4<f32> {
     // full (the haze of a classic sky, which a fullbright face does not
     // take; the fog of the others)
     var col = t.rgb / max(t.a, 1e-3);
+    // what of it the picture's local lights gave, where the card is to leave
+    // that as it is
+    var lamps = vec3<f32>(0.0);
+    if ((in.tile & IMPOSTOR_USE_SHARES) != 0u) {
+        lamps = impostor_lamps / max(t.a, 1e-3);
+    }
     if (is_classic_sky()) {
         if (in.fullbright == 0u) {
-            col = ll_haze(col, ll_atmos(in.world_pos - frame.camera_pos.xyz));
+            let air = ll_atmos(in.world_pos - frame.camera_pos.xyz);
+            col = ll_haze(col, air);
+            lamps *= air.atten;
         }
     }
-    // (distance bands: the picture's local lights cannot be told apart, so
-    // the whole card takes its band, as "On avatars" has it; the haze takes
-    // the distance's own)
+    // (distance bands: all of the card but its picture's local lights takes
+    // its band, as "On avatars" has it; the haze takes the distance's own)
     band_take(true);
     let gain = band_gain(in.world_pos);
-    col *= band_own(gain);
+    col = band_split(col, lamps, band_own(gain));
     // (the picture's own local lights cannot be told from its sunlight:
     // the whole card takes the depth's dimming)
     col*=select(vec3<f32>(1.0),water_scene_light(in.world_pos),in.fullbright==0u);
@@ -6497,7 +6536,8 @@ fn fs_impostor_capture(in: VsOut, @builtin(front_facing) front: bool) -> @locati
     if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && s.color.a < rec.params.w) {
         discard;
     }
-    return vec4<f32>(s.color.rgb, 1.0);
+    // (alpha: coverage, plus the local lights' share where it is kept)
+    return vec4<f32>(s.color.rgb, 1.0 + picture_share);
 }
 
 // The lowest alpha of a blended face's texel in an impostor's picture: the
@@ -6532,7 +6572,7 @@ fn fs_impostor_capture_blend(in: VsOut, @builtin(front_facing) front: bool) -> @
     if (c.a < IMPOSTOR_SOLID_ALPHA) {
         discard;
     }
-    return vec4<f32>(c.rgb, 1.0);
+    return vec4<f32>(c.rgb, 1.0 + picture_share);
 }
 
 // Their fainter texels (thin and layered hair, lace), drawn after the solid

@@ -15148,6 +15148,11 @@ impl App {
                 self.scene.follow_land(&self.world, self.camera.position, &around, far, views);
                 self.scene.parts.lap(Part::ExtrasLand, t_part);
                 self.scene.lens_lights = self.lens_draws_discs();
+                // (before the lists: they say which flat avatars' pictures
+                // are taken)
+                let held = self.rlva_environment_windows_locked();
+                let distances = self.demo_bands.unwrap_or(self.settings.distance_bands).in_pictures(held);
+                self.scene.distance_pictures(distances);
                 self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
                 let glows = self.placed_glows();
                 self.scene.add_bokeh_lights(&mut gfx.renderer, &cull, &glows);

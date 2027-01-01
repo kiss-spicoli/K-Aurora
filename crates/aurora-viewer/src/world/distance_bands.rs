@@ -246,6 +246,38 @@ impl DistanceBands {
         self.frame(draw_distance, found)
     }
 
+    /// What of these settings the picture of a flat avatar holds, so that a
+    /// change of it takes the pictures anew: None while the distances neither
+    /// dim nor light anything, in a picture or on its card. Brightness and
+    /// tint are the card's to apply at every frame: of them only counts that
+    /// there are some, for the picture then keeps the local lights' share
+    /// (`ImpostorCapture::shares`). `held` as in [`Self::drawn`].
+    pub fn in_pictures(mut self, held: bool) -> Option<Self> {
+        let plain = Self::default();
+        // (neither a picture nor what its card keeps of the lamps)
+        self.show = false;
+        self.water = 0.0;
+        self.rays_exposure = 0.0;
+        for own in &mut self.own {
+            own.water = None;
+        }
+        if held || !self.active() {
+            return None;
+        }
+        // (where the edges lie and "On avatars" are in a picture only through
+        // its ambient and sun colour)
+        if self.own.iter().all(|own| own.ambient.is_none() && own.sunlight.is_none()) {
+            return Some(plain);
+        }
+        self.exposure = 0.0;
+        self.tint = plain.tint;
+        for own in &mut self.own {
+            own.exposure = None;
+            own.tint = None;
+        }
+        Some(self)
+    }
+
     /// What the frame draws: None while nothing differs by distance.
     pub fn frame(&self, draw_distance: f32, found: Option<(f32, f32)>) -> Option<FrameBands> {
         if !self.active() {
@@ -513,6 +545,58 @@ mod tests {
         bands.own[FAR].exposure = Some(-1.0);
         assert!(bands.as_drawn(false).frame(256.0, None).is_some_and(|f| !f.show));
         assert!(bands.show, "the switch stays as it was set");
+    }
+
+    #[test]
+    fn only_what_a_flat_avatars_picture_holds_takes_it_anew() {
+        let holds = |change: &dyn Fn(&mut DistanceBands)| {
+            let mut bands = DistanceBands::default();
+            change(&mut bands);
+            bands.in_pictures(false)
+        };
+        // nothing by distance, or only what no picture and no kept share of it
+        // has a part in
+        assert_eq!(holds(&|_| {}), None);
+        assert_eq!(holds(&|b| b.show = true), None);
+        assert_eq!(holds(&|b| b.water = 1.0), None);
+        assert_eq!(holds(&|b| b.rays_exposure = 1.0), None);
+        assert_eq!(holds(&|b| b.avatars = 0.5), None);
+        // brightness and tint: in use, whatever their strength, edges and "On
+        // avatars"
+        let dimmed = holds(&|b| b.exposure = -2.0);
+        assert!(dimmed.is_some());
+        assert_eq!(holds(&|b| b.exposure = -3.0), dimmed);
+        assert_eq!(holds(&|b| b.own[FAR].tint = Some([1.0, 0.5, 1.0])), dimmed);
+        assert_eq!(
+            holds(&|b| {
+                b.exposure = -2.0;
+                b.inner = 30.0;
+                b.avatars = 0.5;
+            }),
+            dimmed
+        );
+        // a distance's own ambient is in the picture, with where the distances
+        // lie and "On avatars"
+        let lit = |b: &mut DistanceBands| b.own[FAR].ambient = Some([0.5; 3]);
+        assert_ne!(holds(&lit), dimmed);
+        assert_ne!(
+            holds(&|b| {
+                lit(b);
+                b.avatars = 0.5;
+            }),
+            holds(&lit)
+        );
+        assert_ne!(
+            holds(&|b| {
+                lit(b);
+                b.own[MID].sunlight = Some([0.5; 3]);
+            }),
+            holds(&lit)
+        );
+        // held by @setenv: none of it
+        let mut held = DistanceBands::default();
+        held.exposure = -2.0;
+        assert_eq!(held.in_pictures(true), None);
     }
 
     #[test]

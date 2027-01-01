@@ -1795,6 +1795,7 @@ fn rule(v: vec4<f32>) -> f32 {
             at,
             opaque: Vec::new(),
             blend: Vec::new(),
+            shares: false,
         };
         let taken = for_capture(&lights, &capture).unwrap();
         assert_eq!(places(&taken), places(&lights[64..]));

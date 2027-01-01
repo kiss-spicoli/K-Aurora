@@ -1609,6 +1609,7 @@ struct DrawRecord {{flags:vec4<u32>,params:vec4<f32>}};
 var<private> records:array<DrawRecord,1>;
 var<private> given:vec4<f32>;
 var<private> lit:f32;
+var<private> picture_share:f32;
 struct VsOut {{clip:vec4<f32>,record:u32,world_pos:vec3<f32>}};
 struct Material {{color:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
@@ -1617,9 +1618,12 @@ fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {{ret
 fn rain_veiled(c:vec3<f32>,w:vec3<f32>,_portal:bool)->vec3<f32> {{return c;}}
 fn shade_material(v:VsOut,m:Material)->Shaded {{
     lit+=1.0;
+    picture_share=0.25;
     return Shaded(vec4<f32>(m.color.rgb,max(m.color.a,select(0.0,given.z,given.y>0.5))));
 }}
 {constants}{solid}{faint}
+// (the lamps' share of a texel goes with the solid pass's alpha, and the
+// faint pass's blend leaves its own out)
 // 1: a solid texel, 2: a faint one of the alpha and the premultiplied
 // colour the lighting gives, 4: a faint one of another colour; plus 8 for
 // each time the lighting ran
@@ -1634,7 +1638,7 @@ fn rule(v:vec4<f32>)->f32 {{
     let f=fs_impostor_capture_faint(at,front);
     let alpha=max(v.x,select(0.0,v.z,v.y>0.5));
     var out=8.0*lit;
-    if (s.x>=0.0) {{out+=select(4.0,1.0,s.a==1.0&&s.r==0.25);}}
+    if (s.x>=0.0) {{out+=select(4.0,1.0,s.a==1.25&&s.r==0.25);}}
     if (f.x>=0.0) {{out+=select(4.0,2.0,f.a==alpha&&f.r==0.25*alpha);}}
     return out;
 }}",
