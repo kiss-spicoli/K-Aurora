@@ -20379,8 +20379,8 @@ What the inventory must show with these scenarios:
   - Reflections keep the whole list, its first 64 lights when it is longer
     (`light_list.rs`); a probe face has a list of its own, at most 64: the
     studio lights first, then the lamps nearest to the probe. A flat avatar's
-    picture has its own too: the studio lights first, then the lamps that
-    light its avatar most. The long list of the main view follows this
+    picture has its own too: the studio lights that can reach its avatar
+    first, then the lamps that light it most. The long list of the main view follows this
     variable too.
   - In demo: `AURORA_DEMO_LIGHTS=64` with `AURORA_DEMO_CROWD=40`.
 - **`AURORA_BLEND_EARLY_DISCARD=0|alt`**: by default, a fragment of a

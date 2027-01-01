@@ -6717,7 +6717,8 @@ pictures by GPU copy. The two-capture frame budget and full-avatar limit remain
 independent. Pending or over-budget avatars draw neutral silhouette cards rather
 than disappearing; cards have a dynamically sized instance buffer. Past 64
 lamps, a picture takes its own 64 (`light_list.rs` `for_capture`): the studio
-lights, then the lamps that light its avatar most. A change of the studio
+lights that can reach its avatar (a light painting's lamps wherever they are),
+then the lamps that light it most. A change of the studio
 lights has the pictures it reaches taken anew once they are 0.25 s old, and one
 capture of a frame goes as if no light had changed: a light that changes at
 every frame takes a picture four times a second at most, and the pictures it

@@ -43,8 +43,8 @@ const POSE_LEAD: f32 = 0.05;
 /// A picture that a change of light made due is taken for that only once it is
 /// this old (s). A studio light that changes at every frame (it stays with our
 /// walking avatar, or a camera track plays it) would otherwise have the
-/// pictures it reaches taken anew at every frame. A single change is late by at
-/// most as long.
+/// pictures it reaches taken anew at every frame. A change is not sure to be
+/// shown within this time: with many pictures to take, it waits for its turn.
 const LIGHT_WAIT: f32 = 0.25;
 
 /// How impostors are posed. The Legacy Viewer animates an impostor only on

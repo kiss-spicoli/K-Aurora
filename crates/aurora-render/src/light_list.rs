@@ -128,16 +128,29 @@ pub(crate) fn pictures_take_their_own() -> bool {
 /// uniform holds them all. The frame's first 64 are those nearest to the
 /// camera, and an avatar drawn as a picture is far from it: it stood dark
 /// under a lamp past them. The studio lights come first, as everywhere, then
-/// the lamps that light the avatar most, in the frame's order. Equal lamps go
-/// by a fixed order, not by their places in the frame's list, which the camera
-/// changes.
+/// the lamps that light the avatar most, in the frame's order; of both, only
+/// those that can reach it take a place. A light painting's lamps, eight of a
+/// frame at most, are studio lights too, but hold their places wherever they
+/// are: the frames of an exposure differ in them alone, and each must leave a
+/// picture the same room for the others (`PaintedFrame::of_sum`). Equal lamps
+/// go by a fixed order, not by their places in the frame's list, which the
+/// camera changes.
 fn for_picture(lights: &[PointLight], at: Vec3, within: f32) -> Option<Vec<PointLight>> {
     const HELD: usize = crate::light_tiles::LIGHTS;
     if lights.len() <= HELD {
         return None;
     }
     let studio = |l: &PointLight| l.source_id >= 1 << 24;
-    let mut taken: Vec<PointLight> = lights.iter().filter(|l| studio(l)).take(HELD).copied().collect();
+    // how far the lamp is, if it can light something of the avatar
+    let reaches = |l: &PointLight| {
+        let distance = l.position.distance(at);
+        // (a projector lights nothing behind its apex)
+        let behind = |p: &crate::types::Projector| p.direction.dot(at - p.origin) < -within;
+        (distance <= l.radius + within && !l.projector.as_ref().is_some_and(behind)).then_some(distance)
+    };
+    let painted = |l: &PointLight| l.source_id >= 1 << 25;
+    let first = lights.iter().filter(|l| studio(l) && (painted(l) || reaches(l).is_some()));
+    let mut taken: Vec<PointLight> = first.take(HELD).copied().collect();
     let room = HELD - taken.len();
     // of each lamp that can reach: how much of it does, how far it is, and
     // its place in the list
@@ -146,12 +159,7 @@ fn for_picture(lights: &[PointLight], at: Vec3, within: f32) -> Option<Vec<Point
         .enumerate()
         .filter(|(_, l)| !studio(l))
         .filter_map(|(i, l)| {
-            let distance = l.position.distance(at);
-            // (a projector lights nothing behind its apex)
-            let behind = |p: &crate::types::Projector| p.direction.dot(at - p.origin) < -within;
-            if distance > l.radius + within || l.projector.as_ref().is_some_and(behind) {
-                return None;
-            }
+            let distance = reaches(l)?;
             let d = (distance - BODY).max(0.0) / l.radius.max(1e-3);
             Some((l.color.abs().max_element() * attenuation(d, l.falloff), distance, i))
         })
@@ -1653,11 +1661,11 @@ fn rule(v: vec4<f32>) -> f32 {
     #[test]
     fn the_studio_lights_come_first_then_the_lamps_that_light_the_avatar_most() {
         let at = Vec3::new(100.0, 0.0, 0.0);
-        // 3 studio lights, one of them far from the avatar
+        // 3 studio lights by the avatar
         let mut lights: Vec<PointLight> = (0..3)
             .map(|i| PointLight {
                 source_id: (1 << 24) + i,
-                ..light(Vec3::new(i as f32 * 60.0, 0.0, 2.0), 5.0, false)
+                ..light(at + Vec3::new(i as f32 - 1.0, 1.0, 2.0), 5.0, false)
             })
             .collect();
         // 100 lamps over the avatar, every second one bright
@@ -1671,6 +1679,57 @@ fn rule(v: vec4<f32>) -> f32 {
         // the 50 bright ones and 11 dim ones, all in the frame's order
         assert_eq!(taken[3..].iter().filter(|l| l.color.x == 1.0).count(), 50);
         assert!(taken[3..].windows(2).all(|w| w[0].position.x < w[1].position.x));
+    }
+
+    /// Two studio spots that look down, one well under the avatar and one over
+    /// it, and a studio bulb far away: the avatar keeps its own lamps.
+    #[test]
+    fn a_studio_light_that_cannot_reach_the_avatar_takes_no_place() {
+        let at = Vec3::new(100.0, 0.0, 0.0);
+        let studio = |i: u32, l: PointLight| PointLight {
+            source_id: (1 << 24) + i,
+            ..l
+        };
+        let mut lights = vec![
+            studio(0, light(at - Vec3::new(0.0, 0.0, 4.0), 10.0, true)),
+            studio(1, light(at + Vec3::new(0.0, 0.0, 4.0), 10.0, true)),
+            studio(2, light(Vec3::new(0.0, 0.0, 2.0), 5.0, false)),
+        ];
+        lights.extend((0..64).map(|i| light(at + Vec3::new(i as f32 * 0.001, 0.0, 2.0), 10.0, false)));
+        let taken = for_picture(&lights, at, PICTURE).unwrap();
+        assert_eq!(taken.len(), 64);
+        // the spot over it, then all of its own lamps but the weakest one
+        assert_eq!(places(&taken[..1]), places(&lights[1..2]));
+        assert!(taken[1..].iter().all(|l| l.source_id < 1 << 24));
+    }
+
+    /// The frames of an exposure differ in the painting's lamps alone, dark ones
+    /// among them: none may leave a picture more or fewer of the others.
+    #[test]
+    fn a_paintings_lamps_hold_their_places_wherever_they_are() {
+        let at = Vec3::new(100.0, 0.0, 0.0);
+        let own: Vec<PointLight> = (0..100)
+            .map(|i| light(at + Vec3::new(i as f32 * 0.001, 0.0, 2.0), 10.0, false))
+            .collect();
+        let others = |painted: &[PointLight]| {
+            let taken = for_picture(&[painted, &own].concat(), at, PICTURE).unwrap();
+            places(&taken.into_iter().filter(|l| l.source_id < 1 << 24).collect::<Vec<_>>())
+        };
+        let eight = |l: PointLight| -> Vec<PointLight> {
+            (0..8)
+                .map(|k| PointLight {
+                    source_id: (1 << 25) + k,
+                    ..l
+                })
+                .collect()
+        };
+        let dark = eight(PointLight {
+            color: Vec3::ZERO,
+            ..light(Vec3::ZERO, 0.01, false)
+        });
+        let lit = eight(light(at + Vec3::new(0.0, 0.0, 2.0), 1.5, false));
+        assert_eq!(others(&dark).len(), 56);
+        assert_eq!(others(&dark), others(&lit));
     }
 
     #[test]
