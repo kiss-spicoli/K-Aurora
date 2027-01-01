@@ -594,8 +594,10 @@ mod tests {
             holds(&lit)
         );
         // held by @setenv: none of it
-        let mut held = DistanceBands::default();
-        held.exposure = -2.0;
+        let held = DistanceBands {
+            exposure: -2.0,
+            ..DistanceBands::default()
+        };
         assert_eq!(held.in_pictures(true), None);
     }
 
