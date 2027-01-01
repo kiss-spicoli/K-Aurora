@@ -1770,6 +1770,9 @@ fn default_probe_outside(frag: vec2<f32>) -> vec4<f32> {
 // bounce in its stead (`default_probe_outside`) is the surface's own.
 fn probe_band(i: u32, pos: vec3<f32>, v: vec3<f32>, dir: vec3<f32>) -> vec3<f32> {
     if (!bands_on()) { return vec3<f32>(1.0); }
+    // (the folded view that has the default probe alone keeps no code of the
+    // others, as in `sample_probes_pair`)
+    if (FOLD_PROBES_ENABLED == 2u) { return band_sky_reflected(pos); }
     if (i == 0u) { return band_sky_reflected(pos); }
     let sphere = probe_set.probes[i].center_radius;
     if (probe_set.probes[i].params.w != 0.0) {

@@ -1044,6 +1044,11 @@ fn portal_surface(r:DrawRecord,uv:vec2f,aa:f32)->Surface {return Surface();}
 fn apply_fog(c:vec3f,p:vec3f)->vec3f {return c;}
 fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3f,at:vec2f)->bool {return false;}
 fn rain_veiled(c:vec3f,w:vec3f,portal:bool)->vec3f {return c;}
+fn water_fogs_source(p:vec3f)->bool {return false;}
+fn apply_fog_known(c:vec3f,p:vec3f,w:bool)->vec3f {return c;}
+fn band_gain(p:vec3f)->vec3f {return vec3f(1.0);}
+fn band_haze(c:vec3f,p:vec3f,g:vec3f,w:bool)->vec3f {return c;}
+fn band_show(c:vec3f,p:vec3f)->vec3f {return c;}
 fn sample_tex(slot:u32,uv:vec2f)->vec4f {
     if (slot==1u) {return vec4f(128.0/255.0,128.0/255.0,1.0,1.0);}
     return select(vec4f(1.0),vec4f(0.55,0.9,0.25,0.5),slot==2u);

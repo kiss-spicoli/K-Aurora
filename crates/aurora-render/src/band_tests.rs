@@ -155,12 +155,14 @@ fn wet_lamp_highlights_and_glass_glare_stay_out_of_the_bands() {
 
 // Where the default sky is the only probe, the short way through the probes
 // (`FOLD_PROBES_ENABLED == 2u`) keeps the glare's value without the bands, and
-// a classic PBR face that no probe reaches mirrors the sky in Far's band (the
-// shader's text is checked).
+// a classic PBR face that no probe reaches mirrors the sky in Far's band. The
+// band of a probe is then the sky's, before any code of the other probes, which
+// the folded shader leaves out (the shader's text is checked).
 #[test]
 fn the_sky_alone_is_mirrored_banded_and_its_glare_is_not() {
     let common = crate::common_wgsl().replace("\r\n", "\n");
-    let short = common.split_once("if (FOLD_PROBES_ENABLED == 2u) {").expect("the short way").1;
+    let pair = common.split_once("fn sample_probes_pair(").expect("sample_probes_pair").1;
+    let short = pair.split_once("if (FOLD_PROBES_ENABLED == 2u) {").expect("the short way").1;
     let short = short.split_once("return out;").expect("its end").0;
     for line in [
         "let cb = probe_tap(0u, pos, b.dir, b, amblit, outside) * w;",
@@ -168,6 +170,10 @@ fn the_sky_alone_is_mirrored_banded_and_its_glare_is_not() {
     ] {
         assert!(short.contains(line), "sample_probes_pair: {line}");
     }
+    let band = common.split_once("fn probe_band(").expect("probe_band").1;
+    let band = band.split_once("probe_set.probes[").expect("the other probes").0;
+    let alone = "if (FOLD_PROBES_ENABLED == 2u) { return band_sky_reflected(pos); }";
+    assert!(band.contains(alone), "probe_band: {alone}");
     let radiance = common.split_once("fn probe_radiance(").expect("probe_radiance").1;
     let radiance = radiance.split_once("\n}\n").expect("its end").0;
     assert!(
