@@ -133,9 +133,37 @@ jobs:
       - name: Tests of the media host and the updater
         if: ${{ !inputs.tests }}
         run: cargo test --profile ci --locked -p aurora-media -p aurora-updater
+      # The viewer's own tests are one compile that needs 17 to 18 GB, and
+      # this machine has 16 and 3 of swap: it died there ("lost
+      # communication", 2026-12-29 to 31). In 256 pieces instead of 16 the
+      # compile needs 1 to 2 GB less, in the same time; the swap is for
+      # what the next months add.
+      - name: More memory (swap)
+        if: ${{ inputs.tests }}
+        run: |
+          sudo fallocate -l 16G /swap-for-the-tests
+          sudo chmod 600 /swap-for-the-tests
+          sudo mkswap /swap-for-the-tests
+          sudo swapon /swap-for-the-tests
+          free -m
       - name: Tests
         if: ${{ inputs.tests }}
-        run: cargo test --profile ci --workspace --locked
+        run: |
+          # the most memory in use at once, swap and all: a warning long
+          # before the machine's 35 GB (16, 3 and the 16 above) are full
+          (most=0
+          while sleep 5; do
+            now=$(free -m | awk '/^(Mem|Swap):/{sum += $3} END{print sum}')
+            if [ "$now" -gt "$most" ]; then most=$now; echo "$most" > "$RUNNER_TEMP/most"; fi
+          done) &
+          watch=$!
+          code=0
+          cargo test --profile ci --workspace --locked --config profile.ci.package.aurora-viewer.codegen-units=256 || code=$?
+          kill "$watch" || true
+          most=$(cat "$RUNNER_TEMP/most" || echo 0)
+          if [ "$most" -gt 24000 ]; then kind=warning; else kind=notice; fi
+          echo "::$kind title=Memory::The Linux tests needed $most MB at most, of about 35000."
+          exit "$code"
 
   # upstream's `tests` job: the workspace's tests on Windows, in the same
   # three parts on three runners (filters and --skip are exact complements,
