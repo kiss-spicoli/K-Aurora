@@ -143,7 +143,7 @@ fn the_waters_sun_glint_takes_the_band_and_rolls_off_above_its_white() {
 fn wet_lamp_highlights_and_glass_glare_stay_out_of_the_bands() {
     let object = crate::object_wgsl().replace("\r\n", "\n");
     for line in [
-        "let wet_lamps = avatar_wet_local_light(in);",
+        "wet_lamps = avatar_wet_local_light(in);",
         "lamps = (local * lamps_left + wet_lamps * ll_final_scale()) * a.atten;",
         "lamps = lamps * lamps_left + wet_lamps;\n",
         "legacy_glare += clamp(max(max(glare_sky.r, glare_sky.g), glare_sky.b), 0.0, 1.0) * env;",
@@ -151,6 +151,29 @@ fn wet_lamp_highlights_and_glass_glare_stay_out_of_the_bands() {
     ] {
         assert!(object.contains(line), "object.wgsl: {line}");
     }
+}
+
+// Where the default sky is the only probe, the short way through the probes
+// (`FOLD_PROBES_ENABLED == 2u`) keeps the glare's value without the bands, and
+// a classic PBR face that no probe reaches mirrors the sky in Far's band (the
+// shader's text is checked).
+#[test]
+fn the_sky_alone_is_mirrored_banded_and_its_glare_is_not() {
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let short = common.split_once("if (FOLD_PROBES_ENABLED == 2u) {").expect("the short way").1;
+    let short = short.split_once("return out;").expect("its end").0;
+    for line in [
+        "let cb = probe_tap(0u, pos, b.dir, b, amblit, outside) * w;",
+        "out.b_plain = probe_mix(probe_tapped_plain * w, none, sum, 0.0, 0.0, true).rgb;",
+    ] {
+        assert!(short.contains(line), "sample_probes_pair: {line}");
+    }
+    let radiance = common.split_once("fn probe_radiance(").expect("probe_radiance").1;
+    let radiance = radiance.split_once("\n}\n").expect("its end").0;
+    assert!(
+        radiance.contains("let sky = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * band_sky_reflected(pos), hemi, roughness)"),
+        "probe_radiance"
+    );
 }
 
 // A mirror ray that meets nothing brings the probes' image in the bands of
