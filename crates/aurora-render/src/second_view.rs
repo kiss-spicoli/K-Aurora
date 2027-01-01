@@ -276,6 +276,11 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
     params.photo_job = None;
     params.film_job = None;
     params.film_dt = None;
+    // (the window's picture is the one that is painted in)
+    params.sum = None;
+    params.strobe = None;
+    params.lens = None;
+    params.trails = Default::default();
     params.part_pick = None;
     // the bands' distances are found from the window's own picture
     params.depth_grid = 0;
@@ -303,6 +308,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
             height,
             presentation: main.surface.presentation,
             fg_allowed: main.surface.fg_allowed,
+            fg_rate: main.surface.fg_rate,
             // a texture shown in the interface, never a swapchain: never
             // minimised (and never 0 x 0 here, `second_view_packet`)
             minimised: false,

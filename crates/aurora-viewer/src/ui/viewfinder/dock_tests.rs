@@ -1,7 +1,7 @@
 use super::super::side_panel;
 use super::*;
 
-const SCREEN: Vec2 = Vec2::new(1600.0, 1004.0);
+const SCREEN: Vec2 = Vec2::new(1600.0, 1060.0);
 
 fn screen(height: f32) -> Rect {
     Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, height))
@@ -52,6 +52,7 @@ fn the_saved_names_do_not_change() {
             "pad",
             "freeze-world",
             "light",
+            "open-shutter",
             "isolate",
             "filters",
             "camera-presets",
@@ -66,8 +67,15 @@ fn the_saved_names_do_not_change() {
 
 #[test]
 fn the_dock_folds_in_two_when_the_window_is_too_short() {
-    // a column of 13 is 780 points tall, of 15, 888; closer together,
-    // 728 and 828
+    // a column of 12 is 726 points tall, of 13, 780, of 15, 888, of 16, 942;
+    // closer together, 678, 728, 828 and 878
+    assert_eq!(dock_columns(942.0, 16), (1, 10.0));
+    assert_eq!(dock_columns(941.0, 16), (1, 6.0));
+    assert_eq!(dock_columns(878.0, 16), (1, 6.0));
+    assert_eq!(dock_columns(877.0, 16), (2, 10.0));
+    assert_eq!(dock_columns(726.0, 12), (1, 10.0));
+    assert_eq!(dock_columns(678.0, 12), (1, 6.0));
+    assert_eq!(dock_columns(677.0, 12), (2, 10.0));
     assert_eq!(dock_columns(888.0, 15), (1, 10.0));
     assert_eq!(dock_columns(887.0, 15), (1, 6.0));
     assert_eq!(dock_columns(828.0, 15), (1, 6.0));
@@ -77,8 +85,8 @@ fn the_dock_folds_in_two_when_the_window_is_too_short() {
     assert_eq!(dock_columns(727.0, 13), (2, 10.0));
     let all = Prefs::default();
     let on = |height, tool| columns_on(screen(height), &all, tool, tool);
-    assert_eq!(on(944.0, DockTool::Closed), 1);
-    assert_eq!(on(943.0, DockTool::Closed), 2);
+    assert_eq!(on(994.0, DockTool::Closed), 1);
+    assert_eq!(on(993.0, DockTool::Closed), 2);
     assert_eq!(on(864.0, DockTool::Closed), 2, "a 1080p screen at 125 %");
     assert_eq!(on(864.0, DockTool::Absent), 1);
 }
@@ -86,12 +94,12 @@ fn the_dock_folds_in_two_when_the_window_is_too_short() {
 #[test]
 fn the_dock_folds_by_the_buttons_shown_and_the_windows_follow() {
     let on = |prefs: &Prefs| columns_on(screen(864.0), prefs, DockTool::Closed, DockTool::Closed);
-    let two = hiding(&[DockButton::Pad, DockButton::Poser]);
-    assert_eq!(on(&hiding(&[DockButton::Pad])), 2);
-    assert_eq!(on(&two), 1);
+    let three = hiding(&[DockButton::Pad, DockButton::Poser, DockButton::Isolate]);
+    assert_eq!(on(&hiding(&[DockButton::Pad, DockButton::Poser])), 2);
+    assert_eq!(on(&three), 1);
     let right = |prefs: &Prefs| windows_room(screen(864.0), prefs, DockTool::Closed, DockTool::Closed).right();
     assert_eq!(right(&Prefs::default()), 1451.0);
-    assert_eq!(right(&two), 1516.0);
+    assert_eq!(right(&three), 1516.0);
 }
 
 #[test]
@@ -125,11 +133,12 @@ fn one_panel_at_a_time() {
     let panels = [
         DockButton::Drawer,
         DockButton::Light,
+        DockButton::OpenShutter,
         DockButton::Isolate,
         DockButton::Looks,
         DockButton::Presets,
     ];
-    let open = |v: &Viewfinder| [v.drawer, v.light, v.isolate, v.looks, v.presets];
+    let open = |v: &Viewfinder| [v.drawer, v.light, v.open_shutter, v.isolate, v.looks, v.presets];
     for (i, first) in panels.into_iter().enumerate() {
         for (j, second) in panels.into_iter().enumerate() {
             let (mut v, mut s, mut panel, mut out) = (Viewfinder::default(), Settings::default(), SnapshotUi::default(), Vec::new());
@@ -265,7 +274,7 @@ impl Run {
 
     fn shutter(&self) -> Pos2 {
         let dock = self.dock();
-        let above = 6.0 * (DOCK_SIDE + DOCK_GAP) + SHUTTER_ROOM + SHUTTER_SIDE / 2.0;
+        let above = ABOVE as f32 * (DOCK_SIDE + DOCK_GAP) + SHUTTER_ROOM + SHUTTER_SIDE / 2.0;
         Pos2::new(dock.center().x, dock.top() + above)
     }
 
@@ -296,8 +305,8 @@ fn a_right_click_anywhere_on_the_dock_opens_the_menu() {
         ("a button", first),
         ("a gap", gap),
         ("the shutter", run.shutter()),
-        ("Inventory, greyed", run.slot(11)),
-        ("Exit", run.slot(14)),
+        ("Inventory, greyed", run.slot(12)),
+        ("Exit", run.slot(15)),
     ];
     for (what, at) in places {
         let mut run = Run::new(Prefs::default());
@@ -359,11 +368,11 @@ fn a_right_click_leaves_the_held_shutter_alone() {
     assert_eq!(run.out, [Out::HalfPress, Out::Release]);
 }
 
-/// 864 points high, two buttons hidden: one column. All shown again, the
+/// 864 points high, three buttons hidden: one column. All shown again, the
 /// second one comes back where the menu stood: the menu moves clear of it.
 #[test]
 fn the_menu_moves_clear_of_a_second_column_that_comes_back() {
-    let mut run = Run::new(hiding(&[DockButton::Pad, DockButton::Poser]));
+    let mut run = Run::new(hiding(&[DockButton::Pad, DockButton::Poser, DockButton::Isolate]));
     run.screen = screen(864.0);
     run.idle();
     run.right(run.slot(0));
@@ -472,12 +481,12 @@ fn hidden_buttons_leave_the_others_in_order() {
     // shutter the filters
     run.left(run.slot(0));
     assert!(run.v.drawer && !run.v.menu);
-    run.left(run.slot(5));
+    run.left(run.slot(6));
     assert!(run.v.looks && !run.v.isolate);
-    run.left(run.slot(7));
     run.left(run.slot(8));
     run.left(run.slot(9));
-    run.left(run.slot(11));
+    run.left(run.slot(10));
+    run.left(run.slot(12));
     assert_eq!(run.out, [Out::Poser, Out::MyLights, Out::Inventory, Out::Exit]);
 }
 
@@ -500,7 +509,7 @@ fn show_all_brings_every_button_back() {
 fn a_locked_tool_is_greyed_and_its_switch_works() {
     let mut run = Run::new(Prefs::default());
     run.inventory = DockTool::Blocked;
-    run.left(run.slot(11));
+    run.left(run.slot(12));
     assert!(run.out.is_empty(), "a greyed button takes no click");
     run.right(run.slot(0));
     run.left(run.name(DockButton::Inventory).expect("listed"));
@@ -515,6 +524,7 @@ fn a_locked_tool_is_greyed_and_its_switch_works() {
 fn absent_tools_are_in_neither_the_dock_nor_the_menu() {
     let all = Prefs::default();
     assert!(!shown(DockButton::Edit, &all, DockTool::Absent, DockTool::Absent));
+    assert!(!shown(DockButton::OpenShutter, &all, DockTool::Absent, DockTool::Absent));
     let mut run = Run::new(all);
     (run.inventory, run.edit) = (DockTool::Absent, DockTool::Absent);
     run.idle();
