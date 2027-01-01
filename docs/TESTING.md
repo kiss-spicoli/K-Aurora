@@ -9601,6 +9601,8 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_SCENES=1` | The Scenes window saves, renames and deletes views in demo, then quits |
 | `AURORA_DEMO_SCENES=restore` | A later launch restores the saved "Demo view" from its file from several cameras, then quits |
 | `AURORA_DEMO_SCENES=files` | A later launch hands "Demo view" through a file, loads it twice, restores it, then quits |
+| `AURORA_DEMO_SCENES=teleport` | A later launch goes to "Demo view" from a region of another name: a teleport cancelled, one that arrives, one that ends elsewhere, then quits |
+| `AURORA_DEMO_SCENES=neighbour` | Saves a view with the camera over a neighbouring region, restores it with and without that region, and after a teleport, then quits |
 | `AURORA_DEMO_SPELLING=1\|menu\|replace` | Misspelled words underlined in the chat bar and Conversations; their suggestions; auto-replace while typing |
 | `AURORA_DEMO_CONV_EMOJI=1` | Messages of emoji alone in the friend's conversation, drawn large (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_PREVIEWS=1\|states\|videos\|clips\|services\|links\|net` | Picture, GIF and YouTube cards; `clips` shows video files and an animated WebP; `links[:gif\|image\|video]` isolates URL actions; `services[:gyazo,…]` shows service pages and social posts; `net` uses real sites |
@@ -12542,6 +12544,29 @@ Viewer's upload window.
   a number) and restored at 1040 under a draw distance setting of 200 m; the
   viewer quits at 1250. The file dialogs are not opened. Run it with
   `AURORA_FPS_LIMIT=60` or less. Stills: `AURORA_CAPTURE_FRAMES=730,940,1150`.
+- **`AURORA_DEMO_SCENES=teleport`** (`app/scenes.rs`), a launch after `=1`:
+  the demo's region is called "Demo Elsewhere", and the region beside it has
+  the name of "Demo view"'s, as if just left by a teleport. So "Demo view" is
+  a teleport away: its button says so, and the question shows from 720 to 780.
+  Restore is refused (760); a teleport is cancelled after a second (780); one
+  arrives and brings the view with the interface off, as Ctrl+Alt+F1 does
+  (1100 to 1600), as the region gets its name back on the way, and a second
+  press meanwhile (1105) is refused; one ends in "Demo Elsewhere" and brings
+  none (1700). The log gives the view each time; the viewer quits at 2210. Run
+  it with `AURORA_FPS_LIMIT=60` or less. Stills:
+  `AURORA_CAPTURE_FRAMES=700,750,1090,1590,1640,2190`.
+- **`AURORA_DEMO_SCENES=neighbour`** (`app/scenes.rs`), a launch by itself: a
+  region appears east of the demo's (620), the camera looks back from over it
+  (640), and that view is saved with the avatar's place (700). It is restored
+  where the avatar stands (800), again once the neighbour is gone from the
+  list (960), and after a teleport from "Demo Elsewhere" (1130), the question
+  shown from 1040. The log gives the view each time, the Scene with the way to
+  the neighbour, and where the avatar lands. The window closes at 1505, for a
+  last still of the view alone; the viewer quits at 1560. At the demo's own
+  start a block of the plaza stands between that view and the avatar: add
+  `AURORA_DEMO_POS=100,100` to see the avatar in the middle of the picture.
+  Run it with `AURORA_FPS_LIMIT=60` or less. Stills:
+  `AURORA_CAPTURE_FRAMES=790,870,1030,1120,1490,1540`.
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
   `ui/spelling.rs`): `1` puts "Helo, I will teleport to the sandbox with
   my frends" in the chat bar and "Teh avatar is waiting at the landng

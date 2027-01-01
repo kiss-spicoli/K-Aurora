@@ -138,6 +138,7 @@ impl App {
         if self.photo_escape() {
             return;
         }
+        self.leave_waiting_view();
         self.reset_camera_view();
         // the saved offsets are the preset's: an RLVa lock keeps them, as it
         // does for the preset menu and the Preferences
