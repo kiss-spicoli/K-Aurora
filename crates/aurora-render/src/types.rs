@@ -1293,7 +1293,7 @@ pub mod particle_flags {
     pub const PILLAR: u32 = 64;
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct PointLight {
     pub position: Vec3,
     pub radius: f32,

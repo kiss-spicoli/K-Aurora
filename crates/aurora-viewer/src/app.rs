@@ -15752,7 +15752,10 @@ impl App {
             t_part = Instant::now();
         }
         let placed = if in_world && !scene_paused {
-            self.placed_lights_frame(&mut gfx.renderer)
+            let placed = self.placed_lights_frame(&mut gfx.renderer);
+            // far avatars' pictures follow the studio lights at once
+            self.scene.studio_lights(self.placed_only(), &placed);
+            placed
         } else {
             Vec::new()
         };
