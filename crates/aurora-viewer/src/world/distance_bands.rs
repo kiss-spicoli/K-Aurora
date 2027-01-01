@@ -92,6 +92,10 @@ pub struct DistanceBands {
     /// The sun's and the moon's rays' own brightness in stops, while the
     /// distances are drawn: they no longer fade with Far (Aurora's own).
     pub rays_exposure: f32,
+    /// How strongly the distances act on avatars and what they wear, 0 to 1
+    /// ("On avatars", Aurora's own). At 0 avatars keep their light at every
+    /// distance.
+    pub avatars: f32,
 }
 
 impl Default for DistanceBands {
@@ -108,6 +112,7 @@ impl Default for DistanceBands {
             water: 0.0,
             own: [Own::default(); 3],
             rays_exposure: 0.0,
+            avatars: 1.0,
         }
     }
 }
@@ -148,8 +153,14 @@ impl DistanceBands {
     pub fn reset_values(&mut self) {
         let plain = DistanceBands::default();
         self.show = false;
-        (self.exposure, self.tint, self.water, self.own, self.rays_exposure) =
-            (plain.exposure, plain.tint, plain.water, plain.own, plain.rays_exposure);
+        (self.exposure, self.tint, self.water, self.own, self.rays_exposure, self.avatars) = (
+            plain.exposure,
+            plain.tint,
+            plain.water,
+            plain.own,
+            plain.rays_exposure,
+            plain.avatars,
+        );
     }
 
     /// A distance's brightness, its own or All's.
@@ -163,6 +174,15 @@ impl DistanceBands {
 
     pub fn water_of(&self, band: usize) -> f32 {
         self.own[band].water.unwrap_or(self.water)
+    }
+
+    /// `avatars` within 0 to 1; a broken value of the saved file is all of it.
+    pub fn avatars_strength(&self) -> f32 {
+        if self.avatars.is_finite() {
+            self.avatars.clamp(0.0, 1.0)
+        } else {
+            1.0
+        }
     }
 
     /// The scene is to be read for the edges.
@@ -242,6 +262,7 @@ impl DistanceBands {
             far_gain: band(FAR),
             water_gain: Vec3::new(water(NEAR), water(MID), water(FAR)),
             rays_gain: within(self.rays_exposure, RAYS_RANGE).exp2(),
+            avatars: self.avatars_strength(),
             show: self.show,
             light: None,
         })
@@ -563,6 +584,31 @@ mod tests {
         let frame = bands.frame(256.0, None).expect("on");
         assert!(frame.inner > 0.0 && frame.outer.is_finite());
         assert!(frame.near_gain.is_finite() && frame.mid_gain.is_finite() && frame.far_gain.is_finite());
+    }
+
+    #[test]
+    fn on_avatars_is_all_of_it_until_it_is_set() {
+        let mut bands = DistanceBands {
+            exposure: -1.0,
+            ..DistanceBands::default()
+        };
+        let strength = |b: &DistanceBands| b.frame(256.0, None).expect("on").avatars;
+        assert_eq!(strength(&bands), 1.0);
+        bands.avatars = 0.25;
+        assert_eq!(strength(&bands), 0.25);
+        for (broken, read) in [(f32::NAN, 1.0), (f32::INFINITY, 1.0), (-1.0, 0.0), (7.0, 1.0)] {
+            bands.avatars = broken;
+            assert_eq!(strength(&bands), read, "{broken}");
+        }
+        // an older file without it reads all of it
+        let older: DistanceBands = serde_json::from_str(r#"{"exposure":-1.0}"#).expect("read");
+        assert_eq!(older.avatars, 1.0);
+        bands.avatars = 0.0;
+        bands.reset_values();
+        assert_eq!(bands.avatars, 1.0);
+        // alone it draws nothing: there is no distance to take less of
+        bands.avatars = 0.0;
+        assert!(!bands.active() && bands.frame(256.0, None).is_none());
     }
 
     #[test]

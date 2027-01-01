@@ -279,7 +279,7 @@ struct Frame {
     band_edges: vec4<f32>,
     band_mid: vec4<f32>,        // rgb the Mid band's gain, w: 0 off, 1 on, 2 its colours shown
     band_far: vec4<f32>,        // rgb the Far band's gain (the sky's too)
-    band_water: vec4<f32>,      // the water's own brightness in Near, Mid, Far
+    band_water: vec4<f32>,      // the water's own brightness in Near, Mid, Far; w what an avatar does not take
     band_near: vec4<f32>,       // rgb the Near band's gain (Aurora's own; KStorm leaves Near)
     // xyz where the bands are measured from: the real camera, in a mirrored
     // pass too, so a reflected face takes the band of where it stands
@@ -640,6 +640,9 @@ const FLAG_HIGHLIGHT: u32 = 16u;
 const FLAG_PLANAR: u32 = 32u;
 const FLAG_TERRAIN: u32 = 64u;
 const FLAG_SKINNED: u32 = 128u;
+// Bit of a record's `identity.x`: an avatar wears the face and it is not rigged
+// (types.rs `DrawRecord::WORN`).
+const RECORD_WORN: u32 = 0x80000000u;
 const FLAG_LEGACY_MAT: u32 = 256u;
 const FLAG_EMISSIVE_MASK: u32 = 512u;
 const FLAG_TEX_ANIM: u32 = 1024u;
@@ -1279,6 +1282,26 @@ fn bands_shown() -> bool {
     return frame.band_mid.w > 1.5;
 }
 
+// "On avatars" (Aurora's own): what this pixel's surface does not take of its
+// distance, 0 unless it is an avatar's or worn. Private: `shade_material` and
+// the flat avatar's card set it for their own pixel.
+var<private> band_less: f32 = 0.0;
+
+fn band_take(avatar: bool) {
+    if (FOLD_NO_BANDS) { return; }
+    band_less = select(0.0, frame.band_water.w, avatar);
+}
+
+// What the pixel's own surface takes of a distance's `gain`: all of it, an
+// avatar's surface only `gain` to the power of "On avatars". At 0 % exactly 1
+// (a gain of 0 is allowed, and 0 to the power 0 is not; `pow` takes no 0).
+fn band_own(gain: vec3<f32>) -> vec3<f32> {
+    if (band_less <= 0.0) { return gain; }
+    if (band_less >= 1.0) { return vec3<f32>(1.0); }
+    let some = pow(max(gain, vec3<f32>(1e-30)), vec3<f32>(1.0 - band_less));
+    return select(some, vec3<f32>(0.0), gain <= vec3<f32>(0.0));
+}
+
 fn band_light_on() -> bool {
     if (FOLD_NO_BANDS) { return false; }
     return frame.band_light[0].w > 0.5;
@@ -1293,12 +1316,12 @@ fn band_light_row(first: u32, world_pos: vec3<f32>) -> vec3<f32> {
 
 fn band_sun_gain(world_pos: vec3<f32>) -> vec3<f32> {
     if (!band_light_on()) { return vec3<f32>(1.0); }
-    return band_light_row(0u, world_pos);
+    return band_own(band_light_row(0u, world_pos));
 }
 
 fn band_ambient_gain(world_pos: vec3<f32>) -> vec3<f32> {
     if (!band_light_on()) { return vec3<f32>(1.0); }
-    return band_light_row(3u, world_pos);
+    return band_own(band_light_row(3u, world_pos));
 }
 
 // How far a point is into Mid (x) and into Far (y). The distance from the
@@ -1328,13 +1351,13 @@ fn band_split(col: vec3<f32>, lamps: vec3<f32>, gain: vec3<f32>) -> vec3<f32> {
 // wall at Mid's light and the sky through its window at Far's.
 fn band_reflected(surface: vec3<f32>, seen_at: vec3<f32>) -> vec3<f32> {
     if (!bands_on()) { return vec3<f32>(1.0); }
-    return band_gain(seen_at) / max(band_gain(surface), vec3<f32>(1e-3));
+    return band_gain(seen_at) / max(band_own(band_gain(surface)), vec3<f32>(1e-3));
 }
 
 // The same for the sky mirrored at `surface`: the sky is always Far.
 fn band_sky_reflected(surface: vec3<f32>) -> vec3<f32> {
     if (!bands_on()) { return vec3<f32>(1.0); }
-    return frame.band_far.rgb / max(band_gain(surface), vec3<f32>(1e-3));
+    return frame.band_far.rgb / max(band_own(band_gain(surface)), vec3<f32>(1e-3));
 }
 
 // A planar reflection's image (water, mirror) is drawn with the bands of
@@ -1342,7 +1365,7 @@ fn band_sky_reflected(surface: vec3<f32>) -> vec3<f32> {
 // light will be given.
 fn band_unbanded(surface: vec3<f32>) -> vec3<f32> {
     if (!bands_on()) { return vec3<f32>(1.0); }
-    return vec3<f32>(1.0) / max(band_gain(surface), vec3<f32>(1e-3));
+    return vec3<f32>(1.0) / max(band_own(band_gain(surface)), vec3<f32>(1e-3));
 }
 
 // The sky's own light, always Far: taken before the water's fog, so that
@@ -5229,9 +5252,11 @@ fn ll_banded(a: LLAtmos, world_pos: vec3<f32>) -> LLAtmos {
     var o = a;
     let light_atten = (frame.sky_blue_density.rgb + vec3<f32>(frame.sky_blue_density.w * 0.25))
         * (frame.sky_ambient.w * frame.sky_glow.w);
-    let sun = max(frame.sky_obj_light.rgb + band_light_row(9u, world_pos), vec3<f32>(0.0));
+    // ("On avatars": an avatar takes that part of what a distance adds)
+    let shared_out = 1.0 - band_less;
+    let sun = max(frame.sky_obj_light.rgb + band_light_row(9u, world_pos) * shared_out, vec3<f32>(0.0));
     o.sunlit = sun * exp(-light_atten * (1.0 / max(1e-6, frame.sky_light.z)));
-    let amb = max(frame.sky_ambient.rgb + band_light_row(6u, world_pos), vec3<f32>(0.0));
+    let amb = max(frame.sky_ambient.rgb + band_light_row(6u, world_pos) * shared_out, vec3<f32>(0.0));
     let tmp_ambient = max(amb + (vec3<f32>(1.0) - amb) * frame.sky_sunlight.w * 0.5, vec3<f32>(0.0));
     o.amblit = pow(tmp_ambient, vec3<f32>(0.9)) * 0.57;
     if (colored_sky_ambient()) {

@@ -983,7 +983,7 @@ fn labelled_slider(
     .inner
 }
 
-fn slider_label(ui: &mut egui::Ui, p: &Palette, label: &str, width: f32) {
+pub(super) fn slider_label(ui: &mut egui::Ui, p: &Palette, label: &str, width: f32) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 18.0), egui::Sense::hover());
     ui.painter().text(
         rect.left_center(),

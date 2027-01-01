@@ -3544,6 +3544,7 @@ fn env_covers(env: f32) -> f32 {
 fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     var m = m_in;
     let rec = records[in.record];
+    band_take((rec.flags.x & FLAG_SKINNED) != 0u || (rec.identity.x & RECORD_WORN) != 0u);
     legacy_glare = 0.0;
     legacy_nan = false;
     surface_occlusion = m.occlusion;
@@ -3765,7 +3766,10 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     // Distance bands: everything but the local lights, fullbright and
     // emissive surfaces included (KStorm leaves its fullbright ones as they
     // are; here the whole scene follows its band).
-    let gain = band_gain(in.world_pos);
+    // The haze below takes the distance's own gain, not the surface's: it is
+    // the air's light in front, the same before an avatar as beside it.
+    let far_gain = band_gain(in.world_pos);
+    let gain = band_own(far_gain);
     col = band_split(col, lamps, gain);
     own = band_split(own, lamps, gain);
     if ((rec.flags.x & FLAG_HIGHLIGHT) != 0u) {
@@ -3779,7 +3783,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     let in_water = water_fogs_source(in.world_pos);
     shaded_in_water = in_water;
     if (!hazed || in_water) {
-        col = band_haze(apply_fog_known(col, in.world_pos, in_water), in.world_pos, gain, in_water);
+        col = band_haze(apply_fog_known(col, in.world_pos, in_water), in.world_pos, far_gain, in_water);
     } else {
         // a classic sky's haze is ll_haze's: the weather's fog over it
         col = weather_fog(col, in.world_pos);
@@ -6425,9 +6429,11 @@ fn impostor_color(in: SpriteOut) -> vec4<f32> {
         }
     }
     // (distance bands: the picture's local lights cannot be told apart, so
-    // the whole card takes its band)
+    // the whole card takes its band, as "On avatars" has it; the haze takes
+    // the distance's own)
+    band_take(true);
     let gain = band_gain(in.world_pos);
-    col *= gain;
+    col *= band_own(gain);
     // (the picture's own local lights cannot be told from its sunlight:
     // the whole card takes the depth's dimming)
     col*=select(vec3<f32>(1.0),water_scene_light(in.world_pos),in.fullbright==0u);

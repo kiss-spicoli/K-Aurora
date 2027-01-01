@@ -19096,6 +19096,11 @@ impl Backend {
             // eye: the card takes those of its real distance
             u.sky_ll[1] = 0.0;
             u.fog[3] = 0.0;
+            // of the distances' light only what the card cannot take later:
+            // the sun's and the ambient colour where its avatar stands
+            if let Some(bands) = &f.bands {
+                (u.band_light, u.band_water[3]) = bands.picture_light(c.at.distance(f.camera_pos));
+            }
             // flat: the card is bent where it stands (vs_impostor)
             u.curvature = [0.0; 4];
             let r = IMPOSTOR_TILE as f32;
