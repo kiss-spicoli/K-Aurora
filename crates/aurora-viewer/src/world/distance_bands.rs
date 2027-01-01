@@ -207,6 +207,15 @@ impl DistanceBands {
         }
     }
 
+    /// The settings as a frame takes them: "Show the distances" counts only
+    /// while its colours are drawn (`colours_drawn`). Left on with "Personal
+    /// lighting" closed, minimized or on "All", it keeps nothing of the
+    /// distances in the frame; the switch itself stays as it was set.
+    pub fn as_drawn(mut self, colours_drawn: bool) -> Self {
+        self.show &= colours_drawn;
+        self
+    }
+
     /// `frame`, but nothing while @setenv holds the environment (`held`):
     /// "Personal lighting", which sets the distances, is closed then. The
     /// values stay for when it is lifted.
@@ -465,6 +474,24 @@ mod tests {
         );
         bands.reset_values();
         assert!(!bands.active() && bands.manual_edges && bands.inner == 7.0);
+    }
+
+    // The colours are not drawn with the window closed, minimized or on
+    // "All": the switch left on must not keep the shaders' distance code in.
+    #[test]
+    fn show_the_distances_counts_only_while_its_colours_are_drawn() {
+        let mut bands = DistanceBands {
+            show: true,
+            ..Default::default()
+        };
+        let hidden = bands.as_drawn(false);
+        assert!(!hidden.active() && !hidden.reads_scene() && hidden.frame(256.0, None).is_none());
+        let drawn = bands.as_drawn(true);
+        assert!(drawn.reads_scene() && drawn.frame(256.0, None).is_some_and(|f| f.show));
+        // a distance's own value keeps them in use, with the colours off
+        bands.own[FAR].exposure = Some(-1.0);
+        assert!(bands.as_drawn(false).frame(256.0, None).is_some_and(|f| !f.show));
+        assert!(bands.show, "the switch stays as it was set");
     }
 
     #[test]
