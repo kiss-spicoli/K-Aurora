@@ -186,8 +186,6 @@ impl LampCasters {
             takers += usize::from(takes);
             let goal = f32::from(u8::from(casts));
             let cast = match was {
-                // set to cast none: at once, it is no longer traced
-                _ if lamp.no_shadows => 0.0,
                 // (at once: it was at zero on its way there, and gave nothing)
                 _ if takes => 0.0,
                 // a lamp no one saw has nothing to fade from
@@ -270,7 +268,6 @@ mod tests {
             projector: None,
             source_radius: 0.0,
             source_id: id,
-            no_shadows: false,
         }
     }
 

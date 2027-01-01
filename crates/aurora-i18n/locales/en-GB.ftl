@@ -919,10 +919,6 @@ notecard-lsl-demo =
     { "}" }
     ```
 
-my-lights-color = Colour
-
-my-lights-beacons-help = A dot in each light's colour where it is, even with this window closed. A click on a dot selects the light; a right click offers to edit it. Off, only the light being edited has its dot.
-
 toolbar-title = Customise interface
 favorites-access-row = Favourites bar below the top bar
 ui-options-dlss-fg-help = DLSS makes a frame between each two the viewer draws and shows it, for smoother motion at the same cost of drawing. The screen paces the frames: the viewer draws at half its refresh rate and shows every refresh, with vertical synchronisation on and the frame rate limit set aside while it runs. Adds a little input latency. Experimental, off by default.

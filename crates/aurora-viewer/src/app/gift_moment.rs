@@ -46,12 +46,18 @@ fn way_to(eye: Vec3, at: Vec3) -> Vec3 {
     (eye - at).with_z(0.0).normalize_or(Vec3::X)
 }
 
-/// `light` at the end of the frame's lights. A full list gives up the last of
-/// the world's, the least of them (a list that fits the uniform stays in it), and
+/// `light` at the end of the frame's lights. A full list gives up its last
+/// one, the least of them (a list that fits the uniform stays in it), and
 /// what is kept by its place goes with it: its shadow, and its part of a
 /// merged lamp, which the new light in that place would take for its own.
 fn add_light(lights: &mut Vec<PointLight>, shadows: &mut [Option<SpotShadow>], merged: &mut Vec<(u32, f32)>, light: PointLight) {
-    crate::scene::lights::make_room(lights, shadows, merged);
+    use crate::scene::lights::{LIST, MAX_LIGHTS};
+    let room = if lights.len() > MAX_LIGHTS { LIST } else { MAX_LIGHTS };
+    lights.truncate(room - 1);
+    for shadow in shadows {
+        *shadow = shadow.take_if(|s| (s.light as usize) < lights.len());
+    }
+    merged.retain(|&(at, _)| (at as usize) < lights.len());
     lights.push(light);
 }
 
@@ -226,7 +232,6 @@ impl App {
                 projector: None,
                 source_radius: 0.0,
                 source_id: 0,
-                no_shadows: false,
             };
             add_light(&mut lights, &mut shadows, merged, light);
         }
@@ -448,7 +453,6 @@ mod tests {
             projector: None,
             source_radius: 0.0,
             source_id: 0,
-            no_shadows: false,
         };
         let shadow = |light: usize| {
             Some(SpotShadow {

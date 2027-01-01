@@ -6109,8 +6109,6 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_TEXANIM=1` | Texture animations (llSetTextureAnim) |
 | `AURORA_DEMO_GLOW_LAYERS=1` or `shell` | Transparent glowing layer over a glowing skin |
 | `AURORA_DEMO_PROJECTOR=1`, `point`, `cluster`, `cluster-orbit`, `cluster-scan` or `cluster-bench` | Projectors and overlapping shadow-map transitions |
-| `AURORA_DEMO_MY_LIGHTS=1\|only\|off\|negative\|negfloor\|fogspot\|negfogspot\|fogoff\|key\|rim\|floor\|floor-old\|floor-nocopy\|goes-out\|plaza\|plaza-off` | My Lights around our avatar at dusk: a key spot, a rim light, a fixed floor spot, or one of them alone (see Details) |
-| `AURORA_DEMO_MY_LIGHTS_WINDOW=1\|beacons\|edit\|edit-minimized` | With `AURORA_DEMO_MY_LIGHTS`: the My Lights window open on the first light (`beacons`: with Show beacons on; `edit`: with its handles; `edit-minimized`: then minimized) |
 | `AURORA_DEMO_BANDS=1\|show\|window\|half` | Distance bands on for the session: a warm, brighter Mid and a dim blue Far, or Mid and Far at half their light (see Details) |
 | `AURORA_DEMO_BANDS_TAB=<0..3>` | The distance tab "Personal lighting" starts on: All, Foreground, Midground, Background ("Show the distances" colours nothing on All) |
 | `AURORA_DEMO_BANDS_RAYS=<-2..2>` | With `AURORA_DEMO_BANDS`: the sun and moon rays' own brightness, in stops (see Details) |
@@ -6815,62 +6813,6 @@ both open states and the selection count. Capture at frame 620.
   over an animation left on at rate 0 (`demo_sprite.rs`, #6157): one cell
   of the sheet at a time, not the whole sheet (it shows for the few frames
   before the script's first move, as in Firestorm).
-- **`AURORA_DEMO_MY_LIGHTS=1|only|off|negative|negfloor|fogspot|negfogspot|fogoff|key|rim|floor|floor-old|floor-nocopy|goes-out|plaza|plaza-off`**: at frame 300, three My Lights
-  (`world/my_lights.rs`) around our avatar, the sun low (3°, unless
-  `AURORA_DEMO_SUN` says otherwise), the camera in front of the avatar: a
-  warm key spot front left that follows the chest and aims at the head, a
-  blue rim point light behind the chest, and a spot fixed 3 m above the
-  ground in front, aimed straight down through the demo image onto a pale
-  rug (white, radius 5 m, field of view 90°: the reference case of
-  KStorm, whose My Lights this follows). Look for
-  the lit side of the face, the blue edge on the shoulders, and the image
-  on the ground; walk and the two follow lights go along while the floor
-  spot stays. `only` turns on Only My Lights (the prim lights of
-  `AURORA_DEMO_PROJECTOR` go dark), `off` the master switch off, to
-  compare. `key`, `rim` and `floor` show that light alone, the camera on
-  the avatar's right (its front is the right of the image), and the log
-  gives the avatar's facing and where each light is (`demo My Lights`).
-  `negative` adds a fourth light, "Shade", of intensity -1 (a negative
-  light: it takes light away) 1.4 m in front of the chest: compare it
-  with `1`; the rug and the avatar's front are darker, and the traced
-  shadows of the other lights stay as they are. `negfloor` is the floor
-  spot alone at -1 (compare with `floor`: a dark patch where the lit one
-  glows).
-  `fogspot` and `negfogspot` are a level spot at +1 and at -1, 7 m in front
-  of the avatar and 1.5 m up, aimed back past it with a 14 m radius, and
-  `fogoff` the same with the master switch off: with `AURORA_FOG=1` and
-  `AURORA_FOG_TIER=lights`, the three images show what the spot does to the
-  Aurora Weather fog. A negative light only removes the sun's and the sky's
-  light that is in the fog (the volume never goes below none), so it needs
-  daylight fog or a lamp's glow to cut.
-  `floor-old` and `floor-nocopy` are `floor` with the image saved by its
-  texture's id, as lights were before they kept its inventory item: with
-  the image in the inventory and the right to copy it, the light takes the
-  item and looks as `floor`; without that right it projects the default
-  circle, and the window says so. `goes-out` turns the master switch off at
-  frame 900, and the reflections are captured again: with
-  `AURORA_DEMO_PROBE_ROOM=1,inner,shiny`, `AURORA_DEMO_POS="100,100"` and
-  `AURORA_DEMO_SKY=1,0,0.1,1` (a sky with a probe ambiance), the floor spot's
-  colours leave the shiny floor some 20 frames later. With `AURORA_DEMO_RLVA=sphere-dim` the lights are out from
-  frame 700, and the window is grey and says why.
-  `plaza` and `plaza-off` show the floor spot alone on the plaza's bare,
-  shiny floor (no rug), on and with the master switch off, from the same
-  view: compare the two images to measure what the spot adds there.
-  The lights are for the session: nothing is written to the account's
-  `my_lights.json`.
-- **`AURORA_DEMO_MY_LIGHTS_WINDOW=1|beacons|edit|edit-minimized`**: with `AURORA_DEMO_MY_LIGHTS`, the
-  My Lights window opens when the lights are set (frame 300), the
-  scenario's first light selected: capture at frame 640 to check the
-  window's sections; no light has a beacon. `beacons` turns Show beacons
-  on: every light has its beacon (a dot in its colour, a spot's beam as a
-  line). `edit` shows the key light's beacon alone, and its
-  handles, as Edit in world does: the arrows move it; hold Ctrl
-  for the rings, Ctrl + Shift for the stretch boxes. The scenario's lights stay session-only, so editing
-  them in the window saves nothing. `edit-minimized` minimizes the window at
-  frame 360: the handles go (the beacon too, Show beacons being off) and
-  come back when the window is expanded. With `AURORA_DEMO_BARS=hidden`
-  (the interface hidden at frame 600), no beacon, edge marker nor handle
-  is drawn.
 - **`AURORA_DEMO_BANDS=1|show|window|half`**: distance bands with the automatic
   edges, Mid +0.5 stops and warm, Far -2 stops and blue, the sky with it;
   `show` also colours Mid amber and Far blue, `window` opens the Distance

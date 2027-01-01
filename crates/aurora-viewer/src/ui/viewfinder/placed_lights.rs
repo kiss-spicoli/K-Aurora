@@ -166,7 +166,7 @@ impl TexturePick {
     /// Choose the texture of `light`, which projects `shown` now.
     fn open(&mut self, light: &PlacedLight, shown: Option<Uuid>) {
         let title = tr!("photo-placed-texture-title", number = i64::from(light.slot) + 1);
-        self.picker.open_items(&title, shown.unwrap_or_default(), actions::COPY, true);
+        self.picker.open_items(&title, shown.unwrap_or_default(), actions::COPY);
         self.target = Some((light.slot, light.texture));
     }
 
@@ -1077,10 +1077,6 @@ fn zero_mark(ui: &egui::Ui, p: &Palette, range: &RangeInclusive<f32>, rect: Rect
     egui::Shape::line_segment([egui::pos2(x, y - handle), egui::pos2(x, y + handle)], Stroke::new(1.5, p.muted))
 }
 
-// (for the tests of My Lights)
-#[cfg(test)]
-pub(crate) use tests::{ASSET, COPY, ITEM, studio};
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1132,17 +1128,17 @@ mod tests {
         VIEW.stage.space(Stays::Place).unwrap().store(VIEW.eye)
     }
 
-    pub(crate) const ITEM: Uuid = Uuid::from_u128(0x11);
-    pub(crate) const ASSET: Uuid = Uuid::from_u128(0x12);
+    const ITEM: Uuid = Uuid::from_u128(0x11);
+    const ASSET: Uuid = Uuid::from_u128(0x12);
     const NO_COPY: Uuid = Uuid::from_u128(0x13);
     const LOCAL: Uuid = Uuid::from_u128(0x14);
     /// Another item of the texture of [`ITEM`].
-    pub(crate) const COPY: Uuid = Uuid::from_u128(0x16);
+    const COPY: Uuid = Uuid::from_u128(0x16);
 
     /// Two spots, the first shown, and an inventory with a no-transfer
     /// texture ("Blinds"), a copy of it, a no-copy one ("Leaves") and an
     /// image of this PC.
-    pub(crate) fn studio() -> (World, PlacedLights) {
+    fn studio() -> (World, PlacedLights) {
         use crate::world::inventory::{FetchState, Folder};
         use aurora_net::inventory::{InvFolder, InvItem};
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));

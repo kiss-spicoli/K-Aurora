@@ -28,7 +28,7 @@ pub(super) use controls::segmented;
 pub(crate) use controls::top_room;
 pub use controls::{CamMode, Pad, roll_text};
 pub use dock::DockTool;
-pub(crate) use dock::{DOCK_ROOM, DOCK_SIDE, dock_face, dock_frame, windows_room};
+pub(crate) use dock::{DOCK_SIDE, dock_face, dock_frame, windows_room};
 use dock::{SHUTTER_SIDE, columns_on, dock_left, histogram_place};
 pub use isolate::{Isolate, IsolateRow, RowKind};
 pub use presets::{Preset, PresetForm, anchor_icon};
@@ -216,8 +216,6 @@ pub struct Frame<'a> {
     pub preset_object: Option<String>,
     /// The poser's window shows over the viewfinder.
     pub posing: bool,
-    /// The My Lights window is open.
-    pub my_lights: bool,
     /// The dock's Inventory and Edit buttons.
     pub inventory: DockTool,
     pub edit: DockTool,
@@ -266,8 +264,6 @@ pub enum Out {
     Preset(Preset),
     /// The poser's window opened or closed (#1389).
     Poser,
-    /// The My Lights window opened or closed.
-    MyLights,
     /// The inventory opened over the picture, or closed (#2349).
     Inventory,
     /// The Build tools opened over the picture, or closed.
@@ -820,7 +816,6 @@ impl Viewfinder {
             self.bottom_bar(ctx, p, &back, screen, s, panel, fov, f, ctl, &mut out);
             let tools = dock::Tools {
                 posing: f.posing,
-                my_lights: f.my_lights,
                 isolating: f.isolation.mode != crate::snapshot::isolate::Mode::Off,
                 inventory: f.inventory,
                 edit: f.edit,

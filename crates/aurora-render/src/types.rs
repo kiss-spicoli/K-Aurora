@@ -1316,11 +1316,6 @@ pub struct PointLight {
     /// rays pass (rt_lights.wgsl `light_blocked`). 0 for lights of no prim,
     /// which stay where they are.
     pub source_id: u32,
-    /// The light casts no shadow, traced or in a shadow map (a My Light's
-    /// Cast shadows off). The frame's list puts such lights after the
-    /// others: the traced share is of the first lights only
-    /// (rt_shadows.rs `traced_of`).
-    pub no_shadows: bool,
 }
 
 impl PointLight {
@@ -3977,7 +3972,6 @@ mod tests {
             projector: None,
             source_radius: 0.0,
             source_id: id,
-            no_shadows: false,
         };
         let mut lights = std::sync::Arc::new((0..5).map(light).collect::<Vec<_>>());
         let mut shadows = [

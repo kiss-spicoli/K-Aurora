@@ -437,7 +437,6 @@ mod tests {
             }),
             source_radius: 0.0,
             source_id: 0,
-            no_shadows: false,
         }
     }
 

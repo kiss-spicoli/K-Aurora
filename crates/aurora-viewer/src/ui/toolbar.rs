@@ -732,6 +732,8 @@ impl ToolbarSettings {
             *style = style.sanitized();
             command.starts_with(structure::PREFIX) && *style != Default::default()
         });
+        // (a button keeps its key while it is in no bar, not one gone for good)
+        self.shortcuts.retain(|key, _| !catalogue::retired(key));
         let mut seen = std::collections::HashSet::new();
         if let Some(buttons) = &mut self.buttons {
             for button in buttons.iter_mut() {

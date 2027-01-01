@@ -947,8 +947,7 @@ impl OptionsUi {
     }
 
     /// Opens Preferences › Graphics › Light on the nearby lights, their
-    /// shadows under them (the studio lights' page, and the My Lights window's
-    /// Light Preferences).
+    /// shadows under them (the studio lights' page).
     pub fn open_lights(&mut self) {
         self.open(Page::Graphics, 1);
         self.reveal = Some((Page::Graphics, 1, aurora_i18n::tr!("ui-options-max-nearby-lights")));

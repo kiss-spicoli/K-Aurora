@@ -76,6 +76,8 @@ mod hover_height;
 pub mod interface_account;
 pub mod registry;
 pub mod stream_list;
+#[cfg(test)]
+mod taken_out_tests;
 mod test_hold;
 
 /// Where a contact-set marker stands on an avatar (`ui/contact_markers.rs`).
