@@ -93,7 +93,7 @@ impl LoadingLogos {
             };
             let model = placement(center, view.eye).to_cols_array_2d();
             let record = if let Some(&id) = self.records.get(used) {
-                renderer.records.set_placement(id, model, None);
+                renderer.records.set_placement(id, model, None, false);
                 id
             } else {
                 let id = renderer.records.alloc(logo_record(slot, model));

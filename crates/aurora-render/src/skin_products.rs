@@ -679,7 +679,7 @@ fn rule(v: vec4<f32>) -> f32 {{
         let mut tinted = rec;
         tinted.base_color[3] = 0.35;
         records.set(a, tinted);
-        records.set_placement(a, rec.model, Some(99));
+        records.set_placement(a, rec.model, Some(99), false);
         assert_eq!(records.rigged_coverage(a), RiggedCoverage::Fringe);
         tinted.base_color[3] = 0.75;
         records.set_if_changed(a, tinted);
@@ -693,6 +693,22 @@ fn rule(v: vec4<f32>) -> f32 {{
         tinted.flags[0] &= !flags::PORTAL_EFFECT;
         records.set_if_changed(a, tinted);
         assert_eq!(records.rigged_coverage(a), RiggedCoverage::Half);
+        assert_eq!(records.get(a).unwrap().identity[2], copy.identity[2]);
+        // "On avatars": a rigid face an avatar wears is marked in its tie
+        // value, which leaves the ranges of the skinning products as they are
+        records.set_placement(plain, rec.model, Some(99), true);
+        assert!(records.get(plain).unwrap().worn());
+        assert_eq!(records.get(plain).unwrap().identity[2], 0);
+        // dropped where it was, it is not worn any more
+        records.set_placement(plain, rec.model, None, false);
+        assert!(!records.get(plain).unwrap().worn());
+        records.set_placement(plain, rec.model, Some(99), true);
+        let marked = *records.get(plain).unwrap();
+        records.renew(plain, marked, None);
+        assert!(records.get(plain).unwrap().worn());
+        // shown on the HUD it is nobody's
+        records.set_hud_model(plain, rec.model, 1.0);
+        assert!(!records.get(plain).unwrap().worn());
         assert_eq!(records.get(a).unwrap().identity[2], copy.identity[2]);
         records.free(a);
         assert_eq!(records.rigged_coverage(a), RiggedCoverage::Opaque);

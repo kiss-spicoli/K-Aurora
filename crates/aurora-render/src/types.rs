@@ -338,7 +338,8 @@ pub struct DrawRecord {
 /// not the region's local id) and of the face's index, the same on every
 /// frame and every launch, whatever the order the objects were loaded in or
 /// where their geometry sits (the stochastic masks are seeded by it; the
-/// shader keeps the low 24 bits).
+/// shader keeps the low 24 bits). Bit 31 is always clear: it is
+/// [`DrawRecord::WORN`].
 pub fn oit_tie(id: [u8; 16], face: u32) -> u32 {
     // FNV-1a over the id and the face, then a final mix so that every byte
     // reaches the low 24 bits
@@ -350,7 +351,7 @@ pub fn oit_tie(id: [u8; 16], face: u32) -> u32 {
     h = h.wrapping_mul(0x7feb_352d);
     h ^= h >> 15;
     h = h.wrapping_mul(0x846c_a68b);
-    h ^ (h >> 16)
+    (h ^ (h >> 16)) & !DrawRecord::WORN
 }
 
 /// Modes of `DrawRecord::rez` (`rez_apply` in object.wgsl).
@@ -420,6 +421,19 @@ impl DrawRecord {
     /// What the scene writes in `identity[2]`; the rest is the record
     /// store's.
     pub const MARKS: u32 = Self::FOLIAGE | Self::OWN_NORMALS;
+    /// Bit of `identity[0]`, above the 24 the masks are seeded by: an avatar
+    /// wears the face and it is not rigged (a rigged face is told by
+    /// `flags::SKINNED`). "On avatars" of the distances acts on both
+    /// (common.wgsl `RECORD_WORN`). Never on the HUD.
+    pub const WORN: u32 = 1 << 31;
+
+    pub fn worn(&self) -> bool {
+        self.identity[0] & Self::WORN != 0
+    }
+
+    pub fn set_worn(&mut self, on: bool) {
+        self.identity[0] = (self.identity[0] & !Self::WORN) | if on { Self::WORN } else { 0 };
+    }
 
     pub fn foliage(&self) -> bool {
         self.identity[2] & Self::FOLIAGE != 0
@@ -990,6 +1004,10 @@ pub struct ImpostorCapture {
     pub half: f32,
     /// Depth range from the eye (m).
     pub depth: f32,
+    /// Where the avatar stands, the middle of the framed volume: the picture
+    /// takes the distance's sun and ambient colour of there
+    /// (`DistanceBands::picture_light`).
+    pub at: Vec3,
     pub opaque: Vec<DrawCmd>,
     pub blend: Vec<DrawCmd>,
 }
@@ -2847,6 +2865,10 @@ pub struct DistanceBands {
     /// KStorm has no rays). With the bands on, the rays are drawn from the
     /// sky's light without Far's gain, times this (sun_shafts.rs).
     pub rays_gain: f32,
+    /// How strongly the bands act on avatars and what they wear, 0 to 1
+    /// (Aurora's own, "On avatars"): such a surface takes the gains to this
+    /// power.
+    pub avatars: f32,
     /// Colour the bands on screen.
     pub show: bool,
     /// Ambient and sun colour by distance; None: the sky's everywhere.
@@ -2875,7 +2897,7 @@ impl DistanceBands {
     pub const EDGE_BLEND_RATIO: f32 = 1.25;
 
     /// The frame's `band_edges`, `band_mid`, `band_far`, `band_water` and
-    /// `band_near`.
+    /// `band_near`. `band_water.w` is 1 less `avatars`.
     /// `show_allowed`: false for a photo.
     pub(crate) fn uniform(&self, show_allowed: bool) -> [[f32; 4]; 5] {
         let r = Self::EDGE_BLEND_RATIO;
@@ -2884,7 +2906,8 @@ impl DistanceBands {
             [self.inner / r, self.inner * r, self.outer / r, self.outer * r],
             self.mid_gain.extend(mode).to_array(),
             self.far_gain.extend(0.0).to_array(),
-            self.water_gain.extend(0.0).to_array(),
+            // (w: what an avatar does not take, so nothing set is 0)
+            self.water_gain.extend(1.0 - self.avatars.clamp(0.0, 1.0)).to_array(),
             self.near_gain.extend(0.0).to_array(),
         ]
     }
@@ -2922,6 +2945,32 @@ impl DistanceBands {
             rows[0][3] = 1.0;
         }
         rows
+    }
+
+    /// `band_light` and `band_water.w` for a flat avatar's picture (Aurora's
+    /// own): the sun's and the ambient colour of the distance its avatar is
+    /// at, `distance` from the camera, the same at every point of the picture,
+    /// as "On avatars" has them. The distance's brightness and tint the card
+    /// takes when it is drawn (object.wgsl `impostor_color`).
+    pub(crate) fn picture_light(&self, distance: f32) -> ([[f32; 4]; 12], f32) {
+        let mut rows = self.light_uniform();
+        if self.light.is_some() {
+            let [[mid_from, mid_to, far_from, far_to], ..] = self.uniform(false);
+            let step = |from: f32, to: f32| {
+                let t = ((distance - from) / (to - from).max(1e-6)).clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            };
+            let (mid, far) = (step(mid_from, mid_to), step(far_from, far_to));
+            // (Near, Mid and Far of each of the four values: rgb, `w` stays)
+            for three in rows.as_chunks_mut::<3>().0 {
+                let [near, middle, farthest] = [0, 1, 2].map(|i| Vec4::from_array(three[i]));
+                let there = near.lerp(middle, mid).lerp(farthest, far).to_array();
+                for row in three {
+                    row[..3].copy_from_slice(&there[..3]);
+                }
+            }
+        }
+        (rows, 1.0 - self.avatars.clamp(0.0, 1.0))
     }
 
     /// The gains the traced and screen-space indirect light take out of the
@@ -4348,6 +4397,7 @@ mod tests {
             view: Mat4::IDENTITY,
             half: 1.0,
             depth: 4.0,
+            at: Vec3::ZERO,
             opaque: vec![cmd(11)],
             blend: vec![cmd(12)],
         });
@@ -4504,6 +4554,11 @@ mod tests {
         assert_eq!(oit_tie(a, 3), oit_tie(a, 3));
         assert_ne!(oit_tie(a, 3), oit_tie(a, 4));
         assert_ne!(oit_tie(a, 3), oit_tie(b, 3));
+        // the bit above them says who wears the face
+        for face in 0..64 {
+            assert_eq!(oit_tie(a, face) & DrawRecord::WORN, 0);
+            assert_eq!(oit_tie(b, face) & DrawRecord::WORN, 0);
+        }
         // the shader keeps 24 bits: distinct there too for these
         let low = |v: u32| v & 0xff_ffff;
         assert_ne!(low(oit_tie(a, 3)), low(oit_tie(a, 4)));

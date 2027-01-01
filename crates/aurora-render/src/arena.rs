@@ -1348,12 +1348,13 @@ impl RecordStore {
     /// same record while its wearer moves). Only what differs is written
     /// (no copy of the whole record), and an unchanged record is not
     /// uploaded again.
-    pub fn set_placement(&mut self, id: u32, model: [[f32; 4]; 4], anchor: Option<u32>) {
+    pub fn set_placement(&mut self, id: u32, model: [[f32; 4]; 4], anchor: Option<u32>, worn: bool) {
         if let Some(slot) = self.mirror.get_mut(id as usize) {
-            let old_flags = slot.flags;
+            let (old_flags, old_identity) = (slot.flags, slot.identity[0]);
             slot.set_hud_zoom(1.0);
             slot.set_anchor(anchor);
-            if slot.model != model || slot.flags != old_flags {
+            slot.set_worn(worn);
+            if slot.model != model || slot.flags != old_flags || slot.identity[0] != old_identity {
                 slot.model = model;
                 self.mark(id as usize);
             }
@@ -1362,9 +1363,11 @@ impl RecordStore {
 
     pub fn set_hud_model(&mut self, id: u32, model: [[f32; 4]; 4], zoom: f32) {
         if let Some(slot) = self.mirror.get_mut(id as usize) {
-            let old_flags = slot.flags[0];
+            let (old_flags, old_identity) = (slot.flags[0], slot.identity[0]);
             slot.set_hud_zoom(zoom);
-            if slot.model != model || slot.flags[0] != old_flags {
+            // (the HUD is nobody's: what moved there from an avatar loses it)
+            slot.set_worn(false);
+            if slot.model != model || slot.flags[0] != old_flags || slot.identity[0] != old_identity {
                 slot.model = model;
                 self.mark(id as usize);
             }

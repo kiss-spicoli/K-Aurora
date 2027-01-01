@@ -5251,16 +5251,17 @@ impl Scene {
                 let moved = Vec3::from_slice(&old.model[3][..3]).distance(Vec3::from_slice(&m.model[3][..3]));
                 still.moved(o.full_id, m.owner_avatar.is_some(), moved, || still_check::describe(o, g.lod));
             }
+            let worn = sync_plan::worn_mark(m.owner_avatar.is_some(), g.hud, g.rigged);
             for f in &g.faces {
                 if g.hud {
                     renderer.records.set_hud_model(f.record, m.model, world.hud_scale(idx));
                 } else {
-                    renderer.records.set_placement(f.record, m.model, m.anchor.map(|a| a.matrix));
+                    renderer.records.set_placement(f.record, m.model, m.anchor.map(|a| a.matrix), worn);
                 }
             }
             // the old level of a fade moves with it (never a HUD's)
             for f in self.lod_fade.old_faces(idx) {
-                renderer.records.set_placement(f.record, m.model, m.anchor.map(|a| a.matrix));
+                renderer.records.set_placement(f.record, m.model, m.anchor.map(|a| a.matrix), worn);
             }
         }
         self.anchors.placed(world, idx, m.anchor);
@@ -5775,23 +5776,25 @@ impl Scene {
             self.rebuild_faces(renderer, world, idx, &geom, model, anchor);
             if !hud {
                 let model = model.to_cols_array_2d();
+                let worn = sync_plan::worn_mark(wearer.is_some(), hud, rigged);
                 for f in self.lod_fade.old_faces(idx) {
-                    renderer.records.set_placement(f.record, model, anchor.map(|a| a.matrix));
+                    renderer.records.set_placement(f.record, model, anchor.map(|a| a.matrix), worn);
                 }
             }
         } else {
             // transform-only update; an unchanged record is not uploaded again
             let model = model.to_cols_array_2d();
+            let worn = sync_plan::worn_mark(wearer.is_some(), hud, rigged);
             for f in &self.gpu[idx].faces {
                 if hud {
                     renderer.records.set_hud_model(f.record, model, world.hud_scale(idx));
                 } else {
-                    renderer.records.set_placement(f.record, model, anchor.map(|a| a.matrix));
+                    renderer.records.set_placement(f.record, model, anchor.map(|a| a.matrix), worn);
                 }
             }
             // the old level of a fade moves with it (never a HUD's)
             for f in self.lod_fade.old_faces(idx) {
-                renderer.records.set_placement(f.record, model, anchor.map(|a| a.matrix));
+                renderer.records.set_placement(f.record, model, anchor.map(|a| a.matrix), worn);
             }
         }
         self.anchors.placed(world, idx, anchor);
@@ -6228,6 +6231,7 @@ impl Scene {
                 rec.flags[1] = self.palette_base(owner);
                 rec.flags[2] = binds;
             }
+            rec.set_worn(sync_plan::worn_mark(wearer.is_some(), g.hud, rigged));
             // texture animation: written once, evaluated by the vertex shaders
             if plant.is_none()
                 && let Some(a) = tex_anim_record(o, fi, &tf, renderer.anim_clock())
@@ -6843,7 +6847,7 @@ impl Scene {
         } else {
             // (unchanged records are not uploaded again)
             for f in &self.gpu[idx].faces {
-                renderer.records.set_placement(f.record, record_model, anchor);
+                renderer.records.set_placement(f.record, record_model, anchor, false);
             }
         }
         // the couple partner the animation editor moved (or held while they

@@ -88,6 +88,13 @@ impl Plan {
     }
 }
 
+/// Whether the records of an object's faces carry `DrawRecord::WORN` ("On
+/// avatars" of the distances): what an avatar wears. A rigged face is told by
+/// its own flag, and the HUD is nobody's.
+pub(super) fn worn_mark(wearer: bool, hud: bool, rigged: bool) -> bool {
+    wearer && !hud && !rigged
+}
+
 /// A transform-only update, computed in parallel.
 pub(super) struct MoveSync {
     pub(super) xf: Xf,
@@ -746,14 +753,16 @@ impl SyncCtx<'_> {
             return full();
         }
         let model = p.model.to_cols_array_2d();
-        let changed = g.hud != hud || self.records_differ(g, &model, p.anchor);
+        let wearer = Scene::wearer_avatar(world, idx);
+        let worn = worn_mark(wearer.is_some(), hud, p.rigged);
+        let changed = g.hud != hud || self.records_differ(g, &model, p.anchor, worn);
         Plan::Move(MoveSync {
             xf,
             model,
             center: p.center,
             radius: p.radius,
             bounded: p.bounded,
-            owner_avatar: Scene::wearer_avatar(world, idx).map(|(_, i)| i),
+            owner_avatar: wearer.map(|(_, i)| i),
             // reflection probe with the box and mirror flags (LLReflectionProbeParams)
             mirror: o.extra.reflection_probe.is_some_and(|p| p.flags & 0x4 != 0 && p.flags & 0x1 != 0),
             anchor: p.anchor,
@@ -765,15 +774,16 @@ impl SyncCtx<'_> {
         })
     }
 
-    /// Some face record of the object holds another model matrix, or is
-    /// placed from another anchor.
-    fn records_differ(&self, g: &ObjGpu, model: &[[f32; 4]; 4], anchor: Option<AnchorRef>) -> bool {
+    /// Some face record of the object holds another model matrix, is placed
+    /// from another anchor, or has the other worn mark (`worn_mark`: a dropped
+    /// object may stay where it was).
+    fn records_differ(&self, g: &ObjGpu, model: &[[f32; 4]; 4], anchor: Option<AnchorRef>, worn: bool) -> bool {
         let anchor = anchor.map(|a| a.matrix);
         g.faces.iter().any(|f| {
             self.records
                 .get(f.record)
                 // (a skinned record has its palette there, never an anchor)
-                .is_some_and(|r| r.model != *model || r.anchor() != anchor)
+                .is_some_and(|r| r.model != *model || r.anchor() != anchor || r.worn() != worn)
         })
     }
 
@@ -801,7 +811,7 @@ impl SyncCtx<'_> {
             }
             if let Some(anchor) = self.skeleton_anchor(owner_idx)
                 && self.transform(owner_idx).is_some()
-                && !self.records_differ(g, &Mat4::IDENTITY.to_cols_array_2d(), Some(anchor))
+                && !self.records_differ(g, &Mat4::IDENTITY.to_cols_array_2d(), Some(anchor), false)
             {
                 return None;
             }
@@ -811,14 +821,16 @@ impl SyncCtx<'_> {
             return None;
         }
         let model = p.model.to_cols_array_2d();
-        let changed = self.records_differ(g, &model, p.anchor);
+        let wearer = Scene::wearer_avatar(self.world, idx);
+        let worn = worn_mark(wearer.is_some(), xf.2, p.rigged);
+        let changed = self.records_differ(g, &model, p.anchor, worn);
         changed.then(|| MoveSync {
             xf,
             model,
             center: p.center,
             radius: p.radius,
             bounded: p.bounded,
-            owner_avatar: Scene::wearer_avatar(self.world, idx).map(|(_, i)| i),
+            owner_avatar: wearer.map(|(_, i)| i),
             mirror: g.mirror,
             anchor: p.anchor,
             local_center: p.local_center,
@@ -1048,6 +1060,32 @@ mod tests {
         scene.gpu[prim] = ObjGpu::default();
         scene.hidden_types = Hidden::default();
         assert!(full(&scene, prim), "loaded again");
+
+        // "On avatars": what an avatar wears is marked in its records
+        // (`worn_mark`); a record placed as its plan has it is left alone, and
+        // one whose mark alone is wrong is written again
+        let mut records = records;
+        let record = scene.gpu[worn].faces[0].record;
+        while records.alloc(aurora_render::DrawRecord::default()) < record {}
+        let moved = |scene: &Scene, records: &RecordStore| match scene.sync_ctx(&world, records, eye, now).plan(worn) {
+            Plan::Move(m) => (m.model, m.anchor.map(|a| a.matrix), m.owner_avatar, m.changed),
+            Plan::Full { .. } => panic!("the worn object is at rest"),
+        };
+        let (model, anchor, owner, _) = moved(&scene, &records);
+        assert!(owner.is_some(), "worn");
+        records.set_placement(record, model, anchor, true);
+        assert!(!moved(&scene, &records).3, "nothing to write");
+        records.set_placement(record, model, anchor, false);
+        assert!(moved(&scene, &records).3, "the mark is missing");
+    }
+
+    #[test]
+    fn what_an_avatar_wears_is_marked_unless_rigged_or_on_the_hud() {
+        // (wearer, HUD, rigged): a rigged face is told by its own flag
+        assert!(worn_mark(true, false, false));
+        assert!(!worn_mark(false, false, false), "in the world");
+        assert!(!worn_mark(true, true, false), "on the HUD");
+        assert!(!worn_mark(true, false, true), "rigged");
     }
 
     fn volume(path: u8, profile: u8, sculpt: Option<u8>) -> VolumeParams {

@@ -30,6 +30,7 @@ fn run_in(source: &str, functions: &[&str], cases: &[String]) -> Option<Vec<[f32
         "struct Frame {{ band_origin: vec4<f32>, band_edges: vec4<f32>, band_near: vec4<f32>,
             band_mid: vec4<f32>, band_far: vec4<f32>, band_water: vec4<f32> }}
         var<private> frame: Frame;
+        var<private> band_less: f32 = 0.0;
         const FOLD_NO_BANDS: bool = false;
         @group(0) @binding(0) var<storage, read_write> results: array<vec4<f32>>;
         {body}
@@ -326,6 +327,7 @@ fn the_brightest_sun_and_sky_light_a_surface() {
         far_gain: v(1.0),
         water_gain: v(1.0),
         rays_gain: 1.0,
+        avatars: 1.0,
         show: false,
         light: None,
     };
@@ -363,4 +365,106 @@ fn without_distance_bands_the_metering_has_no_code_for_them() {
     assert!(renderer.contains("bands: main.band_mid[3] > 0.5 || main.band_light[0][3] > 0.5,"));
     let exposure = include_str!("exposure.rs").replace("\r\n", "\n");
     assert!(exposure.contains("if f.bands[2][3] > 0.5 { &self.banded } else { &self.pipeline }"));
+}
+
+#[test]
+fn a_flat_avatar_is_pictured_in_the_light_of_its_distance() {
+    let v = glam::Vec3::splat;
+    let mut bands = crate::DistanceBands {
+        inner: 10.0,
+        outer: 40.0,
+        near_gain: v(1.0),
+        mid_gain: v(1.0),
+        far_gain: v(1.0),
+        water_gain: v(1.0),
+        rays_gain: 1.0,
+        avatars: 0.25,
+        show: false,
+        light: None,
+    };
+    // without colours of the distances the picture is taken as ever
+    let (rows, less) = bands.picture_light(100.0);
+    assert!(rows.iter().flatten().all(|&x| x == 0.0), "{rows:?}");
+    assert_eq!(less, 0.75);
+    bands.light = Some(crate::BandLight {
+        sun_gain: [v(1.0), v(2.0), v(3.0)],
+        ambient_gain: [v(4.0), v(5.0), v(6.0)],
+        ambient_more: [v(0.1), v(0.2), v(0.3)],
+        sun_more: [v(0.4), v(0.5), v(0.6)],
+    });
+    // near, at the middle of each edge's blend, and far
+    let at = |distance: f32| {
+        let (rows, _) = bands.picture_light(distance);
+        for three in rows.as_chunks::<3>().0 {
+            assert_eq!(three[0][..3], three[1][..3], "the same at every point");
+            assert_eq!(three[0][..3], three[2][..3], "the same at every point");
+        }
+        assert_eq!(rows[0][3], 1.0, "on");
+        [rows[0][0], rows[3][0], rows[6][0], rows[9][0]]
+    };
+    assert_eq!(at(1.0), [1.0, 4.0, 0.1, 0.4]);
+    assert_eq!(at(20.0), [2.0, 5.0, 0.2, 0.5]);
+    assert_eq!(at(500.0), [3.0, 6.0, 0.3, 0.6]);
+    let halfway = (10.0 / 1.25 + 10.0 * 1.25) * 0.5;
+    assert!((at(halfway)[0] - 1.5).abs() < 1e-5, "{:?}", at(halfway));
+}
+
+// "On avatars" (Aurora's own): an avatar's surface takes its distance's gain to
+// that power, exactly 1 at 0 %, and what it mirrors stays as bright as it is.
+#[test]
+fn an_avatar_takes_its_share_of_a_distance() {
+    // Mid all over: a point past the first edge, far before the second
+    let case = |less: &str, avatar: bool, out: &str| {
+        format!(
+            "frame.band_edges = vec4<f32>(1.0, 2.0, 100.0, 200.0); frame.band_mid = vec4<f32>(0.0, 0.25, 4.0, 1.0);
+             frame.band_far = vec4<f32>(0.1, 0.2, 0.3, 0.0); frame.band_water.w = {less}; band_take({avatar});
+             let p = vec3<f32>(10.0, 0.0, 0.0); out = {out};"
+        )
+    };
+    let own = "band_own(band_gain(p))";
+    let cases = [
+        case("0.0", true, own),
+        case("0.5", true, own),
+        case("1.0", true, own),
+        case("1.0", false, own),
+        case("0.5", true, "band_sky_reflected(p) * band_own(band_gain(p))"),
+        case("0.5", true, "band_unbanded(vec3<f32>(10.0, 0.0, 0.0)) * vec3<f32>(0.0, 0.5, 2.0)"),
+    ];
+    let functions = [
+        "bands_on",
+        "band_weights",
+        "band_gain",
+        "band_take",
+        "band_own",
+        "band_sky_reflected",
+        "band_unbanded",
+    ];
+    let Some(got) = run(&functions, &cases) else {
+        return;
+    };
+    near(got[0], [0.0, 0.25, 4.0], "all of it");
+    near(got[1], [0.0, 0.5, 2.0], "half the stops");
+    near(got[2], [1.0, 1.0, 1.0], "none of it, a gain of 0 too");
+    near(got[3], [0.0, 0.25, 4.0], "not an avatar");
+    near(got[4], [0.0, 0.2, 0.3], "the sky mirrored at the sky's brightness");
+    // (1 over the surface's own 0.5 and 2; a gain of 0 is held to 1e-3)
+    near(got[5], [0.0, 1.0, 1.0], "a planar image gives back the surface's own");
+}
+
+// The surface takes "On avatars", the haze in front of it does not: it is the
+// air's light, the same before an avatar as beside it.
+#[test]
+fn the_haze_takes_the_distance_and_the_surface_its_share() {
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    for line in [
+        "band_take((rec.flags.x & FLAG_SKINNED) != 0u || (rec.identity.x & RECORD_WORN) != 0u);",
+        "let far_gain = band_gain(in.world_pos);\n    let gain = band_own(far_gain);",
+        "band_haze(apply_fog_known(col, in.world_pos, in_water), in.world_pos, far_gain, in_water);",
+        "band_take(true);\n    let gain = band_gain(in.world_pos);\n    col *= band_own(gain);",
+    ] {
+        assert!(object.contains(line), "object.wgsl: {line}");
+    }
+    let common = crate::common_wgsl();
+    assert!(common.contains("const RECORD_WORN: u32 = 0x80000000u;"));
+    assert_eq!(crate::DrawRecord::WORN, 1 << 31);
 }

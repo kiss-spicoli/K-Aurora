@@ -116,6 +116,30 @@ pub fn section(
             }
         }
     }
+    ui.add_space(4.0);
+    on_avatars(ui, p, bands);
+}
+
+/// "On avatars", below whichever tab's values: it holds for all the distances.
+fn on_avatars(ui: &mut egui::Ui, p: &Palette, bands: &mut DistanceBands) {
+    let mut percent = bands.avatars_strength() * 100.0;
+    let row = ui.horizontal(|ui| {
+        super::environment::slider_label(ui, p, aurora_i18n::tr!("distance-bands-avatars"), 130.0);
+        ui.add(widgets::restricted_number(
+            egui::Slider::new(&mut percent, 0.0..=100.0)
+                .custom_parser(aurora_i18n::parse_number)
+                .step_by(1.0)
+                .fixed_decimals(0)
+                .suffix(" %")
+                .clamping(egui::SliderClamping::Edits)
+                .trailing_fill(true),
+            widgets::TextPolicy::Decimal,
+        ))
+    });
+    // written only when moved: what is shown is rounded
+    if row.inner.on_hover_text(aurora_i18n::tr!("distance-bands-avatars-help")).changed() {
+        bands.avatars = percent / 100.0;
+    }
 }
 
 /// "All" and, apart from it, the three distances: two tracks, one of them lit.
