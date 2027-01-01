@@ -215,7 +215,7 @@ pub struct Impostors {
     /// last knew them (`studio_lights`).
     studio_only: bool,
     studio: Vec<FrameLight>,
-    /// The due pictures that are taken next (`line_up`).
+    /// The due pictures that may be taken next (`line_up`).
     next: Vec<usize>,
 }
 
@@ -364,9 +364,9 @@ impl Impostors {
         }
     }
 
-    /// Notes which due pictures come next, for `pose_can_wait`: those alone
-    /// need a fresh pose, so that a light that moves at every frame does not
-    /// have the whole crowd posed at every frame.
+    /// Notes which due pictures may come next, for `pose_can_wait`: those
+    /// alone need a fresh pose, so that a light that moves at every frame does
+    /// not have the whole crowd posed at every frame.
     fn line_up(&mut self) {
         let mut due: Vec<(Instant, usize)> = self
             .states
@@ -431,6 +431,8 @@ impl Impostors {
             keep
         });
         let mut wanted: Vec<(f32, usize)> = Vec::new();
+        // the same, as if no light had changed
+        let mut plain: Vec<(f32, usize)> = Vec::new();
         let mut in_view: Vec<&Far> = avatars.iter().filter(|a| a.in_view).collect();
         in_view.sort_by(|a, b| a.distance.total_cmp(&b.distance).then(a.idx.cmp(&b.idx)));
         for a in &in_view {
@@ -475,36 +477,46 @@ impl Impostors {
             };
             s.seen = now;
             let dir = (center - eye).normalize_or(Vec3::X);
-            let stale = match s.taken {
-                None => f32::INFINITY,
-                // it went over the complexity limit, or back under it: its
-                // picture shows what it no longer is
-                Some(_) if s.silhouette != a.silhouette => f32::INFINITY,
-                Some((at, d, c)) => {
-                    let age = now.duration_since(at).as_secs_f32();
-                    // (the order `line_up` foresees: before any other picture
-                    // there is, the oldest first)
-                    if s.due {
-                        age + 1000.0
-                    } else if dir.dot(d) < MAX_ANGLE_COS || center.distance(c) > MAX_MOVE {
-                        age + 10.0
-                    } else if age > period(distance) {
-                        age
+            let age = s.taken.map(|(at, ..)| now.duration_since(at).as_secs_f32());
+            let stale = match (s.taken, age) {
+                // none yet; or it went over the complexity limit, or back
+                // under it: its picture shows what it no longer is
+                (Some((_, d, c)), Some(age)) if s.silhouette == a.silhouette => {
+                    if dir.dot(d) < MAX_ANGLE_COS || center.distance(c) > MAX_MOVE {
+                        Some(age + 10.0)
                     } else {
-                        continue;
+                        (age > period(distance)).then_some(age)
                     }
                 }
+                _ => Some(f32::INFINITY),
             };
-            wanted.push((stale, idx));
+            plain.extend(stale.map(|stale| (stale, idx)));
+            // (the order `line_up` foresees: before any other picture there
+            // is, the oldest first)
+            let stale = match age {
+                Some(age) if s.due && s.silhouette == a.silhouette => Some(age + 1000.0),
+                _ => stale,
+            };
+            wanted.extend(stale.map(|stale| (stale, idx)));
         }
         // the stalest first
-        wanted.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let stalest = |a: &(f32, usize), b: &(f32, usize)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
+        wanted.sort_by(stalest);
+        plain.sort_by(stalest);
+        // One capture of a frame goes as if no light had changed: a light that
+        // changes at every frame (it stays with our avatar, or a camera track
+        // plays it) would otherwise leave every picture it does not reach as
+        // it was, for as long as that lasts.
+        let mut take: Vec<usize> = wanted.iter().take(IMPOSTOR_CAPTURES - 1).map(|w| w.1).collect();
+        if let Some(&(_, idx)) = plain.iter().chain(&wanted).find(|w| !take.contains(&w.1)) {
+            take.push(idx);
+        }
         let mut plan = Plan {
             capture: HashMap::new(),
             captures: Vec::new(),
             sprites: Vec::new(),
         };
-        for (_, idx) in wanted.into_iter().take(IMPOSTOR_CAPTURES) {
+        for idx in take {
             let Some(a) = avatars.iter().find(|a| a.idx == idx) else {
                 continue;
             };
@@ -1666,5 +1678,25 @@ mod tests {
             next.iter().all(|idx| !waits.contains(idx)),
             "posed before it is taken: {next:?}, {waits:?}"
         );
+    }
+
+    #[test]
+    fn a_light_that_changes_at_every_frame_leaves_a_capture_for_the_other_pictures() {
+        let (mut impostors, far, mut now) = pictured();
+        let mut taken = [0usize; 5];
+        // 4 s of a light that follows someone about, in reach of three
+        for frame in 0..40 {
+            let mut lamp = studio_lamp(-1.0 + (frame % 2) as f32 * 0.1);
+            lamp.light.radius = 1.5;
+            impostors.studio_lights(false, &[lamp]);
+            now += Duration::from_millis(100);
+            for &idx in impostors.plan(&far, Vec3::ZERO, now).capture.keys() {
+                taken[idx - 1] += 1;
+            }
+        }
+        // the two it does not reach keep their period, 0.82 s at 40 m
+        assert!(taken[3] >= 4 && taken[4] >= 4, "{taken:?}");
+        // and the light it changes still goes first for those it does
+        assert!(taken[..3].iter().all(|&n| n >= 15), "{taken:?}");
     }
 }
