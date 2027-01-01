@@ -41,7 +41,7 @@
 //! the walk one word at a time from #7086 (PumpkinSpicePanda).
 
 use crate::light_tiles::{LightSets, Reach, SLICES, TILES, reach, view_forward};
-use crate::types::PointLight;
+use crate::types::{ImpostorCapture, PointLight};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
@@ -131,7 +131,7 @@ pub(crate) fn pictures_take_their_own() -> bool {
 /// the lamps that light the avatar most, in the frame's order. Equal lamps go
 /// by a fixed order, not by their places in the frame's list, which the camera
 /// changes.
-pub(crate) fn for_picture(lights: &[PointLight], at: Vec3, within: f32) -> Option<Vec<PointLight>> {
+fn for_picture(lights: &[PointLight], at: Vec3, within: f32) -> Option<Vec<PointLight>> {
     const HELD: usize = crate::light_tiles::LIGHTS;
     if lights.len() <= HELD {
         return None;
@@ -169,6 +169,12 @@ pub(crate) fn for_picture(lights: &[PointLight], at: Vec3, within: f32) -> Optio
     }
     taken.extend(near.iter().map(|n| lights[n.2]));
     Some(taken)
+}
+
+/// [`for_picture`] for the picture `capture`: the lamps where its avatar
+/// stands, not those where the picture is taken from.
+pub(crate) fn for_capture(lights: &[PointLight], capture: &ImpostorCapture) -> Option<Vec<PointLight>> {
+    for_picture(lights, capture.at, capture.reach())
 }
 
 /// Blocks of 32 lights.
@@ -1702,7 +1708,10 @@ fn rule(v: vec4<f32>) -> f32 {
 
     /// A walk through many more lamps than a picture holds, in steps of a
     /// centimetre: lamps come into the chosen 64 and leave them at every few
-    /// steps, and the light they give the avatar must not jump for it.
+    /// steps, and the light they give the avatar must not jump for it, in any
+    /// of its colors. Through white lamps, and through the same ones each red,
+    /// green or blue: a channel jumps more there, as one lamp takes the place
+    /// of another of the same strength and another color.
     #[test]
     fn a_walk_through_many_lamps_does_not_jump_a_pictures_light() {
         let mut seed = 5_u32;
@@ -1710,7 +1719,7 @@ fn rule(v: vec4<f32>) -> f32 {
             seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
             (seed >> 8) as f32 / (1 << 24) as f32
         };
-        let lamps: Vec<PointLight> = (0..1500)
+        let white: Vec<PointLight> = (0..1500)
             .map(|i| PointLight {
                 source_id: i,
                 color: Vec3::splat(0.2 + rnd() * 0.8),
@@ -1721,38 +1730,74 @@ fn rule(v: vec4<f32>) -> f32 {
                 )
             })
             .collect();
+        let colored: Vec<PointLight> = white
+            .iter()
+            .map(|&l| {
+                let mut tint = [0.1; 3];
+                tint[l.source_id as usize % 3] = 1.0;
+                PointLight {
+                    color: l.color * Vec3::from(tint),
+                    ..l
+                }
+            })
+            .collect();
         // what some lamps give to a point
-        let on = |some: &[PointLight], p: Vec3| -> f32 {
-            let one = |l: &PointLight| l.color.max_element() * attenuation(l.position.distance(p) / l.radius, l.falloff);
+        let on = |some: &[PointLight], p: Vec3| -> Vec3 {
+            let one = |l: &PointLight| l.color * attenuation(l.position.distance(p) / l.radius, l.falloff);
             some.iter().map(one).sum()
         };
-        // the avatar's middle, its head and its feet
-        for point in [Vec3::ZERO, Vec3::Z, -Vec3::Z] {
-            let mut last: Option<(f32, f32, Vec<u32>)> = None;
-            let (mut jump, mut smooth, mut share, mut changes) = (0.0_f32, 0.0_f32, 1.0_f32, 0);
-            for step in 0..=1000 {
-                let at = Vec3::new(step as f32 * 0.01, 0.0, 1.0);
-                let taken = for_picture(&lamps, at, PICTURE).unwrap();
-                let ids: Vec<u32> = taken.iter().map(|l| l.source_id).collect();
-                let (chosen, all) = (on(&taken, at + point), on(&lamps, at + point));
-                if let Some((chosen_before, all_before, ids_before)) = &last {
-                    jump = jump.max((chosen - chosen_before).abs() / chosen);
-                    smooth = smooth.max((all - all_before).abs() / all);
-                    changes += usize::from(*ids_before != ids);
+        for (what, lamps, most) in [("white", &white, 0.02), ("colored", &colored, 0.05)] {
+            // the avatar's middle, its head and its feet
+            for point in [Vec3::ZERO, Vec3::Z, -Vec3::Z] {
+                let mut last: Option<(Vec3, Vec3, Vec<u32>)> = None;
+                let (mut jump, mut smooth, mut share, mut changes) = (0.0_f32, 0.0_f32, 1.0_f32, 0);
+                for step in 0..=1000 {
+                    let at = Vec3::new(step as f32 * 0.01, 0.0, 1.0);
+                    let taken = for_picture(lamps, at, PICTURE).unwrap();
+                    let ids: Vec<u32> = taken.iter().map(|l| l.source_id).collect();
+                    let (chosen, all) = (on(&taken, at + point), on(lamps, at + point));
+                    if let Some((chosen_before, all_before, ids_before)) = &last {
+                        jump = jump.max(((chosen - *chosen_before).abs() / chosen).max_element());
+                        smooth = smooth.max(((all - *all_before).abs() / all).max_element());
+                        changes += usize::from(*ids_before != ids);
+                    }
+                    share = share.min((chosen / all).min_element());
+                    last = Some((chosen, all, ids));
                 }
-                share = share.min(chosen / all);
-                last = Some((chosen, all, ids));
+                println!(
+                    "{what}, point {:+}: largest step of the chosen {:.3} %, of all lamps {:.3} %; {changes} changes of the set; chosen hold at least {:.0} % of all",
+                    point.z,
+                    jump * 100.0,
+                    smooth * 100.0,
+                    share * 100.0
+                );
+                assert!(changes > 50, "{changes}");
+                assert!(jump < most, "{what}: {jump}");
             }
-            println!(
-                "point {:+}: largest step of the chosen {:.3} %, of all lamps {:.3} %; {changes} changes of the set; chosen hold at least {:.0} % of all",
-                point.z,
-                jump * 100.0,
-                smooth * 100.0,
-                share * 100.0
-            );
-            assert!(changes > 50, "{changes}");
-            assert!(jump < 0.02, "{jump}");
         }
+    }
+
+    #[test]
+    fn a_picture_taken_from_far_off_takes_the_lamps_where_its_avatar_stands() {
+        let at = Vec3::new(100.0, 0.0, 0.0);
+        // 64 lamps about the picture's eye, and one over the avatar
+        let eye = at - Vec3::new(40.0, 0.0, 0.0);
+        let mut lights: Vec<PointLight> = (0..64)
+            .map(|i| light(eye + Vec3::new(i as f32 * 0.01, 0.0, 2.0), 5.0, false))
+            .collect();
+        lights.push(light(at + Vec3::new(0.0, 0.0, 2.0), 5.0, false));
+        let capture = ImpostorCapture {
+            tile: 0,
+            eye,
+            view: Mat4::IDENTITY,
+            half: 1.4,
+            depth: 4.8,
+            at,
+            opaque: Vec::new(),
+            blend: Vec::new(),
+        };
+        let taken = for_capture(&lights, &capture).unwrap();
+        assert_eq!(places(&taken), places(&lights[64..]));
     }
 
     /// `cargo test -p aurora-render --release -- --ignored --nocapture pictures_lamps`

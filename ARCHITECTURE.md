@@ -6692,7 +6692,13 @@ seconds and are reclaimed immediately under pressure. The renderer grows an
 array atlas from one to four 64-tile pages (32 to 128 MiB), preserving existing
 pictures by GPU copy. The two-capture frame budget and full-avatar limit remain
 independent. Pending or over-budget avatars draw neutral silhouette cards rather
-than disappearing; cards have a dynamically sized instance buffer.
+than disappearing; cards have a dynamically sized instance buffer. Past 64
+lamps, a picture takes its own 64 (`light_list.rs` `for_capture`): the studio
+lights, then the lamps that light its avatar most. A change of the studio
+lights has the pictures it reaches taken anew once they are 0.25 s old, and one
+capture of a frame goes as if no light had changed: a light that changes at
+every frame takes a picture four times a second at most, and the pictures it
+does not reach go on.
 
 `build/linking.rs` follows LLSelectMgr::enableLinkObjects / linkObjects: full selection properties and effective rights are checked before sending, with permanent-object, region, owner, RLVa and animated-mesh limits shared by both layouts and the object menu. Scene mesh-header estimates are refreshed before editor input. `aurora-net::build::link_batches` retains the root in every 254-object packet; confirmation accounts for later batches preceding earlier children. OpenRegionInfo supplies the region link limit; SimulatorFeatures supplies the animated-object triangle budget.
 

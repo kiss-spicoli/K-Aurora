@@ -40,6 +40,12 @@ const MAX_MOVE: f32 = 0.3;
 /// An impostor is posed again this long before its picture is due (s), so
 /// that the frame that takes it has a fresh pose.
 const POSE_LEAD: f32 = 0.05;
+/// A picture that a change of light made due is taken for that only once it is
+/// this old (s). A studio light that changes at every frame (it stays with our
+/// walking avatar, or a camera track plays it) would otherwise have the
+/// pictures it reaches taken anew at every frame. A single change is late by at
+/// most as long.
+const LIGHT_WAIT: f32 = 0.25;
 
 /// How impostors are posed. The Legacy Viewer animates an impostor only on
 /// the frames that may refresh its picture (LLVOAvatar::computeNeedsUpdate,
@@ -400,11 +406,12 @@ impl Impostors {
             return false;
         };
         let dir = (a.center - eye).normalize_or(Vec3::X);
+        let age = now.duration_since(at).as_secs_f32();
         s.silhouette == a.silhouette
-            && !(s.due && self.next.contains(&a.idx))
+            && !(s.due && self.next.contains(&a.idx) && age >= LIGHT_WAIT - POSE_LEAD)
             && dir.dot(d) >= MAX_ANGLE_COS
             && a.center.distance(c) <= MAX_MOVE
-            && now.duration_since(at).as_secs_f32() < wait
+            && age < wait
     }
 
     /// `avatars`: the avatars to draw as impostors.
@@ -494,7 +501,7 @@ impl Impostors {
             // (the order `line_up` foresees: before any other picture there
             // is, the oldest first)
             let stale = match age {
-                Some(age) if s.due && s.silhouette == a.silhouette => Some(age + 1000.0),
+                Some(age) if s.due && age >= LIGHT_WAIT && s.silhouette == a.silhouette => Some(age + 1000.0),
                 _ => stale,
             };
             wanted.extend(stale.map(|stale| (stale, idx)));
@@ -1580,8 +1587,21 @@ mod tests {
         for frame in 0..3 {
             impostors.plan(&far, Vec3::ZERO, start + Duration::from_millis(frame));
         }
-        (impostors, far, start + Duration::from_millis(3))
+        (impostors, far, start + Duration::from_millis(300))
     }
+
+    /// Every picture as if taken `age` before `now`.
+    fn aged(impostors: &mut Impostors, now: Instant, age: Duration) {
+        for s in impostors.states.values_mut() {
+            if let Some(taken) = &mut s.taken {
+                taken.0 = now - age;
+            }
+        }
+    }
+
+    /// Old enough for a change of light to take a picture anew, not so old
+    /// that it is due for its age.
+    const OLD_ENOUGH: Duration = Duration::from_millis(300);
 
     /// The avatars whose picture `frames` frames from `now` on take, in turn.
     fn retaken(impostors: &mut Impostors, far: &[Far], now: &mut Instant, frames: usize) -> Vec<usize> {
@@ -1626,9 +1646,11 @@ mod tests {
         // the same lights in another order
         impostors.studio_lights(false, &[near, away]);
         assert_eq!(retaken(&mut impostors, &far, &mut now, 1), [0usize; 0]);
+        aged(&mut impostors, now, OLD_ENOUGH);
         impostors.studio_lights(false, &[away]);
         assert_eq!(retaken(&mut impostors, &far, &mut now, 3), [1, 2, 3], "switched off");
         // "Only studio lights": every picture, by a studio light or not
+        aged(&mut impostors, now, OLD_ENOUGH);
         impostors.studio_lights(true, &[away]);
         let mut all = retaken(&mut impostors, &far, &mut now, 4);
         all.sort_unstable();
@@ -1649,6 +1671,7 @@ mod tests {
         // switch released
         let moved = [studio_lamp(0.5)];
         for (only, lamps) in [(true, &lamp[..]), (true, &moved[..]), (true, &[][..]), (false, &[][..])] {
+            aged(&mut impostors, now, OLD_ENOUGH);
             impostors.studio_lights(only, lamps);
             let mut all = retaken(&mut impostors, &far, &mut now, 4);
             all.sort_unstable();
@@ -1663,10 +1686,12 @@ mod tests {
         for frame in 0..5 {
             impostors.studio_lights(false, &[studio_lamp(frame as f32)]);
             all.extend(retaken(&mut impostors, &far, &mut now, 1));
+            now += Duration::from_millis(130);
         }
         // the oldest first: none is left waiting
         assert_eq!(all, [1, 2, 3, 4, 5, 1, 2, 3, 4, 1]);
         impostors.studio_lights(false, &[]);
+        now += Duration::from_millis(200);
         let waits: Vec<usize> = far
             .iter()
             .filter(|a| impostors.pose_can_wait(a, Vec3::ZERO, now, now))
@@ -1684,12 +1709,14 @@ mod tests {
     fn a_light_that_changes_at_every_frame_leaves_a_capture_for_the_other_pictures() {
         let (mut impostors, far, mut now) = pictured();
         let mut taken = [0usize; 5];
-        // 4 s of a light that follows someone about, in reach of three
-        for frame in 0..40 {
+        // 4 s of a light that follows someone about, in reach of three, in
+        // frames so long (as the turns of a large crowd are) that each of the
+        // three may be taken for it at every one
+        for frame in 0..14 {
             let mut lamp = studio_lamp(-1.0 + (frame % 2) as f32 * 0.1);
             lamp.light.radius = 1.5;
             impostors.studio_lights(false, &[lamp]);
-            now += Duration::from_millis(100);
+            now += Duration::from_millis(300);
             for &idx in impostors.plan(&far, Vec3::ZERO, now).capture.keys() {
                 taken[idx - 1] += 1;
             }
@@ -1697,6 +1724,57 @@ mod tests {
         // the two it does not reach keep their period, 0.82 s at 40 m
         assert!(taken[3] >= 4 && taken[4] >= 4, "{taken:?}");
         // and the light it changes still goes first for those it does
-        assert!(taken[..3].iter().all(|&n| n >= 15), "{taken:?}");
+        assert!(taken[..3].iter().all(|&n| n >= 5), "{taken:?}");
+    }
+
+    #[test]
+    fn a_change_of_light_waits_until_a_picture_is_a_quarter_of_a_second_old() {
+        let (mut impostors, far, mut now) = pictured();
+        aged(&mut impostors, now, Duration::from_millis(100));
+        impostors.studio_lights(false, &[studio_lamp(0.0)]);
+        let posed = |impostors: &Impostors, now| far.iter().filter(|a| !impostors.pose_can_wait(a, Vec3::ZERO, now, now)).count();
+        // 0.1 s old: they keep their pictures and their poses
+        assert_eq!(retaken(&mut impostors, &far, &mut now, 1), [0usize; 0]);
+        assert_eq!(posed(&impostors, now), 0);
+        // 0.22 s: the next two are posed, ahead of their turn
+        now += Duration::from_millis(120);
+        assert_eq!(posed(&impostors, now), IMPOSTOR_CAPTURES);
+        assert_eq!(retaken(&mut impostors, &far, &mut now, 1), [0usize; 0]);
+        // a quarter of a second: the change is taken
+        now += Duration::from_millis(30);
+        assert_eq!(retaken(&mut impostors, &far, &mut now, 3), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_light_that_changes_at_every_frame_takes_a_picture_four_times_a_second_at_most() {
+        let (mut impostors, far, mut now) = pictured();
+        let mut taken = [0usize; 5];
+        // 4 s of it at 20 frames a second, in reach of three
+        for frame in 0..80 {
+            let mut lamp = studio_lamp(-1.0 + (frame % 2) as f32 * 0.1);
+            lamp.light.radius = 1.5;
+            impostors.studio_lights(false, &[lamp]);
+            now += Duration::from_millis(50);
+            for &idx in impostors.plan(&far, Vec3::ZERO, now).capture.keys() {
+                taken[idx - 1] += 1;
+            }
+        }
+        assert!(taken[..3].iter().all(|&n| (13..=17).contains(&n)), "{taken:?}");
+        assert!(taken[3] >= 4 && taken[4] >= 4, "{taken:?}");
+    }
+
+    #[test]
+    fn a_picture_is_handed_the_place_of_its_own_avatar() {
+        let (mut impostors, far, mut now) = pictured();
+        let mut seen = 0;
+        for _ in 0..3 {
+            now += Duration::from_millis(900);
+            let plan = impostors.plan(&far, Vec3::new(0.0, -40.0, 10.0), now);
+            for (&idx, &slot) in &plan.capture {
+                assert_eq!(plan.captures[slot].at, far[idx - 1].center);
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 3 * IMPOSTOR_CAPTURES);
     }
 }
