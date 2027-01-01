@@ -49,6 +49,17 @@ const STRETCH: f32 = 1.3;
 const KEEP: f64 = 0.9;
 /// A Mid given by a known subject follows it beyond this factor.
 const FOLLOW: f32 = 1.02;
+/// The scene stands still when what the last `SETTLE` readings ask for by
+/// themselves (three seconds of them) lies within the factor `STEADY`.
+const SETTLE: usize = 15;
+const STEADY: f32 = 1.02;
+/// Towards what a still scene asks for, the distances move this much (as a
+/// logarithm, 0.5 %) in a second: too slowly to be seen.
+const CREEP: f32 = 0.005;
+/// After a start or a jump of the camera, things are still arriving: what is
+/// read is taken as it comes until the scene first stands still, for this many
+/// readings (15 seconds) at most.
+const ARRIVING: u16 = 75;
 
 /// The grid size that stands for a saved number of points.
 pub fn snap_points(points: u32) -> u32 {
@@ -293,6 +304,77 @@ fn differs(a: (f32, f32), b: (f32, f32)) -> bool {
     far(a.0, b.0) || far(a.1, b.1)
 }
 
+/// What one reading asks for: the two distances, whether the scene gave them,
+/// whether Mid is a known subject's, and the groupings they come from.
+#[derive(Debug, Clone, Copy)]
+struct Proposal {
+    edges: (f32, f32),
+    from_scene: bool,
+    follow: bool,
+    scene: Option<(f32, f32)>,
+    far: Option<f32>,
+}
+
+/// `kept_scene` and `kept_far` are the groupings in force, which stay where a
+/// new one is hardly better; without them it is what the readings ask for by
+/// themselves, whatever was read before.
+fn propose(
+    readings: &[Reading],
+    subject: Option<(Who, f32)>,
+    draw_distance: f32,
+    rule: (f32, f32),
+    kept_scene: Option<(f32, f32)>,
+    kept_far: Option<f32>,
+) -> Proposal {
+    let scene = split(readings, draw_distance, rule, kept_scene);
+    match subject {
+        Some((who, subject)) if subject <= LANDSCAPE * HANDOVER => {
+            let far = far_behind(readings, subject, draw_distance, kept_far);
+            let edges = around_subject(subject, far, scene.unwrap_or(within_sliders(rule.0, rule.1)), rule);
+            let follow = who != Who::Middle && subject <= LANDSCAPE;
+            Proposal {
+                edges,
+                from_scene: true,
+                follow,
+                scene,
+                far,
+            }
+        }
+        subject => {
+            // the draw distance's Mid never lies behind the subject
+            let inner = subject.map_or(rule.0, |(_, d)| rule.0.min((d - LEAD) / SOFT));
+            let edges = scene.unwrap_or(within_sliders(inner, rule.1));
+            Proposal {
+                edges,
+                from_scene: scene.is_some(),
+                follow: false,
+                scene,
+                far: None,
+            }
+        }
+    }
+}
+
+/// The middle of what the last readings ask for by themselves, once there are
+/// enough of them and they lie together: the scene stands still.
+fn standing(recent: &VecDeque<Proposal>) -> Option<(f32, f32)> {
+    if recent.len() < SETTLE {
+        return None;
+    }
+    let from_scene = recent.front()?.from_scene;
+    let middle_of = |edge: fn(&Proposal) -> f32| {
+        let mut values: Vec<f32> = recent.iter().map(edge).collect();
+        values.sort_by(f32::total_cmp);
+        (values[values.len() - 1] / values[0] <= STEADY).then(|| values[values.len() / 2])
+    };
+    let inner = middle_of(|p| p.edges.0)?;
+    let outer = middle_of(|p| p.edges.1)?;
+    recent
+        .iter()
+        .all(|p| p.from_scene == from_scene)
+        .then(|| within_sliders(inner, outer))
+}
+
 /// The viewer's running state: what was read, and the distances in force.
 /// Nothing of it is saved.
 #[derive(Debug, Default)]
@@ -301,9 +383,9 @@ pub struct Finder {
     history: Vec<VecDeque<Reading>>,
     /// The last values of `middle_of_picture`, the newest last.
     middle: VecDeque<Option<f32>>,
-    /// The accepted distances, and whether the scene gave them.
+    /// The distances to go to, and whether the scene gave them.
     target: Option<((f32, f32), bool)>,
-    /// The distances in force, on their way to the accepted ones.
+    /// The distances in force, on their way to those.
     shown: Option<(f32, f32)>,
     /// The last reading asked to move; the next one decides.
     pending: bool,
@@ -317,6 +399,14 @@ pub struct Finder {
     kept_scene: Option<(f32, f32)>,
     kept_far: Option<f32>,
     subject: Option<(Who, f32)>,
+    /// What the last readings ask for by themselves, the newest last.
+    recent: VecDeque<Proposal>,
+    /// The scene has stood still since the start or the jump; `read` counts
+    /// the readings until then.
+    arrived: bool,
+    read: u16,
+    /// Which of the two distances move slowly towards their targets.
+    creep: [bool; 2],
 }
 
 impl Finder {
@@ -330,6 +420,8 @@ impl Finder {
         self.history.clear();
         self.middle.clear();
         (self.kept_scene, self.kept_far) = (None, None);
+        self.recent.clear();
+        (self.arrived, self.read) = (false, 0);
         self.snap = true;
         self.wait = 0.0;
     }
@@ -359,9 +451,12 @@ impl Finder {
         };
         let dt = dt.clamp(0.0, 0.5);
         let share = 1.0 - (-dt / EASE).exp();
-        let most = EASE_FASTEST * dt;
-        let towards = |from: f32, to: f32| from * ((to / from).ln() * share).clamp(-most, most).exp();
-        self.shown = Some(within_sliders(towards(shown.0, target.0), towards(shown.1, target.1)));
+        let towards = |from: f32, to: f32, creep: bool| {
+            let (share, most) = if creep { (1.0, CREEP * dt) } else { (share, EASE_FASTEST * dt) };
+            from * ((to / from).ln() * share).clamp(-most, most).exp()
+        };
+        let [near, far] = self.creep;
+        self.shown = Some(within_sliders(towards(shown.0, target.0, near), towards(shown.1, target.1, far)));
     }
 
     /// Takes a reading made from `from`; one from before a jump of the camera
@@ -381,6 +476,7 @@ impl Finder {
         }
         if readings.len() != self.history.len() {
             self.history = vec![VecDeque::new(); readings.len()];
+            self.recent.clear();
         }
         let middles: Vec<Reading> = self
             .history
@@ -404,51 +500,92 @@ impl Finder {
         seen.sort_by(|a, b| a.unwrap_or(f32::INFINITY).total_cmp(&b.unwrap_or(f32::INFINITY)));
         let middle = seen[seen.len() / 2];
         self.subject = known.or_else(|| middle.map(|d| (Who::Middle, d)));
-        let scene = split(&middles, draw_distance, rule, self.kept_scene);
-        self.kept_scene = scene;
-        match self.subject {
-            Some((who, subject)) if subject <= LANDSCAPE * HANDOVER => {
-                self.kept_far = far_behind(&middles, subject, draw_distance, self.kept_far);
-                let proposal = around_subject(subject, self.kept_far, scene.unwrap_or(within_sliders(rule.0, rule.1)), rule);
-                self.accept(proposal, true, who != Who::Middle && subject <= LANDSCAPE);
-            }
-            subject => {
-                self.kept_far = None;
-                // the draw distance's Mid never lies behind the subject
-                let inner = subject.map_or(rule.0, |(_, d)| rule.0.min((d - LEAD) / SOFT));
-                self.accept(scene.unwrap_or(within_sliders(inner, rule.1)), scene.is_some(), false);
+        let own = propose(&middles, self.subject, draw_distance, rule, None, None);
+        self.recent.push_back(own);
+        if self.recent.len() > SETTLE {
+            self.recent.pop_front();
+        }
+        let still = standing(&self.recent);
+        if !self.arrived {
+            self.read += 1;
+            self.arrived = still.is_some() || self.read >= ARRIVING;
+            self.take_as_read(own);
+            return;
+        }
+        match still {
+            Some(still) if self.free_to_creep() => self.creep_to(still, own),
+            _ => {
+                let held = propose(&middles, self.subject, draw_distance, rule, self.kept_scene, self.kept_far);
+                (self.kept_scene, self.kept_far) = (held.scene, held.far);
+                self.accept(held);
             }
         }
     }
 
-    /// `follow`: the proposal's Mid is a known subject's, taken as it comes.
-    fn accept(&mut self, proposal: (f32, f32), from_scene: bool, follow: bool) {
-        let snap = std::mem::take(&mut self.snap);
-        let Some((target, target_from_scene)) = self.target.filter(|_| !snap) else {
-            self.target = Some((proposal, from_scene));
-            self.shown = Some(proposal);
-            (self.pending, self.other_kind) = (false, 0);
+    /// What is read is where to go, at the usual speed: the first reading
+    /// after a start or a jump at once.
+    fn take_as_read(&mut self, own: Proposal) {
+        self.target = Some((own.edges, own.from_scene));
+        (self.kept_scene, self.kept_far) = (own.scene, own.far);
+        if std::mem::take(&mut self.snap) || self.shown.is_none() {
+            self.shown = Some(own.edges);
+        }
+        (self.pending, self.other_kind) = (false, 0);
+        self.creep = [false; 2];
+    }
+
+    /// Whether neither distance is on a fast way: each has arrived or creeps.
+    fn free_to_creep(&self) -> bool {
+        let (Some(shown), Some((target, _))) = (self.shown, self.target) else {
+            return false;
+        };
+        let there = |a: f32, b: f32| (a / b).ln().abs() <= STEADY.ln();
+        (self.creep[0] || there(shown.0, target.0)) && (self.creep[1] || there(shown.1, target.1))
+    }
+
+    /// The scene stands still: what it asks for by itself is where to go,
+    /// slowly, and its own groupings are the ones in force from here. So the
+    /// same view ends at the same distances whatever was read before.
+    fn creep_to(&mut self, still: (f32, f32), own: Proposal) {
+        self.target = Some((still, own.from_scene));
+        (self.kept_scene, self.kept_far) = (own.scene, own.far);
+        (self.pending, self.other_kind) = (false, 0);
+        self.creep = [true; 2];
+    }
+
+    /// A change of the scene: a target within `DEAD_ZONE` stays, beyond it two
+    /// readings in a row move it. A Mid that is a known subject's is taken as
+    /// it comes.
+    fn accept(&mut self, proposal: Proposal) {
+        let Some((target, target_from_scene)) = self.target else {
+            self.take_as_read(proposal);
             return;
         };
+        let Proposal {
+            edges, from_scene, follow, ..
+        } = proposal;
         if from_scene != target_from_scene {
             self.pending = false;
             self.other_kind += 1;
             if self.other_kind >= KIND_AGREE {
-                self.target = Some((proposal, from_scene));
+                self.target = Some((edges, from_scene));
+                self.creep = [false; 2];
                 self.other_kind = 0;
             }
             return;
         }
         self.other_kind = 0;
         let mut target = target;
-        if follow && (proposal.0 / target.0).ln().abs() > FOLLOW.ln() {
-            target.0 = proposal.0;
+        if follow && (edges.0 / target.0).ln().abs() > FOLLOW.ln() {
+            target.0 = edges.0;
             self.target = Some((target, from_scene));
+            self.creep[0] = false;
         }
-        if !differs(proposal, target) {
+        if !differs(edges, target) {
             self.pending = false;
         } else if self.pending {
-            self.target = Some((proposal, from_scene));
+            self.target = Some((edges, from_scene));
+            self.creep = [false; 2];
             self.pending = false;
         } else {
             self.pending = true;
@@ -545,7 +682,7 @@ mod tests {
     #[test]
     fn a_change_waits_for_a_second_reading_then_eases() {
         let mut f = Finder::default();
-        fed(&mut f, &solid(&[(8, 2.0), (8, 10.0), (9, 60.0)]), 3);
+        fed(&mut f, &solid(&[(8, 2.0), (8, 10.0), (9, 60.0)]), SETTLE);
         let start = f.edges().expect("read");
         let other = solid(&[(8, 4.0), (8, 20.0), (9, 120.0)]);
         // the middle of three: one other reading is not yet the point's own
@@ -559,13 +696,134 @@ mod tests {
         assert!((there.0 - 80.0f32.sqrt()).abs() < 0.2, "{there:?}");
     }
 
-    #[test]
-    fn a_small_change_moves_nothing() {
+    /// The three groups of the tests, all `by` times as far.
+    fn groups(by: f32) -> Vec<Reading> {
+        solid(&[(8, 2.0 * by), (8, 10.0 * by), (9, 60.0 * by)])
+    }
+
+    /// What a finder that has read nothing else says of `readings`.
+    fn by_itself(readings: &[Reading]) -> (f32, f32) {
         let mut f = Finder::default();
-        fed(&mut f, &solid(&[(8, 2.0), (8, 10.0), (9, 60.0)]), 3);
-        let start = f.edges();
-        fed(&mut f, &solid(&[(8, 2.1), (8, 10.5), (9, 63.0)]), 10);
-        assert_eq!(f.edges(), start);
+        fed(&mut f, readings, SETTLE);
+        f.edges().expect("read")
+    }
+
+    fn same(a: (f32, f32), b: (f32, f32)) -> bool {
+        (a.0 / b.0).ln().abs() < 0.001 && (a.1 / b.1).ln().abs() < 0.001
+    }
+
+    #[test]
+    fn a_small_change_is_followed_too_slowly_to_be_seen() {
+        let mut f = Finder::default();
+        fed(&mut f, &groups(1.0), SETTLE);
+        let start = f.edges().expect("read");
+        let near = groups(1.05);
+        // until the scene has stood still again, nothing moves
+        fed(&mut f, &near, SETTLE - 1);
+        assert_eq!(f.edges(), Some(start));
+        let mut last = start;
+        for _ in 0..200 {
+            f.take(near.clone(), None, AFAR, Vec3::ZERO, 256.0, RULE);
+            for _ in 0..6 {
+                f.step(Vec3::ZERO, 1.0 / 30.0, 25, false);
+                let now = f.edges().expect("read");
+                for (now, before) in [(now.0, last.0), (now.1, last.1)] {
+                    assert!((now / before).ln().abs() <= CREEP / 30.0 * 1.01, "{before} {now}");
+                }
+                last = now;
+            }
+        }
+        assert!(same(last, by_itself(&near)), "{last:?}");
+        // (a photo, a film, the loading screen: nothing moves)
+        fed(&mut f, &groups(1.1), SETTLE + 5);
+        let moving = f.edges();
+        for _ in 0..60 {
+            assert_eq!(f.step(Vec3::ZERO, 1.0 / 30.0, 25, true), 0);
+        }
+        assert_eq!(f.edges(), moving);
+    }
+
+    #[test]
+    fn a_passing_figure_moves_nothing_fast() {
+        let mut f = Finder::default();
+        fed(&mut f, &groups(1.0), SETTLE);
+        let start = f.edges().expect("read");
+        let mut passing = groups(1.0);
+        passing[..4].fill(Reading::Solid(0.5));
+        fed(&mut f, &passing, 10);
+        fed(&mut f, &groups(1.0), 5);
+        assert_eq!(f.edges(), Some(start));
+    }
+
+    #[test]
+    fn the_same_view_ends_at_the_same_distances_from_above_and_from_below() {
+        let there = groups(1.0);
+        let fresh = by_itself(&there);
+        for by in [0.93, 1.07] {
+            let mut f = Finder::default();
+            fed(&mut f, &groups(by), SETTLE);
+            fed(&mut f, &there, 300);
+            let end = f.edges().expect("read");
+            assert!(same(end, fresh), "from {by}: {end:?} {fresh:?}");
+        }
+    }
+
+    #[test]
+    fn a_grouping_read_before_gives_way_once_the_view_stands_still() {
+        // four things, which part into three groups in two ways nearly as good
+        let four = |a: f32, b: f32, c: f32, d: f32| solid(&[(6, a), (6, b), (6, c), (6, d)]);
+        let there = four(2.0, 5.1, 12.5, 32.0);
+        let fresh = by_itself(&there);
+        for before in [four(2.0, 5.1, 12.5, 14.0), four(4.5, 5.1, 12.5, 32.0)] {
+            let mut f = Finder::default();
+            fed(&mut f, &before, SETTLE);
+            fed(&mut f, &there, 1200);
+            let end = f.edges().expect("read");
+            assert!(same(end, fresh), "{end:?} {fresh:?}");
+        }
+    }
+
+    #[test]
+    fn the_far_behind_a_subject_does_not_remember_either() {
+        let behind = |far: f32| solid(&[(7, 2.0), (6, 5.0), (6, 12.5), (6, far)]);
+        let near = Some((Who::Avatar, 2.0));
+        let read = |f: &mut Finder, readings: &[Reading], times: usize| {
+            for _ in 0..times {
+                f.take(readings.to_vec(), None, near, Vec3::ZERO, 256.0, RULE);
+                for _ in 0..6 {
+                    f.step(Vec3::ZERO, 1.0 / 30.0, 25, false);
+                }
+            }
+        };
+        let mut fresh = Finder::default();
+        read(&mut fresh, &behind(32.0), SETTLE);
+        let fresh = fresh.edges().expect("read");
+        let mut f = Finder::default();
+        read(&mut f, &behind(14.0), SETTLE);
+        read(&mut f, &behind(32.0), 1200);
+        let end = f.edges().expect("read");
+        assert!(same(end, fresh), "{end:?} {fresh:?}");
+    }
+
+    #[test]
+    fn another_number_of_points_ends_where_a_start_with_it_does() {
+        let few = groups(1.07);
+        let many = solid(&[(21, 2.0), (21, 10.0), (22, 60.0)]);
+        let fresh = by_itself(&many);
+        let mut f = Finder::default();
+        fed(&mut f, &few, SETTLE);
+        fed(&mut f, &many, 300);
+        let end = f.edges().expect("read");
+        assert!(same(end, fresh), "{end:?} {fresh:?}");
+    }
+
+    #[test]
+    fn a_start_does_not_hold_what_it_read_while_things_arrived() {
+        let mut f = Finder::default();
+        fed(&mut f, &groups(1.1), 3);
+        fed(&mut f, &groups(1.0), SETTLE + 10);
+        let end = f.edges().expect("read");
+        assert!(same(end, by_itself(&groups(1.0))), "{end:?}");
     }
 
     #[test]
@@ -630,6 +888,9 @@ mod tests {
     fn a_walk_past_the_landscape_limit_does_not_jump() {
         let mut f = Finder::default();
         let scene = solid(&[(8, 30.0), (8, 90.0), (9, 200.0)]);
+        for _ in 0..SETTLE {
+            f.take(scene.clone(), None, Some((Who::Avatar, 15.0)), Vec3::ZERO, 256.0, RULE);
+        }
         let mut last: Option<(f32, f32)> = None;
         // 15 to 25 m at 1 m/s, five readings a second, thirty frames
         for step in 0..=60 {
@@ -653,7 +914,7 @@ mod tests {
     fn a_nearing_subject_takes_mid_with_it_at_once() {
         let mut f = Finder::default();
         let scene = solid(&[(8, 2.0), (8, 20.0), (9, 60.0)]);
-        for (subject, readings) in [(10.0, 3), (9.0, 15)] {
+        for (subject, readings) in [(10.0, SETTLE), (9.0, 15)] {
             for _ in 0..readings {
                 f.take(scene.clone(), None, Some((Who::Focus, subject)), Vec3::ZERO, 256.0, RULE);
                 for _ in 0..6 {
