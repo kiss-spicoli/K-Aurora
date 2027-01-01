@@ -179,7 +179,7 @@ fn read_texture<'de, D: Deserializer<'de>>(file: D) -> Result<Option<LightTextur
 }
 
 /// A studio light of the frame.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FrameLight {
     pub light: PointLight,
     /// The texture a spot projects; None, its round beam.
