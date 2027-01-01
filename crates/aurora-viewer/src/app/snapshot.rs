@@ -3819,11 +3819,6 @@ LUT_3D_SIZE {n}
         }
     }
 
-    /// A held photo (freeze frame) shows in place of the world.
-    pub(super) fn photo_is_held(&self) -> bool {
-        self.snapshots.held.as_ref().is_some_and(|h| h.texture.is_some())
-    }
-
     /// The full-frame view and the viewfinder hide the rest of the
     /// interface.
     pub(super) fn photo_full_frame(&self) -> bool {

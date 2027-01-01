@@ -912,7 +912,7 @@ mod tests {
 
     #[test]
     fn ten_projector_shadows_keep_distinct_slots_and_follow_budget_changes() {
-        let targets: Vec<_> = (0..10).map(k).collect();
+        let targets: Vec<_> = (0..10).map(Some).collect();
         let mut slots = SpotShadowSlots::default();
         for _ in 0..12 {
             slots.update(&targets, Vec3::ZERO, 0.1);
