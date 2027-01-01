@@ -9550,12 +9550,24 @@ pub const TEX_BAKE_HAIR: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_
 /// the gaze reads in captures (the system iris is too soft to tell).
 pub const TEX_BAKE_EYES: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0032);
 
+/// Flat bakes of AURORA_DEMO_CROWD=<n>,dark (tests only): dark skin, dark cloth.
+const TEX_BAKE_DARK_SKIN: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0D01);
+const TEX_BAKE_DARK_CLOTH: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0D02);
+
+fn flat_bake(color: [u8; 3]) -> (Vec<u8>, u32, u32) {
+    const N: u32 = 128;
+    let [r, g, b] = color;
+    (std::iter::repeat_n([r, g, b, 255], (N * N) as usize).flatten().collect(), N, N)
+}
+
 /// Pixels of a classic avatar bake, RGBA8 at 128 × 128.
 fn bake_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
     match *id {
         TEX_BAKE_SKIN => Some(classic_skin()),
         TEX_BAKE_HAIR => Some(classic_hair()),
         TEX_BAKE_EYES => Some(classic_eyes()),
+        TEX_BAKE_DARK_SKIN => Some(flat_bake([74, 48, 36])),
+        TEX_BAKE_DARK_CLOTH => Some(flat_bake([26, 26, 30])),
         _ => None,
     }
 }
@@ -10343,6 +10355,23 @@ pub const fn crowd_avatar(k: u32) -> Uuid {
     Uuid::from_u128(0xA0E0_C0D0_0000_0000_0000_0000_0000_0000 | k as u128)
 }
 
+/// What the crowd's k-th body wears: white, or with `dark` in turn white,
+/// dark skin and dark clothes.
+fn crowd_body_te(k: u32, dark: bool) -> Arc<TextureEntry> {
+    let mut t = (*te([1.0; 4], 0, false, 0.0)).clone();
+    for (slot, name, _) in crate::scene::avatar::BAKES {
+        let kind = match (if dark { k % 3 } else { 0 }, name) {
+            (1, "head" | "upper" | "lower" | "leftarm" | "leftleg") => TEX_BAKE_DARK_SKIN,
+            (1, "hair") | (2, "upper" | "lower" | "skirt" | "hair" | "leftarm" | "leftleg") => TEX_BAKE_DARK_CLOTH,
+            _ => continue,
+        };
+        if let Some(f) = t.faces.get_mut(slot) {
+            f.texture = kind;
+        }
+    }
+    Arc::new(t)
+}
+
 pub fn crowd_events(n: u32, rigged: bool) -> Vec<NetEvent> {
     let boxp = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
     let sphere = shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, 100, 0, 0);
@@ -10357,6 +10386,8 @@ pub fn crowd_events(n: u32, rigged: bool) -> Vec<NetEvent> {
     let crowd = std::env::var("AURORA_DEMO_CROWD").unwrap_or_default();
     let shirt_option = |name| shirts && crowd.split(',').skip(1).any(|s| s.trim() == name);
     let sheer = shirt_option("sheer");
+    // (tests only: every second and third avatar with dark skin, dark clothes)
+    let dark = crowd.split(',').skip(1).any(|s| s.trim() == "dark");
     let panels = shirt_option("panels");
     for k in 0..n {
         let avatar_id = crowd_skin::local_id(k);
@@ -10366,7 +10397,7 @@ pub fn crowd_events(n: u32, rigged: bool) -> Vec<NetEvent> {
             Quat::from_rotation_z(k as f32 * 0.7),
             Vec3::new(0.45, 0.6, 1.9),
             boxp,
-            te([1.0; 4], 0, false, 0.0),
+            crowd_body_te(k, dark),
             ExtraParams::default(),
             "",
         );

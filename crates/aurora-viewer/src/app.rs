@@ -16080,7 +16080,11 @@ impl App {
                 || self.tp_overlay.is_some()
                 || studio_view.is_some()
                 || gfx.renderer.vr_engaged();
-            if let Some(grid) = read_back.filter(|_| !held) {
+            // (tests only: not fed before the frame AURORA_DEMO_BANDS_FROM names)
+            let from = std::env::var("AURORA_DEMO_BANDS_FROM")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok());
+            if let Some(grid) = read_back.filter(|_| !held && from.is_none_or(|from| self.frame_count >= from)) {
                 let draw_distance = self.settings.own_draw_distance();
                 // (water hidden by the rendering types is no surface)
                 let water = (!self.settings.debug.hidden_types.water).then(|| self.world.main_water_height());
@@ -16089,6 +16093,9 @@ impl App {
                 let subject = self.band_subject(&grid);
                 let middle = crate::world::distance_bands::auto::middle_of_picture(&grid, water);
                 self.band_finder.take(readings, middle, subject, grid.camera, draw_distance, rule);
+            }
+            if self.frame_count.is_multiple_of(200) && std::env::var_os("AURORA_DEMO").is_some() {
+                log::info!("bands found at frame {}: {:?}", self.frame_count, self.band_finder.edges());
             }
             self.band_finder.step(render_eye, dt, bands.points, held)
         } else {
