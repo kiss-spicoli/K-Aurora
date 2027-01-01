@@ -620,7 +620,9 @@ impl App {
     /// every row closed, `picker` the choice of the first one's texture too,
     /// `only` with "Only studio lights" on; `kept` keeps them on, `follow` does
     /// too and has them stay with our avatar; `shade` has them take light away
-    /// instead of giving it, as much as they can. With
+    /// instead of giving it, as much as they can; `blink` switches them off and
+    /// on again in turn, every 60th frame once they are there, and `sway` moves
+    /// them to and fro by 5 cm at every frame. With
     /// `AURORA_DEMO_CAMERA_PRESETS=save-apply` (or `save-object`), the presets
     /// saved at 610 keep them, they are taken away at 650 and the preset
     /// applied at 660 brings them back: the log gives where they are at 605 and
@@ -634,6 +636,7 @@ impl App {
         } else {
             605
         };
+        self.placed_demo_change(add_at);
         // (the camera has the time to get there)
         let camera_at = add_at - 60;
         let now = self.frame_count == add_at || self.frame_count == camera_at || matches!(self.frame_count, 650 | 700 | 780);
@@ -685,6 +688,31 @@ impl App {
             .collect();
         let only = self.snapshots.ui.placed.only;
         log::info!("studio lights demo: frame {}, only {only}, {places:.2?}", self.frame_count);
+    }
+
+    /// `blink` and `sway` of [`Self::placed_demo`], at every frame after the
+    /// lights were added.
+    fn placed_demo_change(&mut self, added_at: u64) {
+        if !self.demo || self.frame_count <= added_at {
+            return;
+        }
+        let Ok(asked) = std::env::var("AURORA_DEMO_PLACED_LIGHTS") else {
+            return;
+        };
+        let said = |word: &str| asked.split(':').skip(1).any(|w| w == word);
+        let blink = said("blink") && (self.frame_count - added_at).is_multiple_of(60);
+        let sway = match said("sway") {
+            true if self.frame_count.is_multiple_of(2) => 0.05,
+            true => -0.05,
+            false => 0.0,
+        };
+        for l in &mut self.snapshots.ui.placed.lights {
+            l.on ^= blink;
+            l.position[0] += sway;
+        }
+        if blink {
+            log::info!("studio lights demo: frame {}, switched", self.frame_count);
+        }
     }
 
     /// The lights `asked` for, added (`placed_demo`).
@@ -836,7 +864,7 @@ impl App {
                 .collect(),
             _ => {
                 log::warn!(
-                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, new, new-<metres>, bulb, spot, angled, softbox, softbox-far, bokeh, bokeh-warm, bokeh-colors, bokeh-plain, bokeh-most, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :settings, :folded, :picker, :only, :kept, :follow or :shade"
+                    "AURORA_DEMO_PLACED_LIGHTS={asked}: expected none, new, new-<metres>, bulb, spot, angled, softbox, softbox-far, bokeh, bokeh-warm, bokeh-colors, bokeh-plain, bokeh-most, texture, texture-turned, texture-blurred, gobo, gobo-<name>, four, spots, eight or softboxes, then :panel, :settings, :folded, :picker, :only, :kept, :follow, :shade, :blink or :sway"
                 );
                 return;
             }
