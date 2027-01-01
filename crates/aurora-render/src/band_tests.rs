@@ -496,7 +496,6 @@ fn an_avatar_takes_its_share_of_a_distance() {
         "band_gain",
         "band_take",
         "band_own",
-        "band_own_at",
         "band_sky_reflected",
         "band_unbanded",
     ];
@@ -519,15 +518,63 @@ fn the_haze_takes_the_distance_and_the_surface_its_share() {
     let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
     for line in [
         "band_take((rec.flags.x & FLAG_SKINNED) != 0u || (rec.identity.x & RECORD_WORN) != 0u);",
-        "let far_gain = band_gain(in.world_pos);\n    let gain = band_own_at(in.world_pos);",
+        "let far_gain = band_gain(in.world_pos);\n    let gain = band_avatar_gain(col - lamps, in.world_pos);",
         "band_haze(apply_fog_known(col, in.world_pos, in_water), in.world_pos, far_gain, in_water);",
-        "band_take(true);\n    let gain = band_gain(in.world_pos);\n    col = band_split(col, lamps, band_own_at(in.world_pos));",
+        "band_take(true);\n    let gain = band_gain(in.world_pos);\n    col = band_split(col, lamps, band_avatar_gain(col - lamps, in.world_pos));",
     ] {
         assert!(object.contains(line), "object.wgsl: {line}");
     }
     let common = crate::common_wgsl();
     assert!(common.contains("const RECORD_WORN: u32 = 0x80000000u;"));
     assert_eq!(crate::DrawRecord::WORN, 1 << 31);
+}
+
+// Tests only (kiss-spicoli/K-Aurora#57): the gain a bound avatar's pixel takes.
+#[test]
+fn a_bound_avatar_keeps_the_order_of_its_tones_gpu() {
+    let (floor, ceiling) = (0.006f32, 0.68f32);
+    let tones = [0.0f32, 0.001, 0.003, 0.006, 0.012, 0.05, 0.2, 0.4, 0.65, 0.68, 0.9, 2.0];
+    let stops = [-6.0f32, -4.0, -2.0, -1.0, -0.001, 0.0, 0.001, 1.0, 2.0];
+    // (the light that comes out: the tone times the gain it takes)
+    let case = |tone: f32, gain: [f32; 3]| {
+        let [r, g, b] = gain;
+        format!("out = vec3<f32>({tone:?}) * band_held(vec3<f32>({tone:?}), vec3<f32>({r:?}, {g:?}, {b:?}), {floor:?}, {ceiling:?});")
+    };
+    let mut cases: Vec<String> = stops.iter().flat_map(|s| tones.map(|t| case(t, [s.exp2(); 3]))).collect();
+    // a tint of luminance 1 is no change of brightness, and stays as it is
+    let tint = [1.5, (1.0 - 0.2126 * 1.5 - 0.0722) / 0.7152, 1.0];
+    cases.extend(tones.map(|t| case(t, tint)));
+    let Some(got) = run(&["band_held"], &cases) else { return };
+    let (rows, tinted) = got.split_at(stops.len() * tones.len());
+    for (s, row) in stops.iter().zip(rows.chunks(tones.len())) {
+        let gain = s.exp2();
+        let mut last = 0.0;
+        for (&t, out) in tones.iter().zip(row) {
+            let out = out[0];
+            let slack = 1e-5 + t * 2e-3;
+            assert!(out >= last - 1e-6, "{s} stops, {t}: {out} after {last}");
+            last = out;
+            if s.abs() < 0.01 {
+                assert!((out - t).abs() <= slack, "{s} stops, {t}: {out}");
+            } else if gain < 1.0 {
+                assert!(out <= t + slack && out >= 0.8 * t.min(floor), "{s} stops, {t}: {out}");
+            } else {
+                assert!(out >= t - slack && out <= t.max(ceiling) + slack, "{s} stops, {t}: {out}");
+            }
+        }
+    }
+    // more stops never give less light
+    for (i, &t) in tones.iter().enumerate() {
+        let column: Vec<f32> = rows.chunks(tones.len()).map(|row| row[i][0]).collect();
+        assert!(column.is_sorted_by(|a, b| *b >= *a - 1e-6), "{t}: {column:?}");
+    }
+    // -6 stops leave a tone far above the floor nearly all of them, and one
+    // under it nearly as it was
+    let dark = &rows[..tones.len()];
+    assert!(dark[10][0] < 0.9 / 64.0 + floor && dark[1][0] > 0.98 * tones[1], "{dark:?}");
+    for (&t, out) in tones.iter().zip(tinted) {
+        near(*out, tint.map(|c| c * t), &format!("tint at {t}"));
+    }
 }
 
 // What a flat avatar's picture keeps of each texel: the local lights' share of

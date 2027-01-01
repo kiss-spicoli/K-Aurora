@@ -140,7 +140,7 @@ fn lock_env(v: Option<&str>) -> Option<f32> {
     (0.1..=4.0).contains(&lock).then_some(lock)
 }
 
-fn lock() -> Option<f32> {
+pub(crate) fn lock() -> Option<f32> {
     static ENV: std::sync::OnceLock<Option<f32>> = std::sync::OnceLock::new();
     *ENV.get_or_init(|| lock_env(std::env::var("AURORA_EXPOSURE_LOCK").ok().as_deref()))
 }

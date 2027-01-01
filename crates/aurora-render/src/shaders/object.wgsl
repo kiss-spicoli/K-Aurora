@@ -3769,7 +3769,7 @@ fn shade_material(in: VsOut, m_in: Material) -> Shaded {
     // The haze below takes the distance's own gain, not the surface's: it is
     // the air's light in front, the same before an avatar as beside it.
     let far_gain = band_gain(in.world_pos);
-    let gain = band_own_at(in.world_pos);
+    let gain = band_avatar_gain(col - lamps, in.world_pos);
     picture_lamp_share(col, lamps);
     col = band_split(col, lamps, gain);
     own = band_split(own, lamps, gain);
@@ -6472,7 +6472,7 @@ fn impostor_color(in: SpriteOut) -> vec4<f32> {
     // its band, as "On avatars" has it; the haze takes the distance's own)
     band_take(true);
     let gain = band_gain(in.world_pos);
-    col = band_split(col, lamps, band_own_at(in.world_pos));
+    col = band_split(col, lamps, band_avatar_gain(col - lamps, in.world_pos));
     // (the picture's own local lights cannot be told from its sunlight:
     // the whole card takes the depth's dimming)
     col*=select(vec3<f32>(1.0),water_scene_light(in.world_pos),in.fullbright==0u);

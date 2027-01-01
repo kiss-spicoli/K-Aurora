@@ -2951,41 +2951,31 @@ impl DistanceBands {
     }
 
     /// Tests only (kiss-spicoli/K-Aurora#57, sample pictures for the user):
-    /// AURORA_DEMO_BANDS_BOUND="way,down,up". A distance's brightness as an
-    /// avatar takes it is held at most `down` stops below and `up` stops
-    /// above nothing set: as set up to half of that, then ever closer to it.
-    /// Way 1: in the Background; way 2: in all three distances.
+    /// AURORA_DEMO_BANDS_BOUND="way,floor,ceiling". What a distance darkens
+    /// on an avatar is not taken far below `floor`, what it brightens not far
+    /// past `ceiling`, pixel by pixel (common.wgsl `band_held`). Way 1: in
+    /// the Background; way 2: in all three distances. Floor and ceiling are
+    /// light as the picture is exposed, before the tone curve; they need the
+    /// exposure held (AURORA_EXPOSURE_LOCK), without it there is no bound.
+    /// (way, floor, ceiling), the last two over the held exposure.
     pub fn demo_avatar_bound() -> Option<(u32, f32, f32)> {
         static BOUND: std::sync::OnceLock<Option<(u32, f32, f32)>> = std::sync::OnceLock::new();
         *BOUND.get_or_init(|| {
             let v = std::env::var("AURORA_DEMO_BANDS_BOUND").ok()?;
-            let mut f = v.split(',').map(|f| f.trim().parse::<f32>().ok());
-            let (way, down, up) = (f.next()??, f.next()??, f.next()??);
-            (way >= 1.0).then_some((way as u32, down, up))
+            let bound = Self::bound_env(&v, crate::exposure::lock());
+            if bound.is_none() {
+                log::warn!("sample pictures: no bound from {v:?} (the exposure must be held)");
+            }
+            bound
         })
     }
 
-    /// `stops` held within -`down` and `up`: as given up to half of either,
-    /// then ever closer to it, without a corner.
-    fn held(stops: f32, down: f32, up: f32) -> f32 {
-        let knee = 0.5 * if stops < 0.0 { down } else { up }.max(0.0);
-        let size = stops.abs();
-        if size <= knee {
-            return stops;
-        }
-        (knee + knee * ((size - knee) / knee.max(1e-6)).tanh()).copysign(stops)
-    }
-
-    /// What a distance's `gain` is times, less 1, on an avatar's surface, so
-    /// that what the avatar takes of it (`gain` to the power of "On avatars",
-    /// `p`) has its luminance held (`held`). 0: as it is.
-    fn bound_more(gain: Vec3, p: f32, down: f32, up: f32) -> f32 {
-        let lum = gain.dot(Vec3::new(0.2126, 0.7152, 0.0722));
-        if p <= 0.0 || lum <= 0.0 {
-            return 0.0;
-        }
-        let stops = p * lum.log2();
-        ((Self::held(stops, down, up) - stops) / p).exp2() - 1.0
+    /// `demo_avatar_bound` of the variable's `v`, the exposure held at `held`.
+    fn bound_env(v: &str, held: Option<f32>) -> Option<(u32, f32, f32)> {
+        let mut f = v.split(',').map(|f| f.trim().parse::<f32>().ok());
+        let (way, floor, ceiling) = (f.next()??, f.next()??, f.next()??);
+        let held = held?;
+        (way >= 1.0 && floor > 0.0 && ceiling > floor).then_some((way as u32, floor / held, ceiling / held))
     }
 
     /// The frame's `band_light` (common.wgsl): the sun's and the received
@@ -3005,14 +2995,9 @@ impl DistanceBands {
             }
             rows[0][3] = 1.0;
         }
-        // (tests only: `w` of rows 2 to 4, `band_own_at` in common.wgsl)
-        if let Some((way, down, up)) = Self::demo_avatar_bound() {
-            let p = self.avatars.clamp(0.0, 1.0);
-            for (i, gain) in [self.near_gain, self.mid_gain, self.far_gain].into_iter().enumerate() {
-                if way >= 2 || i == 2 {
-                    rows[2 + i][3] = Self::bound_more(gain, p, down, up);
-                }
-            }
+        // (tests only: `w` of rows 2 to 4, `band_avatar_gain` in common.wgsl)
+        if let Some((way, floor, ceiling)) = Self::demo_avatar_bound() {
+            [rows[2][3], rows[3][3], rows[4][3]] = [way as f32, floor, ceiling];
         }
         rows
     }
@@ -5354,28 +5339,15 @@ mod tests {
 mod demo_bound_tests {
     use super::*;
 
-    /// A bound leaves what is small as it is, never passes its limit and
-    /// turns nothing back; what the avatar takes of the gain it is times is
-    /// the held one, whatever "On avatars" says.
+    /// The sample pictures' bound is over the held exposure, and there is
+    /// none without one, without a way or with a floor above the ceiling.
     #[test]
-    fn the_sample_pictures_bound() {
-        let held = DistanceBands::held;
-        assert_eq!(held(-0.9, 2.0, 1.0), -0.9);
-        assert_eq!(held(0.4, 2.0, 1.0), 0.4);
-        let mut last = -2.0;
-        for i in 0..=100 {
-            let stops = -5.0 + i as f32 * 0.1;
-            let now = held(stops, 2.0, 1.0);
-            assert!(now >= last && (-2.0..=1.0).contains(&now), "{stops}: {now} after {last}");
-            last = now;
+    fn the_sample_pictures_bound_is_read() {
+        let read = DistanceBands::bound_env;
+        assert_eq!(read("2, 0.0115, 1.3", Some(2.0)), Some((2, 0.00575, 0.65)));
+        assert_eq!(read("2,0.0115,1.3", None), None);
+        for bad in ["0,0.01,1", "1,0,1", "1,0.5,0.1", "1,0.01", "x"] {
+            assert_eq!(read(bad, Some(1.9)), None, "{bad}");
         }
-        for p in [1.0, 0.5] {
-            let gain = Vec3::splat(1.0 / 16.0);
-            let more = DistanceBands::bound_more(gain, p, 2.0, 1.0);
-            let taken = (gain.x * (1.0 + more)).powf(p).log2();
-            assert!((taken - held(p * -4.0, 2.0, 1.0)).abs() < 1e-3, "{p}: {taken}");
-        }
-        assert_eq!(DistanceBands::bound_more(Vec3::ONE, 1.0, 2.0, 1.0), 0.0);
-        assert_eq!(DistanceBands::bound_more(Vec3::ZERO, 1.0, 2.0, 1.0), 0.0);
     }
 }
