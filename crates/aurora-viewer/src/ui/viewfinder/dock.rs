@@ -46,7 +46,6 @@ pub(super) enum DockButton {
     Looks,
     Presets,
     Poser,
-    MyLights,
     Inventory,
     Edit,
     Help,
@@ -59,7 +58,7 @@ const ABOVE: usize = 6;
 
 impl DockButton {
     /// In the dock's order.
-    pub const ALL: [DockButton; 14] = [
+    pub const ALL: [DockButton; 13] = [
         DockButton::Menu,
         DockButton::Drawer,
         DockButton::Display,
@@ -70,7 +69,6 @@ impl DockButton {
         DockButton::Looks,
         DockButton::Presets,
         DockButton::Poser,
-        DockButton::MyLights,
         DockButton::Inventory,
         DockButton::Edit,
         DockButton::Help,
@@ -89,7 +87,6 @@ impl DockButton {
             DockButton::Looks => "filters",
             DockButton::Presets => "camera-presets",
             DockButton::Poser => "poser",
-            DockButton::MyLights => "my-lights",
             DockButton::Inventory => "inventory",
             DockButton::Edit => "edit",
             DockButton::Help => "help",
@@ -109,7 +106,6 @@ impl DockButton {
             DockButton::Looks => tr!("photo-looks"),
             DockButton::Presets => tr!("camera-presets"),
             DockButton::Poser => tr!("poser-title"),
-            DockButton::MyLights => tr!("my-lights-title"),
             DockButton::Inventory => tr!("photo-vf-dock-inventory"),
             DockButton::Edit => tr!("photo-vf-dock-edit"),
             DockButton::Help => tr!("common-help"),
@@ -129,7 +125,6 @@ impl DockButton {
             DockButton::Looks => "color-filter",
             DockButton::Presets => "bookmark-filled",
             DockButton::Poser => "wand",
-            DockButton::MyLights => "bulb-filled",
             DockButton::Inventory => "briefcase-filled",
             DockButton::Edit => "pointer-filled",
             DockButton::Help => "help-circle-filled",
@@ -150,8 +145,6 @@ impl DockButton {
 pub(super) struct Tools<'a> {
     /// The poser's window shows over the viewfinder.
     pub posing: bool,
-    /// The My Lights window is open.
-    pub my_lights: bool,
     /// The photo leaves something out (`snapshot::isolate`).
     pub isolating: bool,
     pub inventory: DockTool,
@@ -178,7 +171,6 @@ impl Tools<'_> {
             DockButton::Looks => tr!("photo-looks-tip"),
             DockButton::Presets => tr!("camera-presets-tip"),
             DockButton::Poser => tr!("photo-vf-poser-tip"),
-            DockButton::MyLights => tr!("photo-vf-my-lights-tip"),
             DockButton::Inventory if blocked => tr!("photo-vf-inventory-blocked-tip"),
             DockButton::Inventory => tr!("photo-vf-inventory-tip"),
             DockButton::Edit if blocked => tr!("photo-vf-edit-blocked-tip"),
@@ -323,7 +315,6 @@ impl Viewfinder {
             DockButton::Looks => self.looks || !s.looks.is_empty(),
             DockButton::Presets => self.presets,
             DockButton::Poser => tools.posing,
-            DockButton::MyLights => tools.my_lights,
             DockButton::Inventory | DockButton::Edit => tools.tool(b) == DockTool::Open,
             DockButton::Help => self.help,
         }
@@ -378,8 +369,6 @@ impl Viewfinder {
             // the toolbar's Poser, the interface being hidden: pose the
             // avatar without leaving the shot
             DockButton::Poser => out.push(Out::Poser),
-            // the toolbar's My Lights: light the shot as it is framed
-            DockButton::MyLights => out.push(Out::MyLights),
             // the toolbar's Inventory: change clothes or add an item
             // without leaving the shot
             DockButton::Inventory => out.push(Out::Inventory),
@@ -559,10 +548,6 @@ pub(super) fn dock_left(screen: Rect, columns: usize) -> f32 {
     };
     screen.right() - 84.0 - second
 }
-
-/// The dock's column at the right side: its margin, the shutter (the widest
-/// of it) and a gap. A window opened over the viewfinder keeps out of it.
-pub(crate) const DOCK_ROOM: f32 = 100.0;
 
 /// The histogram: beside the dock, above where the panels start.
 pub(super) fn histogram_place(screen: Rect, columns: usize) -> Rect {

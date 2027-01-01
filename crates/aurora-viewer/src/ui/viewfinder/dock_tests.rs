@@ -1,7 +1,7 @@
 use super::super::side_panel;
 use super::*;
 
-const SCREEN: Vec2 = Vec2::new(1600.0, 1004.0);
+const SCREEN: Vec2 = Vec2::new(1600.0, 1000.0);
 
 fn screen(height: f32) -> Rect {
     Rect::from_min_size(Pos2::ZERO, Vec2::new(1600.0, height))
@@ -56,7 +56,6 @@ fn the_saved_names_do_not_change() {
             "filters",
             "camera-presets",
             "poser",
-            "my-lights",
             "inventory",
             "edit",
             "help"
@@ -66,19 +65,19 @@ fn the_saved_names_do_not_change() {
 
 #[test]
 fn the_dock_folds_in_two_when_the_window_is_too_short() {
-    // a column of 13 is 780 points tall, of 15, 888; closer together,
-    // 728 and 828
-    assert_eq!(dock_columns(888.0, 15), (1, 10.0));
-    assert_eq!(dock_columns(887.0, 15), (1, 6.0));
-    assert_eq!(dock_columns(828.0, 15), (1, 6.0));
-    assert_eq!(dock_columns(827.0, 15), (2, 10.0));
-    assert_eq!(dock_columns(780.0, 13), (1, 10.0));
-    assert_eq!(dock_columns(728.0, 13), (1, 6.0));
-    assert_eq!(dock_columns(727.0, 13), (2, 10.0));
+    // a column of 12 is 726 points tall, of 14, 834; closer together,
+    // 678 and 778
+    assert_eq!(dock_columns(834.0, 14), (1, 10.0));
+    assert_eq!(dock_columns(833.0, 14), (1, 6.0));
+    assert_eq!(dock_columns(778.0, 14), (1, 6.0));
+    assert_eq!(dock_columns(777.0, 14), (2, 10.0));
+    assert_eq!(dock_columns(726.0, 12), (1, 10.0));
+    assert_eq!(dock_columns(678.0, 12), (1, 6.0));
+    assert_eq!(dock_columns(677.0, 12), (2, 10.0));
     let all = Prefs::default();
     let on = |height, tool| columns_on(screen(height), &all, tool, tool);
-    assert_eq!(on(944.0, DockTool::Closed), 1);
-    assert_eq!(on(943.0, DockTool::Closed), 2);
+    assert_eq!(on(894.0, DockTool::Closed), 1);
+    assert_eq!(on(893.0, DockTool::Closed), 2);
     assert_eq!(on(864.0, DockTool::Closed), 2, "a 1080p screen at 125 %");
     assert_eq!(on(864.0, DockTool::Absent), 1);
 }
@@ -86,12 +85,12 @@ fn the_dock_folds_in_two_when_the_window_is_too_short() {
 #[test]
 fn the_dock_folds_by_the_buttons_shown_and_the_windows_follow() {
     let on = |prefs: &Prefs| columns_on(screen(864.0), prefs, DockTool::Closed, DockTool::Closed);
-    let two = hiding(&[DockButton::Pad, DockButton::Poser]);
-    assert_eq!(on(&hiding(&[DockButton::Pad])), 2);
-    assert_eq!(on(&two), 1);
+    let one = hiding(&[DockButton::Pad]);
+    assert_eq!(on(&Prefs::default()), 2);
+    assert_eq!(on(&one), 1);
     let right = |prefs: &Prefs| windows_room(screen(864.0), prefs, DockTool::Closed, DockTool::Closed).right();
     assert_eq!(right(&Prefs::default()), 1451.0);
-    assert_eq!(right(&two), 1516.0);
+    assert_eq!(right(&one), 1516.0);
 }
 
 #[test]
@@ -197,7 +196,6 @@ impl Run {
         };
         let tools = Tools {
             posing: false,
-            my_lights: false,
             isolating: false,
             inventory: self.inventory,
             edit: self.edit,
@@ -296,8 +294,8 @@ fn a_right_click_anywhere_on_the_dock_opens_the_menu() {
         ("a button", first),
         ("a gap", gap),
         ("the shutter", run.shutter()),
-        ("Inventory, greyed", run.slot(11)),
-        ("Exit", run.slot(14)),
+        ("Inventory, greyed", run.slot(10)),
+        ("Exit", run.slot(13)),
     ];
     for (what, at) in places {
         let mut run = Run::new(Prefs::default());
@@ -379,7 +377,7 @@ fn the_menu_moves_clear_of_a_second_column_that_comes_back() {
 /// still ends above the bottom bar.
 #[test]
 fn the_second_column_stays_above_the_bottom_bar() {
-    for (height, hidden) in [(720.0, 4), (640.0, 5), (620.0, 6), (640.0, 0)] {
+    for (height, hidden) in [(720.0, 3), (640.0, 4), (620.0, 5), (640.0, 0)] {
         let mut run = Run::new(hiding(&DockButton::ALL[..hidden]));
         run.screen = screen(height);
         run.idle();
@@ -476,9 +474,8 @@ fn hidden_buttons_leave_the_others_in_order() {
     assert!(run.v.looks && !run.v.isolate);
     run.left(run.slot(7));
     run.left(run.slot(8));
-    run.left(run.slot(9));
-    run.left(run.slot(11));
-    assert_eq!(run.out, [Out::Poser, Out::MyLights, Out::Inventory, Out::Exit]);
+    run.left(run.slot(10));
+    assert_eq!(run.out, [Out::Poser, Out::Inventory, Out::Exit]);
 }
 
 #[test]
@@ -500,7 +497,7 @@ fn show_all_brings_every_button_back() {
 fn a_locked_tool_is_greyed_and_its_switch_works() {
     let mut run = Run::new(Prefs::default());
     run.inventory = DockTool::Blocked;
-    run.left(run.slot(11));
+    run.left(run.slot(10));
     assert!(run.out.is_empty(), "a greyed button takes no click");
     run.right(run.slot(0));
     run.left(run.name(DockButton::Inventory).expect("listed"));

@@ -242,7 +242,6 @@ mod build_windows;
 mod busy_pause;
 mod gaming_mode;
 mod movelock;
-mod my_lights;
 mod object_export;
 mod partial_blocks;
 mod particle_editor;
@@ -1362,7 +1361,6 @@ pub struct App {
     people_map_ui: ui::minimap::MiniMap,
     worldmap_ui: ui::worldmap::WorldMapUi,
     region_tracker_ui: ui::region_tracker::RegionTrackerUi,
-    my_lights_ui: ui::my_lights::MyLightsUi,
     /// `AURORA_DEMO_BANDS`: used and edited in place of the saved distance
     /// bands, so nothing of the demo reaches the settings.
     demo_bands: Option<crate::world::distance_bands::DistanceBands>,
@@ -3050,7 +3048,6 @@ impl App {
             people_map_ui: Default::default(),
             worldmap_ui: Default::default(),
             region_tracker_ui: Default::default(),
-            my_lights_ui: Default::default(),
             demo_bands: crate::world::distance_bands::demo_bands(),
             band_finder: Default::default(),
             demo_band_focus: None,
@@ -7238,17 +7235,6 @@ impl App {
         if pressed && input == Input::key(winit::keyboard::KeyCode::Escape) && self.director_escape() {
             return;
         }
-        // My Lights' handles or question end with it, as drawn, and nothing
-        // else: the camera stays. (The full-frame photo views have an order
-        // of their own, `photo_escape`.)
-        if pressed
-            && input == Input::key(winit::keyboard::KeyCode::Escape)
-            && !self.viewfinder_on()
-            && !self.photo_full_frame()
-            && self.my_lights_escape()
-        {
-            return;
-        }
         if (self.avatar_studio.active || self.studio_transition.busy())
             && !self.viewfinder_on()
             && pressed
@@ -10592,92 +10578,6 @@ impl App {
             let (eye, target) = crate::demo::beacons::view(&mode);
             self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
         }
-        // AURORA_DEMO_MY_LIGHTS: My Lights around our avatar, for this
-        // session only (never saved to the account)
-        if self.frame_count == crate::demo::my_lights::FRAME
-            && let Some(mode) = crate::demo::my_lights::mode()
-            && let (Some(region), Some(origin)) = (self.world.main_region, self.world.main_origin())
-        {
-            let name = self.world.regions.get(&region).map(|r| r.name.clone()).unwrap_or_default();
-            let grid = self.world.grid_of(region).unwrap_or_default();
-            let (at, yaw) = (self.world.agent.position, self.world.agent.yaw);
-            crate::demo::my_lights::seed(&mode, &mut self.world.inventory, self.world.agent_id);
-            self.world
-                .my_lights
-                .set_session(crate::demo::my_lights::lights(&mode, at, yaw, region, &name, origin, &grid));
-            if let Some(rug) = crate::demo::my_lights::rug(&mode, at, yaw) {
-                self.world.apply(rug);
-            }
-            let (eye, target) = crate::demo::my_lights::view(&mode, at, yaw);
-            self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
-            log::info!("demo My Lights: {mode}, {} lights", self.world.my_lights.lights.lights.len());
-            if let Some(edit) = crate::demo::my_lights::window() {
-                self.panels.my_lights = true;
-                let first = self.world.my_lights.lights.lights.first().map(|l| l.id);
-                self.my_lights_ui.select(first);
-                if let (true, Some(id)) = (edit, first) {
-                    self.my_lights_ui.edit(id);
-                }
-            }
-        }
-        if self.frame_count == crate::demo::my_lights::OUT_FRAME && crate::demo::my_lights::mode().is_some_and(|m| m == "goes-out") {
-            self.world.my_lights.lights.master = false;
-            log::info!("demo My Lights: out");
-        }
-        if self.frame_count == crate::demo::my_lights::MINIMIZE_FRAME
-            && crate::demo::my_lights::mode().is_some()
-            && crate::demo::my_lights::minimized()
-        {
-            ui::widgets::minimize_floater(&self.egui_ctx, crate::ui::my_lights::WINDOW);
-        }
-        // where the follow lights are, against the avatar and its facing,
-        // when the lights are set and when the capture is near
-        if (self.frame_count == crate::demo::my_lights::FRAME || self.frame_count == crate::demo::my_lights::FRAME + 300)
-            && crate::demo::my_lights::mode().is_some()
-        {
-            let now = std::time::Instant::now();
-            let agent = self.world.agent_id;
-            let chest = self.scene.joint_frame(&self.world, &agent, "mChest", now);
-            log::info!(
-                "demo My Lights: agent at {:?} yaw {:.1} deg, chest {:?} forward {:?}",
-                self.world.agent.position,
-                self.world.agent.yaw.to_degrees(),
-                chest.map(|c| c.0),
-                chest.map(|c| c.1 * Vec3::X),
-            );
-            for light in &self.world.my_lights.lights.lights {
-                if let crate::world::my_lights::Placement::Follow {
-                    joint,
-                    distance,
-                    height,
-                    azimuth,
-                } = &light.placement
-                    && let Some((p, r)) = self.scene.joint_frame(&self.world, &agent, joint, now)
-                {
-                    let at = crate::world::my_lights::follow_position(p, r, *distance, *height, *azimuth);
-                    log::info!("demo My Lights: {} at {at:?}", light.name);
-                }
-                if let crate::world::my_lights::Placement::Fixed {
-                    region,
-                    region_name,
-                    grid,
-                    base,
-                    offset,
-                } = &light.placement
-                {
-                    let loaded = self.world.regions.get(region).map(|r| r.name.clone());
-                    let here = self.world.main_region.and_then(|h| self.world.grid_of(h)).unwrap_or_default();
-                    let at = self
-                        .world
-                        .main_origin()
-                        .map(|o| crate::world::my_lights::fixed_position(o, *base, *offset));
-                    log::info!(
-                        "demo My Lights: {} fixed in {region_name:?} on {grid:?}, loaded {loaded:?} on {here:?}, at {at:?}",
-                        light.name
-                    );
-                }
-            }
-        }
         // AURORA_DEMO_BANDS=window: "Personal lighting" opens at frame 300
         if self.frame_count == 300 && crate::world::distance_bands::demo_mode() == "window" {
             self.panels.personal_lighting = true;
@@ -12661,7 +12561,6 @@ impl App {
         images.extend(self.place_images.drain());
         images.extend(self.land_ui.wanted_images.drain());
         images.extend(self.experience_profile_ui.wanted_images.drain());
-        images.extend(self.my_lights_ui.wanted_images.drain());
         images.extend(self.region_ui.wanted_images.drain());
         images.extend(self.buy_land_ui.wanted_images.drain());
         images.extend(self.contacts_ui.wanted_images.drain());
@@ -23144,8 +23043,6 @@ impl App {
                     }
                     self.build_guides_under_photo(&ctx, &p);
                     self.photo_ui(&ctx, &p, projector, renderer);
-                    // My Lights stays over it too: the shot lit as it is framed
-                    self.my_lights_over_photo(&ctx, &p, projector);
                     // the images of this PC a studio light may project
                     self.imports_over_photo(&ctx, &p);
                     // the poser stays over it (#1389): pose, then shoot
@@ -23385,7 +23282,6 @@ impl App {
                     ui::beacons::draw_guides(&ctx, &p, &self.world, projector, &self.scene.light_boxes, &self.settings.beacons);
                     ui::portals::labels(&ctx, &p, &self.world, projector);
                     self.director_world(&ctx, &p, projector);
-                    self.my_lights_world(&ctx, &p, projector, true);
                 }
                 if !bare {
                     self.build.draw_world_guides(
@@ -26449,7 +26345,6 @@ impl App {
                 if self.settings.region_tracker_sort != tracker_sort {
                     self.settings.save();
                 }
-                self.my_lights_window(&ctx, &p);
                 for wa in wm {
                     match wa {
                         ui::worldmap::WorldMapAction::TrackRegion(name) => {

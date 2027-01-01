@@ -322,7 +322,6 @@ pub fn experience_logo_allowed(inv: &Inventory, asset: Uuid) -> bool {
 pub fn asset_uuid_shown(inv: &Inventory, asset: Uuid) -> bool {
     use aurora_prim::te::{BLANK_NORMAL, BLANK_TEXTURE, DEFAULT_TEXTURE, TRANSPARENT_TEXTURE};
     [BLANK_TEXTURE, BLANK_NORMAL, DEFAULT_TEXTURE, TRANSPARENT_TEXTURE].contains(&asset)
-        || crate::scene::spot_images::is_spot_image(&asset)
         || inv.items.values().any(|it| it.asset_id == asset && held(inv, it) & FULL == FULL)
 }
 

@@ -64,7 +64,13 @@ fn is_zero(revision: &u32) -> bool {
 /// load, and the editor infers the interface again.
 pub(crate) fn or_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Selection>, D::Error> {
     let value = Option::<serde_json::Value>::deserialize(d)?;
-    Ok(value.and_then(|value| serde_json::from_value(value).ok()))
+    let mut selection = value.and_then(|value| serde_json::from_value::<Selection>(value).ok());
+    // what the bars are compared with loses a retired command as they do:
+    // the interface does not read as edited for it
+    if let Some(selection) = &mut selection {
+        selection.baseline.toolbar.sanitize();
+    }
+    Ok(selection)
 }
 
 impl Selection {

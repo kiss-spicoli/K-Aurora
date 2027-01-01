@@ -109,7 +109,6 @@ mod level_cache;
 pub mod light_beam;
 pub mod light_pillars;
 pub mod lights;
-pub(crate) use lights::MINE_SOURCE_ID;
 mod list_index;
 pub(crate) mod live_morphs;
 pub mod loading;
@@ -148,7 +147,6 @@ pub mod sound_occlusion;
 pub mod sound_reverb;
 pub mod sounds;
 pub mod spinning_cat;
-pub mod spot_images;
 pub mod still_check;
 pub mod surface_area;
 mod sync_check;
@@ -1435,7 +1433,7 @@ pub struct Scene {
     pub light_objects: std::collections::BTreeSet<usize>,
     /// Texture each projector of the frame's light list holds (object
     /// index: texture, slot), see `lights.rs`.
-    light_textures: HashMap<lights::LightKey, (Uuid, u32)>,
+    light_textures: HashMap<usize, (Uuid, u32)>,
     /// The lights of the reflection probes' captures (`lights.rs`).
     probe_lights: lights::ProbeLights,
     /// The light list's working buffers, empty between frames: the list is
@@ -9268,29 +9266,6 @@ impl Scene {
             .map(|delta| delta.transform_point3(rest))
             .unwrap_or(rest);
         Some(position + rotation * (posed - world.avatar_lib.pelvis))
-    }
-
-    /// `joint_world` with the joint's world rotation: the avatar's, turned
-    /// by the joint's pose (its rest frame is the avatar's axes, as
-    /// LLJoint's), for what is placed along a joint's forward and up axes
-    /// (My Lights, as LLJoint::getWorldRotation in KStorm's ASLightRig).
-    pub fn joint_frame(&self, world: &World, id: &Uuid, name: &str, now: Instant) -> Option<(Vec3, Quat)> {
-        let index = world.objects.index_of_uuid(id)?;
-        let (position, rotation, _) = Self::object_transform(world, index, now, 0)?;
-        let rig = &world.avatar_lib.rig;
-        let joint = *rig.names.get(name)?;
-        let rest = rig.default_world_inv[joint].inverse().w_axis.truncate();
-        let (posed, turn) = match world.avatar_poses.get(id).and_then(|pose| pose.get(joint)) {
-            Some(delta) => {
-                let (_, turn, _) = delta.to_scale_rotation_translation();
-                (delta.transform_point3(rest), turn)
-            }
-            None => (rest, Quat::IDENTITY),
-        };
-        Some((
-            position + rotation * (posed - world.avatar_lib.pelvis),
-            (rotation * turn).normalize(),
-        ))
     }
 
     /// How a resident stands now, from their posed bones (shape, mesh

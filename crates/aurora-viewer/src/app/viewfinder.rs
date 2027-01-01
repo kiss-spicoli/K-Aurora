@@ -1306,7 +1306,6 @@ impl App {
             presets: &self.settings.camera_shots,
             preset_object,
             posing: self.ik_editor.open && self.ik_editor.posing(),
-            my_lights: self.panels.my_lights,
             inventory: self.photo_inventory_facts().button(),
             edit: self.photo_edit_button(),
             reel: &reel,
@@ -1375,9 +1374,6 @@ impl App {
                         let window = self.ik_editor.poser_window(&self.settings.poser);
                         crate::ui::widgets::open_floater(ctx, window, &mut self.ik_editor.open);
                     }
-                }
-                Out::MyLights => {
-                    crate::ui::widgets::toggle_floater_or_front(ctx, crate::ui::my_lights::WINDOW, &mut self.panels.my_lights);
                 }
                 Out::Inventory => self.photo_inventory_toggle(),
                 Out::Edit => self.photo_edit_toggle(),

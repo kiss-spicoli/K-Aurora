@@ -828,6 +828,27 @@ pub(crate) mod tests {
         assert_eq!(parse(&serde_json::to_vec(&value).unwrap()), Ok(scene("a")));
     }
 
+    /// A Scene file that holds My Lights (made up) opens from its folder
+    /// without an error: they are left out, the rest stays.
+    #[test]
+    fn a_scene_saved_with_my_lights_opens_without_them() {
+        let dir = Folder::new();
+        let mut saved = scene("Harbour");
+        saved.local_only_content.me_avatar = Some(AvatarLocation {
+            sim: "Next Region".to_owned(),
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+        });
+        let mut value = serde_json::to_value(&saved).unwrap();
+        value["local_only_content"]["my_lights"] = serde_json::json!([{"id": 1, "name": "made up"}]);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(dir.0.join("Harbour.json"), serde_json::to_vec(&value).unwrap()).unwrap();
+        let entries = load(&dir.0).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].scene, saved);
+    }
+
     #[test]
     fn a_name_is_used_once_per_grid_and_region() {
         let dir = Folder::new();

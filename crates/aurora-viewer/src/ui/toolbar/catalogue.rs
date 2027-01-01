@@ -189,7 +189,6 @@ pub const COMMANDS: &[Command] = commands![
     "assetblacklist", "shield-off", "toolbar-command-asset-blacklist", true;
     "phototools", "camera-cog", "toolbar-command-phototools", true;
     "phototools_view", "video-filled", "toolbar-command-phototools-camera", false;
-    "my_lights", "bulb-filled", "toolbar-command-my-lights", true;
     "distance_bands", "stack-3-filled", "toolbar-command-distance-bands", true;
     "pose_stand", "man-filled", "toolbar-command-pose-stand", true;
     "conversation_log", "file-text-filled", "toolbar-command-conversation-log", true;
@@ -220,7 +219,15 @@ impl Command {
 /// "Customize interface" alone, and its main menu entry's copy, are no
 /// button any more: the Interfaces block ends with it (human request,
 /// 2026-11-26; `drawers::migrate_interfaces` turns one on a bar into it).
-const RETIRED: &[&str] = &["howto", "edit_interface", "menu:toolbar-interface-edit"];
+/// `my_lights`, and its row of the main menu, opened a window Aurora no
+/// longer has.
+const RETIRED: &[&str] = &[
+    "howto",
+    "edit_interface",
+    "menu:toolbar-interface-edit",
+    "my_lights",
+    "menu:common-world/toolbar-command-my-lights",
+];
 
 /// Whether `id` names a command that no longer exists.
 pub fn retired(id: &str) -> bool {
