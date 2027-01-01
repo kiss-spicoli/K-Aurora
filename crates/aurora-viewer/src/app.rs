@@ -15487,9 +15487,21 @@ impl App {
             [self.settings.sun_gain, self.settings.ambient_gain, self.settings.reflection_gain],
             env_held || env.sky.no_post,
         );
+        let sun_before = env.sun_color;
         env.sun_color *= sun_gain;
         if let Some(sun) = self.demo.then(crate::demo::sun_override).flatten() {
             env.sun_dir = sun;
+        }
+        // TEST BUILD ONLY (test/gains-range): with AURORA_GAINS_METER set, the
+        // automatic exposure meters without what these two gains did, as
+        // estimated from a grey card lying flat under the sky shown
+        if std::env::var_os("AURORA_GAINS_METER").is_some() {
+            let luma = glam::Vec3::new(0.2126, 0.7152, 0.0722);
+            let sun = sun_before.dot(luma) * env.sun_dir.z.max(0.0) / 3.0;
+            let sky = env.zenith.dot(luma);
+            let card = sun + sky;
+            let weight = if card > 0.0 { card / (sun_gain * sun + ambient_gain * sky).max(card / 64.0) } else { 1.0 };
+            aurora_render::set_meter_weight(weight, sun, sky);
         }
         self.options_ui.sky_tone_mapped = !env.sky.no_post;
         // DLSS that Streamline refused after the device opened for it: FSR draws,

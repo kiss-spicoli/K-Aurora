@@ -41,6 +41,16 @@ pub(crate) const COEFFICIENT: f32 = 0.5;
 /// RenderDiffuseLuminanceScale (settings.xml): the weight of everything but
 /// the sky in that average.
 pub(crate) const DIFFUSE_SCALE: f32 = 0.5;
+
+/// TEST BUILD ONLY (test/gains-range): what the meter's weight of everything
+/// but the sky is multiplied by, as the bits of an f32. 1 unless set.
+static METER_WEIGHT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0x3f80_0000);
+
+pub fn set_meter_weight(weight: f32, sun: f32, sky: f32) {
+    if METER_WEIGHT.swap(weight.to_bits(), std::sync::atomic::Ordering::Relaxed) != weight.to_bits() {
+        log::info!("gains meter weight {weight:.4} (grey card: sun {sun:.4}, sky {sky:.4})");
+    }
+}
 /// RenderDynamicExposureSpeedError / RenderDynamicExposureSpeedTarget
 /// (pipeline.cpp defaults): what is left of a change after that many
 /// seconds.
@@ -483,7 +493,12 @@ impl Exposure {
         };
         let (low, stops) = dark_band(f.steady_dark).unwrap_or((0.0, 1.0));
         let u = ExposureU {
-            a: [dt, DIFFUSE_SCALE, if f.glow { 1.0 } else { 0.0 }, if reset { 1.0 } else { 0.0 }],
+            a: [
+                dt,
+                DIFFUSE_SCALE * f32::from_bits(METER_WEIGHT.load(std::sync::atomic::Ordering::Relaxed)),
+                if f.glow { 1.0 } else { 0.0 },
+                if reset { 1.0 } else { 0.0 },
+            ],
             b: [COEFFICIENT, lo, hi, if f.hold { -1.0 } else { eased.speed }],
             c: [f.scale, lock.unwrap_or(0.0), low, stops],
         };

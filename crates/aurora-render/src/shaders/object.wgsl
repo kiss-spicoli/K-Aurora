@@ -6241,7 +6241,7 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
         // (Light balance's ambient gain: `ground_color`'s w)
         let light = (frame.sky_zenith.rgb * 0.6 + frame.sky_horizon.rgb * 0.4) * frame.ground_color.w
                   + frame.sun_color.rgb * max(frame.sun_dir.z, 0.0) * 0.25;
-        col *= light;
+        col *= max(light, vec3<f32>(0.0));
     }
     // No soft fade where a particle cuts into the scene: the Legacy Viewer
     // has none (LLVOPartGroup and its particle shaders clip particles hard

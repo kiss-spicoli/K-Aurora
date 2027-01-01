@@ -4191,8 +4191,11 @@ impl Settings {
         {
             self.graphics_saved_active = None;
         }
-        for gain in [&mut self.sun_gain, &mut self.ambient_gain, &mut self.reflection_gain] {
-            let range = crate::light_balance::GAIN_RANGE;
+        for (gain, range) in [
+            (&mut self.sun_gain, crate::light_balance::SUN_RANGE),
+            (&mut self.ambient_gain, crate::light_balance::AMBIENT_RANGE),
+            (&mut self.reflection_gain, crate::light_balance::GAIN_RANGE),
+        ] {
             *gain = if gain.is_finite() {
                 gain.clamp(*range.start(), *range.end())
             } else {

@@ -149,6 +149,7 @@ mod dof;
 mod drawn_pick;
 mod equirect;
 mod exposure;
+pub use exposure::set_meter_weight;
 pub mod far_objects;
 pub mod far_survey;
 pub mod far_terrain;

@@ -3668,9 +3668,12 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     amb *= frame.ground_color.w;
     lit *= frame.ground_color.w;
     let kept = ao * sky;
-    capture_sky = diffuse_color * amb * (kept * mat_ao);
+    capture_sky = max(diffuse_color * amb * (kept * mat_ao), vec3<f32>(0.0));
     let bounced = screen_indirect(frag) * traced_bounced();
     col += diffuse_color * mat_ao * ambient_with_bounce(amb * kept, lit * kept, bounced, diffuse_color);
+    // TEST BUILD ONLY (test/gains-range): an ambient gain below 0 takes light
+    // from the sun's, never below none; the lamps keep theirs
+    col = max(col, local);
     if (legacy) {
         return col;
     }

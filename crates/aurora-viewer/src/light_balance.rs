@@ -4,6 +4,11 @@
 /// A gain stays in this range.
 pub const GAIN_RANGE: std::ops::RangeInclusive<f32> = 0.0..=3.0;
 
+/// TEST BUILD ONLY (test/gains-range): the ranges opened wide, to find where
+/// their ends belong. Never to be offered.
+pub const SUN_RANGE: std::ops::RangeInclusive<f32> = 0.0..=50.0;
+pub const AMBIENT_RANGE: std::ops::RangeInclusive<f32> = -10.0..=40.0;
+
 /// The gains of sunlight, ambient light and reflections as drawn: within their
 /// range, and none while @setenv holds the environment (they are part of it,
 /// and the window that sets them is closed then).
@@ -11,7 +16,12 @@ pub fn drawn_gains(set: [f32; 3], held: bool) -> [f32; 3] {
     if held {
         return [1.0; 3];
     }
-    set.map(|gain| gain.clamp(0.0, *GAIN_RANGE.end()))
+    let [sun, ambient, reflection] = set;
+    [
+        sun.clamp(*SUN_RANGE.start(), *SUN_RANGE.end()),
+        ambient.clamp(*AMBIENT_RANGE.start(), *AMBIENT_RANGE.end()),
+        reflection.clamp(0.0, *GAIN_RANGE.end()),
+    ]
 }
 
 /// Sun against ambient in photographic stops, `None` while either is zero.
