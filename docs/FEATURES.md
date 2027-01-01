@@ -189,7 +189,7 @@ ordinary sampled-texture limit, avoiding the former 79-page ceiling on Metal.
 - **Light by distance**: in Personal Lighting, brightness, tint, water
   brightness, ambient and sun color for the foreground, midground and
   background apart, kept with your settings and never written into a sky; the
-  light of lamps stays.
+  light of lamps stays, and a slider says how strongly it acts on avatars.
 - **Smoother avatars**: movement of the people around you extrapolated and
   smoothed between two server updates.
 - **Mouselook that plays right**: hold the right button to zoom, and
