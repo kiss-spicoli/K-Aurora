@@ -3007,13 +3007,12 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
     }
     // sampleReflectionProbesLegacy clamps both: a very bright sky does not
     // wash a shiny face out
-    gloss_sky = clamp(legacy_finite3(gloss_sky), vec3<f32>(0.0), vec3<f32>(10.0));
-    // (distance bands: on a darkened face the ceiling of the environment is
-    // on what is seen, after the face's gain. What is mirrored arrives with
-    // that gain taken back out, so there it passes 10 and is still the same
-    // sky.)
-    let env_ceiling = 10.0 * max(vec3<f32>(1.0), band_unbanded(world_pos));
-    env_sky = clamp(legacy_finite3(env_sky), vec3<f32>(0.0), env_ceiling);
+    // (distance bands: on a darkened face this ceiling is on what is seen,
+    // after the face's gain. What is mirrored arrives with that gain taken
+    // back out, so there it passes 10 and is still the same sky.)
+    let sky_ceiling = 10.0 * max(vec3<f32>(1.0), band_unbanded(world_pos));
+    gloss_sky = clamp(legacy_finite3(gloss_sky), vec3<f32>(0.0), sky_ceiling);
+    env_sky = clamp(legacy_finite3(env_sky), vec3<f32>(0.0), sky_ceiling);
     glare_sky = clamp(legacy_finite3(glare_sky), vec3<f32>(0.0), vec3<f32>(10.0));
     // with GTAO, the glossy reflection fades in creases as a PBR one
     // (specular_occlusion; its roughness from the glossiness, as the probe

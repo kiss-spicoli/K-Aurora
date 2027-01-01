@@ -111,12 +111,14 @@ fn traced_mode(bits: u32) -> bool { return true; }
 const TRACED_LARGER: u32 = 0x20000u;
 var<private> capture_sky: vec3<f32> = vec3<f32>(0.0);
 fn probe_pass_radiance() -> f32 { return 1.0; }
+// how much of its glossy sample counts: 0, and the gloss takes the sky
+var<private> probe_gloss: f32 = 1.0;
 fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeLookup, want_b: bool, automatic: bool,
                       amblit: vec3<f32>) -> ProbePair {
     lookups += 1u;
     // an ambiance, and no reflection probe unless asked for: the sky's
     // reflection, which the sun's shadow dims
-    return ProbePair(vec4<f32>(0.2, 0.3, 0.4, 1.0), select(vec4<f32>(0.0), vec4<f32>(0.6, 0.5, 0.4, 1.0), reflection_probe),
+    return ProbePair(vec4<f32>(0.2, 0.3, 0.4, probe_gloss), select(vec4<f32>(0.0), vec4<f32>(0.6, 0.5, 0.4, 1.0), reflection_probe),
                      vec3<f32>(0.1), vec3<f32>(0.6, 0.5, 0.4));
 }
 fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> { return vec4<f32>(0.0); }

@@ -937,15 +937,19 @@ fn a_darkened_shiny_face_mirrors_the_sky_at_its_own_brightness_gpu() {
 var<private> legacy_glare: f32 = 0.0;
 fn legacy_finite(x: f32) -> f32 { return x; }
 fn legacy_finite3(c: vec3<f32>) -> vec3<f32> { return c; }
-// v: the face's gain, the sky's brightness. A face of full environment and no
-// colour of its own, as it is seen: after its gain (blue).
+// v: the face's gain, the sky's brightness, and 1 for a glossy face in place of
+// one of full environment. A face with no colour of its own, as it is seen:
+// after its gain (blue).
 fn rule(v: vec4<f32>) -> f32 {
     frame.sun_dir = vec4<f32>(normalize(vec3<f32>(0.3, -0.5, 0.8)), 1.0);
     frame.sky_horizon.w = 1.0;
     face_gain = v.x;
+    // (the gloss from the sky, not from the probes stub, which gives one
+    // brightness whatever the face)
+    probe_gloss = 0.0;
     let n = normal_at(0.0);
     let view = normalize(n + vec3<f32>(0.2, 0.1, 0.4));
-    let lit = legacy_light(vec3<f32>(0.0), vec3<f32>(0.0), 0.0, vec4<f32>(0.0), 1.0, n, view, vec3<f32>(0.0), vec2<f32>(0.0), 1.0, vec3<f32>(0.0), v.y);
+    let lit = legacy_light(vec3<f32>(0.0), vec3<f32>(0.0), 0.0, vec4<f32>(v.z), 1.0 - v.z, n, view, vec3<f32>(0.0), vec2<f32>(0.0), 1.0, vec3<f32>(0.0), v.y);
     return lit.b * v.x;
 }";
     let dark = 1.0 / 64.0;
@@ -954,6 +958,10 @@ fn rule(v: vec4<f32>) -> f32 {
         [dark, 1.0, 0.0, 0.0],
         [1.0, 100.0, 0.0, 0.0],
         [dark, 100.0, 0.0, 0.0],
+        [1.0, 1.0, 1.0, 0.0],
+        [dark, 1.0, 1.0, 0.0],
+        [1.0, 100.0, 1.0, 0.0],
+        [dark, 100.0, 1.0, 0.0],
     ];
     let Some(seen) = evaluate(&source, &cases) else {
         return;
@@ -962,6 +970,13 @@ fn rule(v: vec4<f32>) -> f32 {
     assert!((seen[1] - seen[0]).abs() < 1e-4, "on a face darkened 64 times: {seen:?}");
     assert!((seen[2] - 5.0).abs() < 1e-3, "a very bright sky is cut: {seen:?}");
     assert!((seen[3] - seen[2]).abs() < 1e-3, "and at the same on a darkened face: {seen:?}");
+    // the glossy reflection the same
+    assert!(seen[4] > 0.005 && seen[4] < 0.05, "the sky in the gloss: {seen:?}");
+    assert!((seen[5] - seen[4]).abs() < 1e-4, "on a glossy face darkened 64 times: {seen:?}");
+    assert!(
+        seen[6] > 5.0 * seen[4] && (seen[7] - seen[6]).abs() < 1e-3,
+        "and its ceiling: {seen:?}"
+    );
 }
 
 /// Without a light below zero, a hit's light is left alone: a colour that is
