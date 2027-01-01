@@ -14,7 +14,7 @@
 //! of), and the lights that stay are added in the same order.
 //!
 //! The other views of a frame (reflections, probe faces, impostor pictures)
-//! keep the whole list ([`LightSets::whole`]).
+//! walk every light of their uniform ([`LightSets::whole`]).
 //!
 //! The reflection probes of a fragment are found the same way, in sets of
 //! their own of up to 256 members (`probes::tiles`, with [`reach`]).

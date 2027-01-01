@@ -987,8 +987,20 @@ pub struct ImpostorCapture {
     pub half: f32,
     /// Depth range from the eye (m).
     pub depth: f32,
+    /// Where the avatar stands: the picture takes the lamps there
+    /// (light_list.rs `for_picture`). No animation moves it, so that a
+    /// dancer's pictures do not take other lamps from one to the next.
+    pub at: Vec3,
     pub opaque: Vec<DrawCmd>,
     pub blend: Vec<DrawCmd>,
+}
+
+impl ImpostorCapture {
+    /// How far from its avatar what the picture shows can lie (m): the corner
+    /// of the framed volume.
+    pub(crate) fn reach(&self) -> f32 {
+        Vec3::new(self.half, self.half, self.depth * 0.5).length()
+    }
 }
 
 /// Flag of `ImpostorSprite::tile`: the picture is all fullbright (the
@@ -4301,6 +4313,7 @@ mod tests {
             view: Mat4::IDENTITY,
             half: 1.0,
             depth: 4.0,
+            at: Vec3::ZERO,
             opaque: vec![cmd(11)],
             blend: vec![cmd(12)],
         });

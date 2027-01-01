@@ -296,7 +296,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_SHADOWS=0..4` | Override the shadow quality, the Shadows switch with it (details below) |
 | `AURORA_BLEND_ORDER=<0..5>` | Override the order of transparent surfaces, the photo window's too: 0 sorted (Standard), 1 to 4 exact, from fast to full, 5 stochastic |
 | `AURORA_PHOTO_BLEND_ORDER=<0..5>` | The photo window's order alone, over `AURORA_BLEND_ORDER` (see Details) |
-| `AURORA_LOCAL_LIGHTS=0..4096` | Overrides "Maximum nearby lights" (Graphics › Light). Every graphics level keeps 64 (Potato 8), so a scene of more lamps lights the others only with this or the slider. Past 64, the main view takes the longer list (`light_list.rs`), the reflections and the traced lamps its first 64, a reflection probe at most 64: the studio lights first, then the lamps nearest to it |
+| `AURORA_LOCAL_LIGHTS=0..4096` | Overrides "Maximum nearby lights" (Graphics › Light). Every graphics level keeps 64 (Potato 8), so a scene of more lamps lights the others only with this or the slider. Past 64, the main view takes the longer list (`light_list.rs`), the reflections and the traced lamps its first 64, a flat avatar's picture the 64 that light its avatar most, a reflection probe at most 64: the studio lights first, then the lamps nearest to it |
 | `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
 | `AURORA_HDR=0\|1` | Overrides "HDR and Emissive" (Graphics › Image) |
 | `AURORA_SSR=0\|1` | Overrides the screen-space reflections |
@@ -17593,6 +17593,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LIGHT_MERGE=0` | With more than 64 lights, keep lamps of one hue at one spot apart, rather than one light as bright as them all |
 | `AURORA_LIGHT_STOP=<n>` | How many lights of a list longer than 64 light one pixel one by one, the nearest to the camera first (64 by default, 0: all that reach it; the first 64 of the list always do). Point lights and projectors are counted apart. Point lights after that light it by groups of 32 or 256 that count as one light each, but for lamps too spread out for that: those go on one by one until eight times as many have reached the pixel (512 by default; with 0 none is left out), and the rest are left out. Projectors have no groups: those after that are left out (one whose beam goes past the pixel counts half) |
 | `AURORA_LIGHT_REST=0` | Leave out the point lights after those of `AURORA_LIGHT_STOP` too, rather than count each block of them as one light |
+| `AURORA_PICTURE_LAMPS=0` | With more than 64 lights, light flat avatar pictures by the frame's first 64, those nearest to the camera, rather than by the 64 at their own avatar |
 | `AURORA_PROBE_WALK=list`, `0`, `alt` or `check` | Reflection probes without sorting by screen tile, or check of the sort |
 | `AURORA_PROBE_FACE=exact` or `alt` | Surfaces find their reflection probes from their own position, as before (grain on a wall lying on the face of a box probe), or one second in two |
 | `AURORA_PROBE_SPLIT=off` or `alt` | A reflection probe draws a face's radiance and irradiance in the same frame, as before, or one second in two |
@@ -20136,10 +20137,12 @@ What the inventory must show with these scenarios:
   - `check`: the shaders paint in magenta any fragment that a light of the
     list reaches without being in its sets. There must be none, wherever
     one looks (expensive: each fragment walks the whole list again).
-  - Reflections and impostor photos keep the whole list, its first 64
-    lights when it is longer (`light_list.rs`); a probe face has a list of
-    its own, at most 64: the studio lights first, then the lamps nearest to
-    the probe. The long list of the main view follows this variable too.
+  - Reflections keep the whole list, its first 64 lights when it is longer
+    (`light_list.rs`); a probe face has a list of its own, at most 64: the
+    studio lights first, then the lamps nearest to the probe. A flat avatar's
+    picture has its own too: the studio lights first, then the lamps that
+    light its avatar most. The long list of the main view follows this
+    variable too.
   - In demo: `AURORA_DEMO_LIGHTS=64` with `AURORA_DEMO_CROWD=40`.
 - **`AURORA_BLEND_EARLY_DISCARD=0|alt`**: by default, a fragment of a
   transparent face whose alpha is below 0.004 is discarded before lighting

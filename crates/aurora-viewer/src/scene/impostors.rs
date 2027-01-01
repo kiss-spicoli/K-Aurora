@@ -527,6 +527,7 @@ impl Impostors {
                 view: glam::camera::rh::view::look_at_mat4(eye_c, center, up),
                 half: HALF,
                 depth: DEPTH,
+                at: center,
                 opaque: Vec::new(),
                 blend: Vec::new(),
             });
@@ -1051,6 +1052,7 @@ mod tests {
             view: glam::Mat4::IDENTITY,
             half: HALF,
             depth: 1.0,
+            at: Vec3::ZERO,
             opaque: Vec::new(),
             blend: Vec::new(),
         }
