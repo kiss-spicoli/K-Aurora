@@ -2960,15 +2960,19 @@ impl DistanceBands {
         rows
     }
 
-    /// `band_light` and `band_water.w` for a flat avatar's picture (Aurora's
-    /// own): the sun's and the ambient colour of the distance its avatar is
-    /// at, `distance` from the camera, the same at every point of the picture,
-    /// as "On avatars" has them. The distance's brightness and tint the card
-    /// takes when it is drawn (object.wgsl `impostor_color`).
-    pub(crate) fn picture_light(&self, distance: f32) -> ([[f32; 4]; 12], f32) {
+    /// `band_edges`, `band_light` and `band_water.w` for a flat avatar's
+    /// picture (Aurora's own): the sun's and the ambient colour of the
+    /// distance its avatar is at, `distance` from the camera, the same at
+    /// every point of the picture, as "On avatars" has them. The shader weighs
+    /// the three equal rows by the edges all the same, so the picture gets the
+    /// frame's: between two equal edges `smoothstep` has no defined answer.
+    /// The distance's brightness and tint the card takes when it is drawn
+    /// (object.wgsl `impostor_color`).
+    pub(crate) fn picture_light(&self, distance: f32) -> ([f32; 4], [[f32; 4]; 12], f32) {
         let mut rows = self.light_uniform();
+        let [edges, ..] = self.uniform(false);
         if self.light.is_some() {
-            let [[mid_from, mid_to, far_from, far_to], ..] = self.uniform(false);
+            let [mid_from, mid_to, far_from, far_to] = edges;
             let step = |from: f32, to: f32| {
                 let t = ((distance - from) / (to - from).max(1e-6)).clamp(0.0, 1.0);
                 t * t * (3.0 - 2.0 * t)
@@ -2983,7 +2987,7 @@ impl DistanceBands {
                 }
             }
         }
-        (rows, 1.0 - self.avatars.clamp(0.0, 1.0))
+        (edges, rows, 1.0 - self.avatars.clamp(0.0, 1.0))
     }
 
     /// The gains the traced and screen-space indirect light take out of the

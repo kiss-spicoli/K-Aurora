@@ -18818,7 +18818,7 @@ impl Backend {
             // of the distances' light only what the card cannot take later:
             // the sun's and the ambient colour where its avatar stands
             if let Some(bands) = &f.bands {
-                (u.band_light, u.band_water[3]) = bands.picture_light(c.at.distance(f.camera_pos));
+                (u.band_edges, u.band_light, u.band_water[3]) = bands.picture_light(c.at.distance(f.camera_pos));
             }
             // and what share of each texel is the local lights', so that the
             // card can leave it as it is (common.wgsl `picture_lamp_share`)

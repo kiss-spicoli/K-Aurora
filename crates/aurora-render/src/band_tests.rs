@@ -385,8 +385,10 @@ fn a_flat_avatar_is_pictured_in_the_light_of_its_distance() {
         light: None,
     };
     // without colours of the distances the picture is taken as ever
-    let (rows, less) = bands.picture_light(100.0);
+    let (edges, rows, less) = bands.picture_light(100.0);
     assert!(rows.iter().flatten().all(|&x| x == 0.0), "{rows:?}");
+    // between two equal edges the shader's `smoothstep` has no defined answer
+    assert!(edges[0] < edges[1] && edges[2] < edges[3], "{edges:?}");
     assert_eq!(less, 0.75);
     bands.light = Some(crate::BandLight {
         sun_gain: [v(1.0), v(2.0), v(3.0)],
@@ -396,7 +398,8 @@ fn a_flat_avatar_is_pictured_in_the_light_of_its_distance() {
     });
     // near, at the middle of each edge's blend, and far
     let at = |distance: f32| {
-        let (rows, _) = bands.picture_light(distance);
+        let (edges, rows, _) = bands.picture_light(distance);
+        assert!(edges[0] < edges[1] && edges[2] < edges[3], "{edges:?}");
         for three in rows.as_chunks::<3>().0 {
             assert_eq!(three[0][..3], three[1][..3], "the same at every point");
             assert_eq!(three[0][..3], three[2][..3], "the same at every point");
@@ -409,6 +412,60 @@ fn a_flat_avatar_is_pictured_in_the_light_of_its_distance() {
     assert_eq!(at(500.0), [3.0, 6.0, 0.3, 0.6]);
     let halfway = (10.0 / 1.25 + 10.0 * 1.25) * 0.5;
     assert!((at(halfway)[0] - 1.5).abs() < 1e-5, "{:?}", at(halfway));
+}
+
+// A flat avatar's picture is lit by the shader's own functions, with the values
+// `picture_light` hands out and the renderer passes on: each point of it takes
+// the colour of its avatar's distance, wherever it stands.
+#[test]
+fn a_flat_avatars_picture_takes_the_light_of_its_distance_gpu() {
+    let renderer = include_str!("renderer.rs").replace("\r\n", "\n");
+    assert!(renderer.contains("(u.band_edges, u.band_light, u.band_water[3]) = bands.picture_light("));
+    let v = glam::Vec3::splat;
+    let bands = crate::DistanceBands {
+        inner: 10.0,
+        outer: 40.0,
+        near_gain: v(1.0),
+        mid_gain: v(1.0),
+        far_gain: v(1.0),
+        water_gain: v(1.0),
+        rays_gain: 1.0,
+        avatars: 1.0,
+        show: false,
+        light: Some(crate::BandLight {
+            sun_gain: [v(1.0), v(2.0), v(3.0)],
+            ambient_gain: [v(4.0), v(5.0), v(6.0)],
+            ambient_more: [v(0.0); 3],
+            sun_more: [v(0.0); 3],
+        }),
+    };
+    let (edges, rows, _) = bands.picture_light(500.0);
+    // (asserted here too: a card may give the row's colour between equal edges)
+    assert!(edges[0] < edges[1] && edges[2] < edges[3], "{edges:?}");
+    let vec4 = |x: [f32; 4]| format!("vec4<f32>({:?}, {:?}, {:?}, {:?})", x[0], x[1], x[2], x[3]);
+    let mut frame = format!("frame.band_edges = {};", vec4(edges));
+    for (i, row) in rows.into_iter().enumerate() {
+        frame += &format!(" frame.band_light[{i}] = {};", vec4(row));
+    }
+    // (the picture's frame has no `band_origin`: any point may be any distance)
+    let points = [0.0f32, 9.0, 40.0, 4000.0, 360_000.0];
+    let cases: Vec<String> = points
+        .iter()
+        .flat_map(|x| ["band_sun_gain", "band_ambient_gain"].map(|f| format!("{frame} out = {f}(vec3<f32>({x:?}, 0.0, 0.0));")))
+        .collect();
+    let functions = [
+        "band_own",
+        "band_light_on",
+        "band_light_row",
+        "band_sun_gain",
+        "band_ambient_gain",
+        "band_weights",
+    ];
+    let Some(got) = run(&functions, &cases) else { return };
+    for (x, pair) in points.iter().zip(got.as_chunks::<2>().0) {
+        near(pair[0], [3.0; 3], &format!("sun at {x}"));
+        near(pair[1], [6.0; 3], &format!("ambient at {x}"));
+    }
 }
 
 // "On avatars" (Aurora's own): an avatar's surface takes its distance's gain to
