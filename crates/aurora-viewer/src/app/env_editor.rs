@@ -75,7 +75,7 @@ impl App {
     /// known. An asset applied from the inventory has the rights of the
     /// items holding it (the most open of them: any of them could be opened
     /// in the editor); the inventory is only read here, on a user action.
-    fn source_flags(&self, rights: SourceRights) -> Option<u32> {
+    pub(super) fn source_flags(&self, rights: SourceRights) -> Option<u32> {
         match rights {
             SourceRights::Flags(flags) => Some(flags),
             SourceRights::Asset(asset) => self

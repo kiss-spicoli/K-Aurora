@@ -23,6 +23,9 @@
 //   newview/llvopartgroup.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   (KStorm viewer) newview/ksbands.cpp
+//     written by Kissmy Spicoli (KStorm); no copyright line
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1522,6 +1525,10 @@ pub struct SnapshotSpec {
     /// A preview, drawn again and again and kept by nobody: what the blended
     /// faces' order has no memory for, it is drawn without, as the window is.
     pub preview: bool,
+    /// Another frame of the same picture follows ([`PictureSum`]): nothing of
+    /// this one is read back, nobody waits for it, and the render targets are
+    /// kept for the next one, as between the faces of a 360° capture.
+    pub more: bool,
 }
 
 /// The GPU time of a photo or capture frame (`RenderStats::gpu_snapshot`).
@@ -2784,6 +2791,11 @@ pub struct FogLook {
     /// How fast it thins with height above the ground it pools on (m: the
     /// height over which it falls to a third).
     pub height: f32,
+    /// A flat layer at a chosen altitude in place of the ground
+    /// (`[base, depth]`, m): the fog thins above `base` as it does above the
+    /// ground, and also below `base - depth`. None: it pools on the ground,
+    /// full below it.
+    pub layer: Option<[f32; 2]>,
     /// Its own colour (linear RGB, the light it scatters); None: white, the
     /// sky's light alone colours it as it does the haze.
     pub color: Option<[f32; 3]>,
@@ -2831,6 +2843,119 @@ pub enum PhotoContext {
     Record,
     /// A tile: GTAO's samples past it read the kept depth.
     Use,
+}
+
+/// Distance bands (common.wgsl `band_gain`): the main view's light by
+/// distance from the camera, all but the local lights. Near is closer than
+/// `inner`; Mid starts there and Far at `outer`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DistanceBands {
+    /// Metres from the camera.
+    pub inner: f32,
+    pub outer: f32,
+    /// Linear gains: brightness times tint.
+    pub near_gain: Vec3,
+    pub mid_gain: Vec3,
+    pub far_gain: Vec3,
+    /// The water's own brightness in Near, Mid and Far, over the whole water.
+    pub water_gain: Vec3,
+    /// The sun's and the moon's rays' own brightness, linear (Aurora's own:
+    /// KStorm has no rays). With the bands on, the rays are drawn from the
+    /// sky's light without Far's gain, times this (sun_shafts.rs).
+    pub rays_gain: f32,
+    /// Colour the bands on screen.
+    pub show: bool,
+    /// Ambient and sun colour by distance; None: the sky's everywhere.
+    pub light: Option<BandLight>,
+}
+
+/// The sky's light by distance (Near, Mid, Far), from the sky with that
+/// distance's ambient and sun colour.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct BandLight {
+    /// Over the frame's direct sun or moon light.
+    pub sun_gain: [Vec3; 3],
+    /// Over the indirect light a surface receives (sky hemisphere or
+    /// probes); may be above 1.
+    pub ambient_gain: [Vec3; 3],
+    /// Added to the frame's sky ambient colour (classic and linear shading):
+    /// what else lights the frame (a lightning flash) stays in it.
+    pub ambient_more: [Vec3; 3],
+    /// Added to the objects' sun colour (`SkyParams::object_sunlight`).
+    pub sun_more: [Vec3; 3],
+}
+
+impl DistanceBands {
+    /// An edge blends from edge / this to edge * this (KStorm's
+    /// EDGE_BLEND_RATIO, indra/newview/ksbands.cpp).
+    pub const EDGE_BLEND_RATIO: f32 = 1.25;
+
+    /// The frame's `band_edges`, `band_mid`, `band_far`, `band_water` and
+    /// `band_near`.
+    /// `show_allowed`: false for a photo.
+    pub(crate) fn uniform(&self, show_allowed: bool) -> [[f32; 4]; 5] {
+        let r = Self::EDGE_BLEND_RATIO;
+        let mode = if self.show && show_allowed { 2.0 } else { 1.0 };
+        [
+            [self.inner / r, self.inner * r, self.outer / r, self.outer * r],
+            self.mid_gain.extend(mode).to_array(),
+            self.far_gain.extend(0.0).to_array(),
+            self.water_gain.extend(0.0).to_array(),
+            self.near_gain.extend(0.0).to_array(),
+        ]
+    }
+
+    /// The luminance the sun and the sky give a white surface at most, with
+    /// All's gains: what `band_lit` (exposure.wgsl) holds a pixel to. A sun
+    /// straight on it (the classic surfaces' third of it, common.wgsl
+    /// `shade_pbr`) and the brighter of the sky's two colours, each times
+    /// the most a distance raises it.
+    pub(crate) fn lit_ceiling(&self, sun_color: Vec3, zenith: Vec3, horizon: Vec3, ambient_gain: f32, probe_ambiance: f32) -> f32 {
+        let lum = |c: Vec3| c.dot(Vec3::new(0.2126, 0.7152, 0.0722));
+        let most = |gains: &[Vec3; 3]| gains.iter().fold(1.0f32, |m, g| m.max(g.max_element()));
+        let (sun, ambient) = self
+            .light
+            .as_ref()
+            .map_or((1.0, 1.0), |l| (most(&l.sun_gain), most(&l.ambient_gain)));
+        lum(sun_color) * sun / 3.0 + lum(zenith).max(lum(horizon)) * ambient * ambient_gain * probe_ambiance.max(1.0)
+    }
+
+    /// The frame's `band_light` (common.wgsl): the sun's and the received
+    /// indirect light's gains, then the sky's ambient and the objects' sun
+    /// colour, Near, Mid, Far each. All zero without `light`; [0].w 1 with it.
+    pub(crate) fn light_uniform(&self) -> [[f32; 4]; 12] {
+        let mut rows = [[0.0; 4]; 12];
+        if let Some(light) = &self.light {
+            let all = light
+                .sun_gain
+                .iter()
+                .chain(&light.ambient_gain)
+                .chain(&light.ambient_more)
+                .chain(&light.sun_more);
+            for (row, v) in rows.iter_mut().zip(all) {
+                *row = v.extend(0.0).to_array();
+            }
+            rows[0][3] = 1.0;
+        }
+        rows
+    }
+
+    /// The gains the traced and screen-space indirect light take out of the
+    /// frame before (rt_gi.wgsl `unband`): the bands' own, times the
+    /// indirect light's gain where that is above 1, which the surface that
+    /// receives the light puts on again. Without this the two would feed
+    /// each other frame after frame.
+    pub(crate) fn unband_uniform(&self, mut bands: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+        if let Some(light) = &self.light {
+            // [edges, near, mid, far]
+            for (row, gain) in bands[1..].iter_mut().zip(light.ambient_gain) {
+                for (c, g) in row.iter_mut().zip(gain.max(Vec3::ONE).to_array()) {
+                    *c *= g;
+                }
+            }
+        }
+        bands
+    }
 }
 
 /// A photo drawn in parts (`FrameParams::photo_job`).
@@ -2941,12 +3066,22 @@ pub struct FrameParams {
     pub sky_zenith: Vec3,
     pub sky_horizon: Vec3,
     pub ground_color: Vec3,
+    /// The ambient light on surfaces (sky and reflection probes) times this.
+    pub ambient_gain: f32,
+    /// The looks' reflection gain, on what shiny surfaces reflect of the
+    /// surroundings (sky, probes, mirrors); 1 leaves it as it is.
+    pub reflection_gain: f32,
     pub fog_color: Vec3,
     pub fog_density: f32,
     pub exposure: f32,
     /// The automatic exposure held where it is (the photo viewfinder's
     /// AE-L), as for a photo.
     pub exposure_lock: bool,
+    /// Distance bands, None when off: the main view's light by distance.
+    pub bands: Option<DistanceBands>,
+    /// Read the depth at a grid of this many points a side back (depth_grid.rs),
+    /// 0 for no reading; answered a few frames later.
+    pub depth_grid: u32,
     /// Share of the tone mapped color over the exposed linear one on skies
     /// that are not classic (RenderTonemapMix, 0.7 in the Legacy Viewer).
     pub tonemap_mix: f32,
@@ -3017,6 +3152,17 @@ pub struct FrameParams {
     pub dof: Option<DepthOfField>,
     /// Motion blur (motion_blur.rs, Aurora's own); None: off, at no cost.
     pub motion_blur: Option<MotionBlur>,
+    /// The frame's part in a picture made of several (picture_sum.rs); None,
+    /// a frame like any other, at no cost.
+    pub sum: Option<PictureSum>,
+    /// The same for the poses of a strobe (strobe.rs); never with `sum`.
+    pub strobe: Option<StrobeFrame>,
+    /// The trails of the lights moved through the photo, laid over the picture
+    /// that `sum` shows (light_trail.rs).
+    pub trails: std::sync::Arc<[TrailSegment]>,
+    /// The same for a picture seen through a true lens (true_lens.rs), `dof` being
+    /// then what is left to each of its points; never with `sum` nor `strobe`.
+    pub lens: Option<LensPicture>,
     /// A cut-out photo (cutout.rs): no sky, terrain or water, no glow, and
     /// what is drawn keeps its coverage, in the snapshot's alpha or over a
     /// checkerboard on the live view.
@@ -3183,6 +3329,239 @@ pub struct DepthOfField {
     /// The rim of what is out of focus: -1 a soft edge, 0 even, 1 a bright
     /// ring.
     pub rim: f32,
+}
+
+/// A frame that is part of a picture made of several (picture_sum.rs): the
+/// light of each one that the scene has not is added up. Aurora's own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PictureSum {
+    /// Which picture: its frames all have the same number, and no other one
+    /// has it.
+    pub id: u64,
+    pub step: SumStep,
+    pub shown: SumShown,
+    /// How many frames were added to the base, with this one if it is one: a
+    /// frame that never came is told by the next (`RenderStats::picture_sum`).
+    pub nth: u32,
+}
+
+/// What a frame of a [`PictureSum`] is for.
+///
+/// The scene shown is a frame of its own, as good as any other. The light is
+/// taken from plain ones ([`SumStep::plain`]), which come out the same, noise
+/// and all, but for the lamps that differ: what differed for another reason
+/// would be added as many times as there are frames.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SumStep {
+    /// A frame drawn as any other, without the light to add: the scene the
+    /// sum is laid over.
+    Scene,
+    /// The same scene drawn plainly: what the next ones are compared with. The
+    /// sum is empty.
+    Base,
+    /// The base drawn again, the sum kept: other frames came since the last one
+    /// that was compared, and the scene may not be what it was.
+    Rebase,
+    /// As the base, with some of the light: what it has more is added.
+    Add,
+    /// A frame drawn as any other, and not kept.
+    Over,
+}
+
+impl SumStep {
+    /// Drawn without ray tracing, volumetric clouds or anything of the frames
+    /// before it, with the jitter and the noise of its base.
+    pub fn plain(self) -> bool {
+        matches!(self, SumStep::Base | SumStep::Rebase | SumStep::Add)
+    }
+}
+
+/// The picture that comes out of a frame of a [`PictureSum`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SumShown {
+    /// None: another frame of the photo follows.
+    Nothing,
+    /// The frame itself.
+    Frame,
+    /// The sum over the scene kept.
+    Sum,
+    /// The last picture shown, while a new one is made.
+    Kept,
+    /// The sum over the scene kept, for the last time: the photo's.
+    Final,
+}
+
+/// Bytes of video memory a pixel of a photo takes for its [`PictureSum`]:
+/// the scene, the one its frames are compared with, and the light.
+pub const SUM_BYTES: u64 = 24;
+
+/// A frame of a strobe (strobe.rs): one picture with several poses of the same
+/// avatars. Aurora's own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StrobeFrame {
+    /// Which picture: its frames all have the same number, and no other one
+    /// has it.
+    pub id: u64,
+    pub step: StrobeStep,
+    pub shown: StrobeShown,
+    pub style: StrobeStyle,
+    /// How many poses are in, with this one if it is one: a frame that never
+    /// came is told by the next (`RenderStats::strobe`).
+    pub nth: u32,
+    /// Drawn while the camera moves: a few rays in place of a photo's.
+    pub quick: bool,
+}
+
+/// How the poses of a strobe make one picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StrobeStyle {
+    /// As if several dancers stood there: the nearer covers the farther.
+    #[default]
+    Solid,
+    /// Each pose see-through over those before it.
+    Ghosts,
+}
+
+/// What a frame of a strobe shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StrobeStep {
+    /// The scene without the avatars recorded: what the poses are compared
+    /// with.
+    Empty,
+    /// The scene with one of their poses, laid over the others at `strength`
+    /// (Ghosts).
+    Pose { strength: f32 },
+    /// A frame drawn as any other, which joins nothing.
+    Over,
+}
+
+impl StrobeStep {
+    /// Compared with the picture's others: it has nothing of the frames before
+    /// it, and the jitter, the noise and the clocks of the first.
+    pub fn compared(self) -> bool {
+        self != StrobeStep::Over
+    }
+}
+
+/// The picture that comes out of a frame of a strobe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StrobeShown {
+    /// None: another frame of the photo follows.
+    Nothing,
+    /// The frame itself.
+    Frame,
+    /// The last whole picture, while a new one is made.
+    Kept,
+    /// The poses joined, this one the last: the picture shown from now on.
+    Whole,
+    /// The poses joined, for the last time: the photo's.
+    Final,
+}
+
+/// Bytes of video memory a pixel of a photo takes for its strobe: what is solid in
+/// the frame, the scene without the avatars, and the poses joined, twice, with the
+/// scene under them for the Ghosts.
+pub fn strobe_bytes(style: StrobeStyle) -> u64 {
+    let layer = match style {
+        StrobeStyle::Solid => 16,
+        StrobeStyle::Ghosts => 24,
+    };
+    4 + 12 + 2 * layer
+}
+
+/// A frame of a picture seen through a true lens (true_lens.rs): the scene from
+/// many points of the lens's opening, averaged. Aurora's own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LensPicture {
+    /// Which picture: its frames all have the same number, and no other one
+    /// has it.
+    pub id: u64,
+    pub step: LensStep,
+    pub shown: LensShown,
+    /// How many of its points are in, with this one if it is one: a frame that
+    /// never came is told by the next (`RenderStats::lens`).
+    pub nth: u32,
+}
+
+/// What a frame of a [`LensPicture`] is for. (One a frame, copied with its parameters:
+/// a box would cost more than the bytes it saves.)
+#[allow(clippy::large_enum_variant)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum LensStep {
+    /// The scene seen from this point of the lens.
+    Point(LensPoint),
+    /// A frame drawn as any other, which joins nothing.
+    Over,
+}
+
+/// The picture that comes out of a frame of a [`LensPicture`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LensShown {
+    /// None: another frame of the photo follows.
+    Nothing,
+    /// The frame itself, the last whole picture let go.
+    Frame,
+    /// The last whole picture, or the frame when there is none.
+    Kept,
+    /// The points averaged, this one the last: the picture shown from now on.
+    Whole,
+    /// The points averaged, for the last time: the photo's.
+    Final,
+}
+
+/// A point of a lens's opening, whose radius is 1 here: x to the right, y up.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LensPoint {
+    /// How many points the picture has.
+    pub count: u32,
+    pub at: [f32; 2],
+    /// Its share of the light: those of all the points add up to 1.
+    pub weight: f32,
+    /// The points beside it: it stands for the patch of the opening that is
+    /// nearer to it than to these.
+    pub around: [[f32; 2]; LENS_AROUND],
+    /// How large its patch is, against that of a point of a round opening.
+    pub area: f32,
+    /// The opening's sides (round under 3) and its rim, as `DepthOfField`'s.
+    pub blades: u32,
+    pub rim: f32,
+    /// `DepthOfField::highlights` of the whole lens.
+    pub highlights: f32,
+    /// The whole lens's circle: `DepthOfField::coc_scale` and `focus`.
+    pub circle: [f32; 2],
+    /// `DepthOfField::pixel` of the whole lens.
+    pub pixel: f32,
+    /// The lens's radius (m).
+    pub radius: f32,
+    /// The view of the lens's middle, which the shadow maps are fitted to: the
+    /// same for every point.
+    pub middle: Mat4,
+    /// The projection that goes with it: what is drawn over the picture (the sun's
+    /// shafts) is of that view.
+    pub middle_proj: Mat4,
+}
+
+impl LensPoint {
+    /// How far beside the middle's view the lens sees at most, `z` metres away: the views
+    /// of its points meet where it focuses.
+    pub fn beside(&self, z: f32) -> f32 {
+        self.radius * (z / self.circle[1].max(1e-3) - 1.0).abs()
+    }
+}
+
+/// How many neighbours a [`LensPoint`] is told of: more than a patch has sides.
+pub const LENS_AROUND: usize = 16;
+
+/// A piece of the trail a light leaves in a photo (light_trail.rs), in render
+/// space. Aurora's own.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TrailSegment {
+    pub a: Vec3,
+    pub b: Vec3,
+    /// From edge to edge (m).
+    pub width: f32,
+    /// Linear, its brightness included.
+    pub color: Vec3,
 }
 
 /// The motion blur of a frame, worked out by the viewer (motion_blur.rs).
@@ -3580,6 +3959,13 @@ pub struct RenderStats {
     /// is traced (ray tracing off, or the Shadows switch off). The traced
     /// reflections are not in it (drawn later, with the scene copy).
     pub gpu_traced: Option<f32>,
+    /// The [`PictureSum`] this frame was part of, and whether every frame of it
+    /// so far is in: one the video memory refused is not. None without one.
+    pub picture_sum: Option<(u64, bool)>,
+    /// The same for the [`StrobeFrame`].
+    pub strobe: Option<(u64, bool)>,
+    /// The same for the [`LensPicture`].
+    pub lens: Option<(u64, bool)>,
     /// This draw submitted the traced mask. Unlike `gpu_traced` this
     /// needs no timestamp and belongs to this frame.
     pub traced: bool,

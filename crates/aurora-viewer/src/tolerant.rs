@@ -117,9 +117,13 @@ enum Step {
 /// (`save_retry`) and once more at exit (`save_before_exit`). `bytes` are the
 /// ones already read from `path`: no second read of the file can fail.
 pub fn backup_bytes(path: &Path, bytes: Vec<u8>) {
-    let target = backup_path(path);
-    match OWED.write(&target, bytes) {
-        Ok(()) => log::info!("kept a copy of {} as {}", file_name(path), file_name(&target)),
+    keep_bytes(path, &backup_path(path), bytes);
+}
+
+/// [`backup_bytes`] under a name of the caller's.
+pub fn keep_bytes(path: &Path, target: &Path, bytes: Vec<u8>) {
+    match OWED.write(target, bytes) {
+        Ok(()) => log::info!("kept a copy of {} as {}", file_name(path), file_name(target)),
         Err(error) => log::warn!(
             "cannot keep a copy of {} yet ({error}); kept in memory, tried again",
             file_name(path)

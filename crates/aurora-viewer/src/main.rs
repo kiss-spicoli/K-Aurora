@@ -48,6 +48,7 @@ mod credentials;
 mod cursors;
 mod deep_profile;
 mod demo;
+mod demo_control;
 #[cfg(target_os = "linux")]
 mod desktop_entry;
 mod destination_guide;
@@ -103,6 +104,7 @@ mod login_accounts;
 mod login_favorites;
 mod login_places;
 mod login_wait;
+mod looks;
 mod lsl_keywords;
 #[cfg(target_os = "macos")]
 mod mac_quit;
@@ -137,6 +139,7 @@ mod room_setting;
 mod save_retry;
 mod saves;
 mod scene;
+mod scenes;
 mod screen_info;
 #[cfg(any(target_os = "linux", test))]
 mod screen_power;

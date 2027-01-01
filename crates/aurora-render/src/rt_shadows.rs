@@ -679,6 +679,13 @@ fn pose_budget(ceiling: u64) -> u64 {
         .clamp(POSED_VERTICES, ceiling.max(POSED_VERTICES))
 }
 
+/// The budget of a frame. A `whole` one is a picture of its own, a pose of a
+/// strobe (strobe.rs), which no frame after it puts right: all its skeletons are
+/// posed, where one that waited would cast the shadow of the pose before.
+fn frame_budget(whole: bool, ceiling: u64) -> u64 {
+    if whole { ceiling.max(POSED_VERTICES) } else { pose_budget(ceiling) }
+}
+
 /// The budget after a measure: the frames posed `posed` vertices each and
 /// the card took `ms` to pose and build them, in frames of `frame_ms`, of
 /// which `share` is theirs ([`POSE_SHARE`]).
@@ -2337,7 +2344,8 @@ impl PoseTracker {
 /// `GpuTable::take_touched`), weighs the placed ones again when the eye
 /// moved ([`EYE_STEP`]), and looks at every face in turn over [`SWEEP`]
 /// frames. Looking at each face on each frame took 3 ms on a busy region.
-/// `ceiling`: [`posed_ceiling`] of the device.
+/// `ceiling`: [`posed_ceiling`] of the device. `whole`: every skeleton is posed,
+/// whatever it takes ([`frame_budget`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn gather(
     records: &mut RecordStore,
@@ -2348,6 +2356,7 @@ pub(crate) fn gather(
     far: f32,
     shifted: bool,
     ceiling: u64,
+    whole: bool,
     tracker: &mut PoseTracker,
     out: &mut Faces,
 ) {
@@ -2511,7 +2520,7 @@ pub(crate) fn gather(
             }
         }
     }
-    let budget = pose_budget(ceiling);
+    let budget = frame_budget(whole, ceiling);
     let ceiling = ceiling_at(frame, pose_every(), ceiling);
     choose_rebuilds(palettes, written, camera, tracker.own, ceiling, budget, &mut tracker.skeletons, out);
     out.fibers = fiber_places(&tracker.skeletons, palettes, camera);
@@ -4058,6 +4067,10 @@ struct GiU {
     prev_clip_from_clip: [[f32; 4]; 4],
     jitter_back: [f32; 4],
     fibers: [[f32; 4]; FIBER_SLOTS],
+    /// `TraceLight::unband`.
+    bands: [[f32; 4]; 4],
+    /// `TraceLight::band_light`.
+    band_light: [[f32; 4]; 6],
 }
 
 /// Last frame's clip position of what this frame draws at a clip position
@@ -4349,6 +4362,11 @@ struct ReflectU {
     changed: [[f32; 4]; crate::rt_light_changes::MAX_CHANGES],
     changes: [f32; 4],
     indirect: [f32; 4],
+    /// The distance bands' edges and Near, Mid and Far gains
+    /// (`TraceLight::bands`).
+    bands: [[f32; 4]; 4],
+    /// `TraceLight::band_light`.
+    band_light: [[f32; 4]; 6],
 }
 
 /// Last frame's projection as a traced pass reads its history through it
@@ -4439,6 +4457,16 @@ pub(crate) struct TraceLight<'a> {
     /// and the weather's memory they read it from (shaders/rt_snow.wgsl).
     pub snow: crate::rt_hit_light::SnowRows,
     pub snow_memory: &'a wgpu::TextureView,
+    /// The main view's distance bands, for the reflected hits it does not
+    /// show (rt_reflect.wgsl `hit_band`): the edges, then the Near, Mid
+    /// and Far gains, w of Mid 0 when they are off.
+    pub bands: [[f32; 4]; 4],
+    /// `bands` as the indirect light takes them out of the frame before
+    /// (types.rs `DistanceBands::unband_uniform`).
+    pub unband: [[f32; 4]; 4],
+    /// The sun's and the indirect light's gains by distance, at the hits
+    /// (common.wgsl `frame.band_light` [0..6]).
+    pub band_light: [[f32; 4]; 6],
 }
 
 impl TraceLight<'_> {
@@ -4457,22 +4485,30 @@ impl TraceLight<'_> {
         ]);
         // (rt_light.wgsl `sky_reach`)
         lit[2][3] = self.traced_ambient;
+        // (rt_light.wgsl `HitLight.sky_horizon`'s w: the ambient gain, which
+        // the frame carries in `ground_color`'s w)
+        lit[3][3] = self.ground_color[3];
         // (rt_light.wgsl `HitLight.ground_color`'s w: the diagnosis alone)
         lit[4][3] = if ab_glow_map_off() { 1.0 } else { 0.0 };
         let sky_end = 5 + crate::rt_hit_light::SKY_ROWS;
         lit[5..sky_end].copy_from_slice(&self.sky_rows);
         lit[sky_end..].copy_from_slice(&self.snow);
+        // (rt_light.wgsl `HitLight.clouds`' z: the reflection gain, which
+        // the frame carries in `sky_horizon`'s w)
+        lit[sky_end - 1][2] = self.sky_horizon[3];
         lit
     }
 
     fn sky(&self) -> crate::rt_light_changes::SkyLight {
         let rgb = |c: [f32; 4]| glam::Vec3::new(c[0], c[1], c[2]);
+        // the ambient gain (`ground_color`'s w), so that its jump is seen too
+        let ambient = |c: [f32; 4]| rgb(c) * self.ground_color[3];
         crate::rt_light_changes::SkyLight {
             sun: self.sun_up.then(|| self.sun_dir.normalize_or(glam::Vec3::Z)),
             sun_color: rgb(self.sun_color),
-            zenith: rgb(self.sky_zenith),
-            horizon: rgb(self.sky_horizon),
-            ground: rgb(self.ground_color),
+            zenith: ambient(self.sky_zenith),
+            horizon: ambient(self.sky_horizon),
+            ground: ambient(self.ground_color),
             share: self.traced_ambient,
         }
     }
@@ -6119,6 +6155,12 @@ impl Round {
     }
 }
 
+/// How many times over a frame's traced passes a photo's would be run, besides that
+/// frame: it ran `ran` of the photo's `all` rounds.
+pub(crate) fn rounds_left(ran: u32, all: u32) -> u32 {
+    (all / ran.max(1)).saturating_sub(1)
+}
+
 /// The GPU time a photo of a frame's pixels is planned by (ms): the
 /// frame's (`frame_ms`) and the `more` rounds its traced passes run that
 /// the frame did not, each of `traced_ms`.
@@ -6174,6 +6216,8 @@ pub(crate) fn put(
 /// The view's last lit frame, kept through a photo for the hits of its
 /// indirect light and of the view's next frame (`RtShadows::hold_screen`).
 struct HeldScreen {
+    /// The view carries Show bands' tint.
+    tinted: bool,
     view: wgpu::TextureView,
     /// The depth it was drawn with: what it shows of a hit is told by it,
     /// the same in every tile of a photo.
@@ -9062,17 +9106,34 @@ impl RtShadows {
     /// counts (its tiles and faces follow one another with no frame of the
     /// view between them); nothing is kept unless the indirect light was
     /// traced into `t` last frame, which is when that view is known.
-    pub(crate) fn hold_screen(&mut self, t: &Targets, scene_copy: &wgpu::TextureView, depth: &wgpu::TextureView) {
+    pub(crate) fn hold_screen(&mut self, t: &Targets, scene_copy: &wgpu::TextureView, depth: &wgpu::TextureView, tinted: bool) {
         if let Some(g) = self.gi.as_mut()
             && g.screen.is_none()
             && g.history_for == Some(t.serial)
         {
             g.screen = Some(HeldScreen {
+                tinted,
                 view: scene_copy.clone(),
                 depth: depth.clone(),
                 clip_from_world: g.prev_clip_from_world,
                 size: t.size,
             });
+        }
+    }
+
+    /// A frame compared with others (strobe.rs) throws its rays as the `first` of
+    /// them did: where nothing changed, their noise is the same.
+    pub(crate) fn same_rays(&mut self, first: bool, kept: &mut [u32; 2]) {
+        let lights = self.lights.as_mut().map(|l| &mut l.frame);
+        let gi = self.gi.as_mut().map(|g| &mut g.frame);
+        for (now, kept) in [lights, gi].into_iter().zip(kept) {
+            if let Some(now) = now {
+                if first {
+                    *kept = *now;
+                } else {
+                    *now = *kept;
+                }
+            }
         }
     }
 
@@ -9202,6 +9263,10 @@ impl RtShadows {
             (None, true) => (scene_copy, None, g.prev_clip_from_world, None),
             (_, false) => (scene_copy, None, g.prev_clip_from_world, Some(t.size)),
         };
+        let unband = match (&g.screen, round.still() || !valid) {
+            (Some(s), true) => crate::gtao::bands_read(light.unband, s.tinted),
+            _ => light.unband,
+        };
         let history_frames = gi_history_frames(g.frame_seconds);
         let changed = g.changes.update(
             point_lights,
@@ -9216,6 +9281,8 @@ impl RtShadows {
             fibers.copy_from_slice(&self.fibers);
         }
         let u = GiU {
+            bands: unband,
+            band_light: light.band_light,
             clip_from_world: light.clip_from_world.to_cols_array_2d(),
             world_from_clip: light.clip_from_world.inverse().to_cols_array_2d(),
             prev_clip_from_world: g.prev_clip_from_world.to_cols_array_2d(),
@@ -9707,6 +9774,8 @@ impl RtShadows {
                 if ao.is_some() { 1.0 } else { 0.0 },
                 if shown_light.is_some() { 1.0 } else { 0.0 },
             ],
+            bands: light.bands,
+            band_light: light.band_light,
         };
         queue.write_buffer(&r.buffer, 0, bytemuck::bytes_of(&u));
         let params = wgpu::BindGroupEntry {
@@ -10402,6 +10471,14 @@ mod tests {
         assert_eq!(still_gpu_ms(4.0, 1.5, 0), 4.0);
         // the view's frame: 4 ms, 1.5 ms of them traced
         assert_eq!(still_gpu_ms(4.0, 1.5, STILL_ROUNDS - 1), 4.0 + 31.0 * 1.5);
+        // the view's frame ran one, a quick frame of a strobe a few in as many
+        // times the time, a photo all of them
+        assert_eq!(rounds_left(1, STILL_ROUNDS), STILL_ROUNDS - 1);
+        assert_eq!(still_gpu_ms(8.5, 6.0, rounds_left(4, STILL_ROUNDS)), 2.5 + 32.0 * 1.5);
+        assert_eq!(
+            (rounds_left(STILL_ROUNDS, STILL_ROUNDS), rounds_left(1, 1), rounds_left(4, 1)),
+            (0, 0, 0)
+        );
     }
 
     /// The indirect light's history lasts as long at every frame rate,
@@ -11694,11 +11771,12 @@ fn rule(v: vec4<f32>) -> f32 {{
         assert!(reflect.contains("var sky = gi_sky_share(r);"));
         assert!(reflect.contains("let open = sky_reach(params.lit, sky) * occlusion;"));
         assert!(reflect.contains("let ambient = ambient_at(params.lit, hit, s.normal);"));
-        assert!(reflect.contains("ambient.rgb * open, open, around);"));
+        assert!(reflect.contains("ambient.rgb * open * gain, open, around);"));
         // the lamps' light once: the larger of the probes' and the traced,
         // by the view's own rule and switch
         assert!(reflect.contains("if (params.indirect.y > 0.5 && params.lit.sunlit.w < 0.5) {"));
-        assert!(reflect.contains("around = larger_of(lit, around, base) - lit;"));
+        assert!(reflect.contains("around = larger_of(probe_lit, around, base) - probe_lit;"));
+        assert!(reflect.contains("let probe_lit = ambient.lit * open;"));
         let probes = norm(RT_PROBES)
             .replace("dot(base, LUMA)", "grey_of(base)")
             .replace("dot(p * sent, LUMA)", "grey_of(p * sent)")
@@ -12391,6 +12469,14 @@ fn rule(v: vec4<f32>) -> f32 {{
             let (rebuilt, motion) = motions(&mut t, &palettes)[0];
             assert!(rebuilt && (motion.pace - expected).abs() < 1e-6, "{rf}: {}", motion.pace);
         }
+    }
+
+    /// Four dancers, more than a frame of the view may pose: in a frame of a
+    /// strobe the last of them would cast the shadow of another pose.
+    #[test]
+    fn a_strobes_bodies_are_all_posed_for_the_rays() {
+        assert_eq!(frame_budget(true, NEAREST_VERTICES), NEAREST_VERTICES);
+        assert_eq!(frame_budget(true, 0), POSED_VERTICES, "the least of any frame");
     }
 
     #[test]

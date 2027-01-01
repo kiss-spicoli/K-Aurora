@@ -891,6 +891,11 @@ pub struct Floater<'a> {
     /// Resized in height only: its width is the one it opens with
     /// (Performance's full view, lined up under the system island).
     pub height_only: bool,
+    /// A `height_only` window whose earlier heights mean nothing to it (it
+    /// was sized by its content before, or by another rule): the first time
+    /// it opens under a new number here it takes its default height, then
+    /// keeps what the user drags it to. 0: never.
+    pub height_rule: u8,
     /// Resized in width only, its height following its content (see
     /// `width_only`).
     pub width_only: bool,
@@ -961,6 +966,7 @@ impl<'a> Floater<'a> {
             min_size: Vec2::new(220.0, 120.0),
             resizable: true,
             height_only: false,
+            height_rule: 0,
             width_only: false,
             help: None,
             actions: Vec::new(),
@@ -1116,11 +1122,12 @@ impl<'a> Floater<'a> {
     /// tears it off when `Settings::windows_tear_off` is on. Not in
     /// Firestorm. Every window may, but those
     /// of `STAYS_INSIDE` and one whose sizing the window outside does not
-    /// follow (`show_outside`): a height the user sets at a held width. A
+    /// follow (`show_outside`): a height the user sets at a held width,
+    /// unless its body scrolls at any size (`height_rule`). A
     /// window drawn over an overlay of the viewer's (`order`) is a window
     /// of its own outside, over nothing.
     fn goes_outside(&self) -> bool {
-        !STAYS_INSIDE.contains(&self.id) && !self.height_only && !self.width_only
+        !STAYS_INSIDE.contains(&self.id) && (!self.height_only || self.height_rule != 0) && !self.width_only
     }
 
     /// Save the floater's position before egui moves it. A press on the
@@ -1329,7 +1336,13 @@ impl<'a> Floater<'a> {
             super::layout::drop_stale_reset(ctx, window_id);
         }
         let stays_outside = *open && outside && !super::layout::reset_pending(ctx, window_id);
+        if !*open {
+            super::layout::departed(ctx, window_id);
+        }
         if hidden && !stays_outside {
+            if *open {
+                super::layout::arrival_held(ctx, window_id);
+            }
             // its toolbar button still closes it with the interface hidden,
             // as it does the windows it toggles itself
             if close_asked(ctx, self.id) {
@@ -1546,6 +1559,15 @@ impl<'a> Floater<'a> {
             .and_then(|s| s.size)
             .filter(|s| resizable && !self.width_only && resize_drag.is_none() && (s.x > work.width() + 0.5 || s.y > work.height() + 0.5))
             .map(|s| s.min(work.size()));
+        // (`height_rule`: a height kept under an older rule is not this one's)
+        let rule_id = window_id.with("height_rule");
+        let new_height = self.height_only
+            && !minimized
+            && self.height_rule != 0
+            && ctx.data_mut(|d| d.get_persisted::<u8>(rule_id)) != Some(self.height_rule);
+        if new_height {
+            ctx.data_mut(|d| d.insert_persisted(rule_id, self.height_rule));
+        }
         // a window is never the bars' (`bar_scale`), whatever they paint on it
         crate::ui::bar_scale::window_layer(ctx, egui::LayerId::new(self.order, window_id));
         // Our handles clamp both geometry and position at the minimum, while
@@ -1624,6 +1646,8 @@ impl<'a> Floater<'a> {
             ));
         } else if let Some(size) = group_size {
             w = w.fixed_size(size);
+        } else if new_height {
+            w = w.fixed_size(self.default_size);
         } else if restore && !self.auto_height {
             w = w.fixed_size(expanded.min(work.size()));
         } else if let Some(size) = shrink {
@@ -1638,6 +1662,7 @@ impl<'a> Floater<'a> {
         }
         // the viewer window changed size: the floater follows its edges;
         // a placement asked this frame and a resize in progress come after
+        super::layout::arrival(ctx, window_id, self.default_size.x);
         let slot = super::layout::slot(ctx, window_id);
         if opening.is_some() || return_pos.is_some() {
             super::layout::reanchor(ctx, window_id);
@@ -1665,8 +1690,10 @@ impl<'a> Floater<'a> {
         // not the one it had: egui constrains with the last frame's size, and
         // a window left larger than its default was pushed off its default
         // place by that excess, a second reset needed to bring it there.
-        let reset_size = reset.then(|| {
-            if let Some(size) = group_size {
+        let reset_size = (reset || new_height).then(|| {
+            if new_height {
+                self.default_size
+            } else if let Some(size) = group_size {
                 size
             } else if restore && !self.auto_height {
                 expanded.min(work.size())
@@ -1801,7 +1828,11 @@ impl<'a> Floater<'a> {
                         // Layout, the bar's right-click menu)
                         let kind = title_buttons::window_kind(self.id);
                         let shows = |key: &str| title_buttons::shown_in(kind, key);
-                        if title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close")).clicked() {
+                        let response = title_button(ui, p, "x").on_hover_text(aurora_i18n::tr!("common-close"));
+                        #[cfg(test)]
+                        ui.ctx()
+                            .data_mut(|d| d.insert_temp(egui::Id::unique(("floater_close", self.id)), response.rect));
+                        if response.clicked() {
                             close = true;
                         }
                         // a window with a compact body when minimized says
@@ -3725,6 +3756,7 @@ pub fn floater_held(ctx: &egui::Context, id: &str) {
     let window_id = egui::Id::unique(id);
     cascade::hidden(ctx, window_id);
     super::layout::hold_reset(ctx, window_id);
+    super::layout::arrival_held(ctx, window_id);
 }
 
 /// The code of the interface's windows does not run this frame ("UI off",
@@ -3733,6 +3765,7 @@ pub fn floater_held(ctx: &egui::Context, id: &str) {
 /// open, as `crate::outside::keep` keeps the windows outside the viewer's.
 pub fn floaters_held(ctx: &egui::Context) {
     cascade::hold_all(ctx);
+    super::layout::arrivals_held(ctx);
 }
 
 /// Is the floater `id` reduced to its title bar?
@@ -3813,9 +3846,50 @@ pub fn toggle_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
         closed_by_user(ctx, id);
     }
     unminimize_quietly(ctx, id);
+    asked_open(ctx, id, *open);
     if *open {
         queue_floater_front(ctx, id);
     }
+}
+
+/// Notes that the user opened the floater `id` (or closed it: `asked`
+/// false), for a window that does more for the user than for the viewer
+/// opening it by itself ([`take_asked_open`]).
+pub fn asked_open(ctx: &egui::Context, id: &str, asked: bool) {
+    let id = egui::Id::unique(id).with("asked_open");
+    ctx.data_mut(|d| {
+        if asked {
+            d.insert_temp(id, true);
+        } else {
+            d.remove_temp::<bool>(id);
+        }
+    });
+}
+
+/// The user opened the floater `id`, its window has not read it yet
+/// ([`take_asked_open`]), and nothing they did since answers it
+/// ([`answer_open`]).
+pub fn open_is_asked(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data(|d| d.get_temp::<bool>(egui::Id::unique(id).with("asked_open")))
+        .unwrap_or_default()
+}
+
+/// What the user does now comes after their opening of the floater `id`,
+/// when its window has not read it yet: that window still opens, without
+/// what it would have done more for them. Opening it again asks anew.
+pub fn answer_open(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| {
+        let id = egui::Id::unique(id).with("asked_open");
+        if d.get_temp::<bool>(id).is_some() {
+            d.insert_temp(id, false);
+        }
+    });
+}
+
+/// The user opened the floater `id` since the last call ([`asked_open`]).
+pub fn take_asked_open(ctx: &egui::Context, id: &str) -> bool {
+    ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with("asked_open")))
+        .is_some()
 }
 
 /// The user closed the floater `id` other than by its cross, Ctrl+W or
@@ -3842,6 +3916,42 @@ pub fn flip_floater(ctx: &egui::Context, id: &str, open: &mut bool) {
 pub fn take_toggled_closed(ctx: &egui::Context, id: &str) -> bool {
     ctx.data_mut(|d| d.remove_temp::<bool>(egui::Id::unique(id).with(TOGGLED_CLOSED)))
         .unwrap_or(false)
+}
+
+/// The toolbar button of a floater that comes forward before it closes
+/// (LLFloaterReg::toggleInstanceOrBringToFront): shown but buried under
+/// another window, it comes to the front; otherwise as [`toggle_floater`].
+pub fn toggle_floater_or_front(ctx: &egui::Context, id: &str, open: &mut bool) {
+    if *open && !floater_minimized(ctx, id) && floater_buried(ctx, id) {
+        shown_with_keyboard(ctx, id);
+        bring_floater_front(ctx, id);
+        return;
+    }
+    toggle_floater(ctx, id, open);
+}
+
+/// Is the shown floater `id` under another window, in part? Its window
+/// outside the viewer's, behind; in the viewer's, another window's layer
+/// above it at one of nine points spread over it (its own menus and
+/// pop-ups aside).
+fn floater_buried(ctx: &egui::Context, id: &str) -> bool {
+    let window = egui::Id::unique(id);
+    if crate::outside::native(ctx, window) {
+        return outside_behind(ctx, id);
+    }
+    let me = egui::LayerId::new(egui::Order::Middle, window);
+    let Some(rect) = ctx.memory(|m| m.area_rect(window)) else {
+        return false;
+    };
+    let inner = rect.shrink(4.0);
+    (0..9).any(|k| {
+        let at = egui::pos2(
+            egui::lerp(inner.x_range(), (k % 3) as f32 / 2.0),
+            egui::lerp(inner.y_range(), (k / 3) as f32 / 2.0),
+        );
+        super::bar_scale::layer_at(ctx, at)
+            .is_some_and(|top| top != me && top.order == egui::Order::Middle && ctx.memory(|m| m.areas().parent_layer(top)) != Some(me))
+    })
 }
 
 /// The toolbar button of a floater the app opens itself (its opening loads
@@ -3893,6 +4003,20 @@ pub(crate) fn keep_close_asked(ctx: &egui::Context, window: egui::Id) -> bool {
         }
         waits
     })
+}
+
+/// A close asked of the floater `id` still waits: its window outside is
+/// closed, but its code has not run since (the interface not drawn).
+pub fn close_waits(ctx: &egui::Context, id: &str) -> bool {
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data(|d| d.get_temp::<u64>(egui::Id::unique(id).with(CLOSE)))
+        .is_some_and(|at| at + 1 >= frame)
+}
+
+/// The user opens the floater `id` again: a close that still waits
+/// ([`close_waits`]) is over, or it would close the window just opened.
+pub fn drop_close(ctx: &egui::Context, id: &str) {
+    ctx.data_mut(|d| d.remove_temp::<u64>(egui::Id::unique(id).with(CLOSE)));
 }
 
 /// The floater `id` was asked to close ([`close_floater`]), once.

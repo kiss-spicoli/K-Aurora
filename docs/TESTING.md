@@ -300,6 +300,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
 | `AURORA_HDR=0\|1` | Overrides "HDR and Emissive" (Graphics › Image) |
 | `AURORA_SSR=0\|1` | Overrides the screen-space reflections |
+| `AURORA_MIRRORS=0\|1\|2\|3\|4` | Overrides "Mirrors" (Graphics › Reflections): off to ultra |
 | `AURORA_CAMERA_LIMITS=0\|1` | The camera's limits lifted (`0`) or kept (`1`) for this launch, whatever "Unrestricted camera" says (Preferences › Camera › Behavior): without them the camera goes under the ground |
 | `AURORA_NORMAL_PRECISION=auto\|standard\|high` | Overrides "Reflection precision" (Graphics › Reflections) |
 | `AURORA_GRAPHICS_PRESET=potato\|low\|medium\|high\|deluxe` | Applies a graphics level before the overrides above |
@@ -820,12 +821,16 @@ the background cap nor the screen's rate.
 | `AURORA_DEMO_XR_WORLD=1` | Sends the native demo world to OpenXR for a short stereo test |
 | `AURORA_DEMO_VR_CLOSED=<frame>` | As if the VR software (SteamVR) closed at that frame: the renderer is made again without it |
 | `AURORA_CAPTURE_LAYOUT=1` | The screenshot reloads the saved layout (`ui_layout.ron`) |
+| `AURORA_DEMO_CONTROL=<file>` | Commands appended to the file change settings and take captures while the demo viewer runs (see Details) |
 | `AURORA_DEMO_SNAPSHOT=<scenario>` | Photo viewfinder, photo window, full-frame view, a photo saved at its size, sent to the inventory, posted to the profile or sent by e-mail, the photo quality on a card short of video memory |
 | `AURORA_DEMO_SNAPSHOT_FRAME=<n>` | Frame the scenario's photo is taken (700 by default) |
 | `AURORA_DEMO_SNAPSHOT_EVERY=<frames>` | The saved photo taken again every so many frames |
 | `AURORA_DEMO_SNAPSHOT_TILE=<px>` | Largest side drawn in one pass: forces the tiles |
 | `AURORA_DEMO_PLACED_LIGHTS=bulb\|spot\|angled\|softbox\|softbox-far\|bokeh\|bokeh-warm\|bokeh-colors\|bokeh-plain\|bokeh-most\|texture\|texture-turned\|texture-blurred\|gobo\|gobo-<name>\|four\|spots\|eight\|softboxes\|new\|new-<metres>\|none[:panel\|:settings\|:folded\|:picker\|:only\|:kept\|:follow\|:shade\|:blink\|:sway]` | In the world, or with `AURORA_DEMO_SNAPSHOT=viewfinder` or `AURORA_DEMO_AVATAR_STUDIO=1`: studio lights placed around our avatar, their page of the light panel, or their window, open with `panel` (the last one open) or `folded` (every row closed), the light settings opened from it with `settings`, the choice of a spot's texture with `picker`, "Only studio lights" on with `only` (in the photo mode and the Avatar Studio alone), kept on with `kept`, kept on and following our avatar with `follow`, taking light away with `shade`, switched off and on again every 60th frame with `blink`, moved to and fro by 5 cm at every frame with `sway`; several words after each other |
 | `AURORA_DEMO_STUDIO_LIGHTS_FILE=<file>` | Where the demo saves the studio lights kept on, and reads them at the next start (in memory without it) |
+| `AURORA_DEMO_LIGHT_PAINTING=orb\|torch\|torch-side\|around\|behind\|long\|far\|none[:hand][:light-<percent>][:panel][:edit][:second][:undo][:stop][:save-<w>x<h>:<folder>]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: a light painted around our avatar, its panel, the stroke changed or taken back, a photo of it saved or stopped |
+| `AURORA_DEMO_STROBE=solid\|ghosts\|none[:still][:couple][:poses-<n>][:fade][:panel][:move][:thaw][:stop][:save-<w>x<h>:<folder>]` | With `AURORA_DEMO_SNAPSHOT=viewfinder`: a dance of our avatar recorded, its poses in the view, its panel, a photo of it saved or stopped |
+| `AURORA_DEMO_TRUE_LENS=1\|<pictures>` | With `AURORA_DEMO_SNAPSHOT`: the photo mode's true lens on, in the view of a frozen world and in the photo, of so many pictures (32 to 256; `1`: as many as the blur asks) |
 | `AURORA_DEMO_SNAPSHOT_360=<folder>[:preview\|medium\|high\|maximum][:hide][:inventory][:panel\|:classic]` | The photo window opened in 360° at frame 600 and its shutter pressed, the panorama written to the folder |
 | `AURORA_DEMO_FREEZE_WORLD=1\|teleport\|rez` | With `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`: a prop derezzed and particles started while the world is frozen; `teleport`: then a teleport, which thaws it; `rez`: the props rez once it is frozen, and show |
 | `AURORA_DEMO_PHOTO_GAZE=look[:<percent>]\|turn\|orbit\|others` | With the photo window open: "Look at camera" on (at a "Look intensity"), "Turn to camera" pressed, the camera going round the avatar while it looks at it, or the nearby avatars allowing posing and looking at the camera |
@@ -1220,6 +1225,86 @@ over it and the distance under it,
 the zone kept sharp on the scale and the beep's moment; the hunt is
 between frames 702 and 722. The other scenarios below keep the photo
 panel for the run.
+`AURORA_DEMO_LIGHT_PAINTING`, with one of the `viewfinder` scenarios (light
+painting, `app/painting.rs`): at frame 605 the world is frozen and a stroke is
+drawn as the pointer would: `orb` a wave before our avatar, 3 m long, `torch` a
+beam moved up beside the camera (no trail; the avatar's shadow behind it, soft
+from the light's way), `torch-side` one on
+its left, whose shadow falls on the floor to its right, `around` an orb circling the avatar twice (the body hides
+the trail behind it), `behind` an arc behind it (its outline lit), `long` 24 m,
+the most lamps there are, `far` a stroke 60 m behind the camera, out of reach of
+everything in view: what the picture has more than without the variable is what
+differs between the frames that are compared, and there must be none. `none`
+with `:hand` draws with the pointer's own events instead, from frame 650 to 700,
+the wheel halfway, then a second stroke that Escape ends at 731 and Paint turned
+off by Escape at 740: the log gives the points of each stroke, what is in the
+hand and the depth. `:panel` opens the panel with Paint on, `:edit` turns
+the stroke blue at 760 and chooses it in the list, `:second` turns a studio
+light on at 760 and draws another stroke at 800 (the view and the photo must
+show the same light: each stroke's, and the lamp's once), `:undo` takes it back at 800
+(with `edit`, the blue goes; alone, the stroke does), `:light-<percent>`
+sets the brightness of the light (30, a new one's, without it), `:save-<width>x<height>:<folder>`,
+last, saves a photo of that size at `AURORA_DEMO_SNAPSHOT_FRAME` (900 by
+default), `:stop` stops it as Escape does, 40 frames later (before `save-`).
+Capture at frame 890, with the sun low or under the horizon
+(`AURORA_DEMO_SUN=150,-20`). The view and the photo show the same light, trail
+and shadows, in one part and with `AURORA_DEMO_SNAPSHOT_TILE=1024`; the log gives
+`photo: <w> x <h> drawn in <n> part(s)`. Without the variable no picture
+changes by a pixel.
+With `AURORA_DEMO_AVATAR_STUDIO=1` (or `environment`) as well, all of it is in the
+Avatar Studio's photo mode and 160 frames later, once the Studio is open: the
+stroke at 765, the photo at 1060, a capture at 1050. The podium and the aurora of
+the sky must be as sharp as without a painting. The same goes for
+`AURORA_DEMO_STROBE` below: recorded from 860 to 1100, the photo at 1220, a
+capture at 1215; the podium stays under the avatar while each pose is drawn. With
+`AURORA_DEMO_CAMERA=sit-stay` the avatar sits on a box, which must stay where it is
+too. With `AURORA_DEMO_AVATAR_STUDIO=cycle` the Studio closes at 960: nothing of its
+painting is left in the world (capture at 1500, against `none`).
+`AURORA_DEMO_PLACED_LIGHTS=none:only` leaves the painted light alone on the stage.
+
+`AURORA_DEMO_STROBE`, with one of the `viewfinder` scenarios (strobe,
+`app/strobe.rs`): at frame 600 our avatar puts on a flexible ponytail, a
+see-through veil, a skirt of six flexible panels and a glowing lamp in its hand,
+and dances across two metres of the plaza; it is recorded from 700 to 940 as the
+panel's button would, then the world freezes. `solid` and `ghosts`: how its
+poses are shown, `none` records nothing. `:still`: it stands instead of dancing,
+and must look like one normal avatar, its shadow no darker; `:couple`: another
+avatar dances too and is recorded with it; `:poses-<n>` (5 without it), `:fade`
+(the older ghosts weaker); `:panel` opens the page; `:move` turns the camera from
+1000 to 1100: about ten pictures a second at 60 frames, each from one place (the
+log gives how many were made at 1000, 1050 and 1200: none at rest); `:thaw` lets the world
+go at 1000: the avatar dances on, alone; `:save-<width>x<height>:<folder>`, last,
+saves a photo at `AURORA_DEMO_SNAPSHOT_FRAME` (1060 by default), `:stop` stops it
+4 frames later, and the avatar must stand where it froze (before `save-`).
+Capture at frame 1055, with `viewfinder-hidden-sharp` for the picture alone and
+the sun behind (`AURORA_DEMO_SUN=240,40`) for the shadows. The view and the photo
+show the same poses, in one part and with `AURORA_DEMO_SNAPSHOT_TILE=1024`, but
+for their edges with a temporal anti-aliasing (`AURORA_AA=5`, `7`): each frame of
+the view stands alone. With `AURORA_AA=3` they are the same. The log gives
+`strobe: <n> moments in <s> s`.
+`AURORA_DEMO_TRUE_LENS`, with `AURORA_DEMO_DOF=<f>:<m>:64[:bokeh=<highlights>]`
+for the lens and `AURORA_DEMO_VIEW` for the place (true lens, `app/true_lens.rs`).
+A photo: `AURORA_DEMO_SNAPSHOT=save:2400x1350:png:<folder>`, with and without the
+variable. Side by side: hair in focus before something far
+(`AURORA_DEMO_HAIR_CARDS=60`, `AURORA_DEMO_VIEW=-1.3,-0.7,0.7,0,0,0.55,40`,
+`AURORA_DEMO_DOF=2:1.48:64`) keeps every strand, where the quick blur eats the
+faint ones; hair out of focus (`2:8:64`) lets what is behind it through; a
+reflection (`AURORA_DEMO_MIRROR=1`, `AURORA_MIRRORS=4`,
+`AURORA_DEMO_VIEW=0.6,-0.8,0.7,3.0,0.5,0.3,50`) is sharp focused at 5.2 m and soft at
+2.4 m, the glass's own distance; lamps at night
+(`AURORA_DEMO_LIGHT_PILLARS=walk`, `AURORA_DEMO_POS=200,90`, `:bokeh=60`) are even
+discs, whole behind hair too; trees full of small lights (the same with
+`AURORA_DEMO_TREE_LIGHTS=1`, and `AURORA_WINDOW_SIZE` as large as the photo): every
+light has its disc, down to the foot of the trees, and those of the strings of bulbs, a
+pixel wide, are even. The same in one part and with
+`AURORA_DEMO_SNAPSHOT_TILE=1000`: the parts meet within 3 levels of 255. The log
+gives the time (`photo: <w> x <h> drawn in <n> part(s), <t> ms`).
+The view: `AURORA_DEMO_SNAPSHOT=viewfinder-frozen`, a capture at frame 900 and
+later: it shows what the photo will, and the same from then on; the log at debug
+(`true lens: <n> pictures…`) has two lines, 32 pictures then all of them, and no
+more while nothing moves, with `-afc` (focus on the pointer) too. With
+`viewfinder-drawer-aperture`, its switch and what the panel says of it.
+
 `AURORA_DEMO_PLACED_LIGHTS`, with one of the `viewfinder` scenarios: at
 frame 605, studio lights around our avatar's head: `bulb` a front light on the
 camera's right, `spot` a round beam from higher up (its shadow behind the
@@ -1705,6 +1790,7 @@ when unfocused") is ignored during a screenshot.
 | Variable | Effect |
 |---|---|
 | `AURORA_DEMO_CAM="yaw,pitch,dist"` | Places the camera around the avatar |
+| `AURORA_DEMO_VIEW=<x,y,z>,<x,y,z>[,<degrees>]` | Holds the camera at a place, looking at another (metres from the avatar: east, north, up), at a view angle: two launches see the same |
 | `AURORA_DEMO_CAMERA=<scenario>` | Camera scenario (see Details), including `head-follow`, `pelvis-follow` and `hand-follow` |
 | `AURORA_DEMO_DIRECTOR_SHUTTER=<degrees>` | With `AURORA_DEMO_DIRECTOR`, the Director's motion blur on at that shutter angle (1 to 720), its render with a true shutter (see Details) |
 | `AURORA_DEMO_DIRECTOR=1\|play\|lock\|green\|record\|record-alpha\|orbit\|capture\|anim\|montage\|titles\|render` | The Director open on a track of four keyframes around the avatar, that track playing, the view locked on the avatar's neck, the avatar alone on a green screen, a second of the track recorded, the track replaced by an orbit shot round the avatar, a path flown by hand made keyframes, keyframes with an animation, a lens and a time of day, a montage of two shots, fades and titles played, or a second rendered as PNG images (see Details) |
@@ -2688,8 +2774,22 @@ when unfocused") is ignored during a screenshot.
   Check also: `avatars` then Enter opens Preferences, Avatars and `appearance`
   the Appearance window (no switch of Rendering types is run by its name);
   `log` then Enter opens the exit dialog and `teleport home` then Enter asks
-  under "Ask before teleporting"; with many landmarks or presets their
+  under "Ask before teleporting"; `set home` with
+  `AURORA_DEMO_COMMAND_SEARCH_KEYS=enter` shows "Press Enter again to set
+  your home here" in its row, and `enter,left,enter` sets it (at
+  `AURORA_FPS_LIMIT=60`: an answer counts half a second after the question);
+  with many landmarks or presets their
   sub-menus scroll and "Show on map" stays reachable.
+  The help: `'AURORA_DEMO_COMMAND_SEARCH=?'` (quoted: a shell reads a bare `?`)
+  shows it in place of the list, as the `?` at the field's right end does. With
+  `AURORA_DEMO_COMMAND_SEARCH_KEYS=down,enter` the second example, `world map`,
+  goes into the field and its row is lit; with `escape` the field is empty
+  again, with `escape,escape` Quick Find is closed. An example never runs its
+  row: that takes another Enter, half a second later at the earliest. A saved
+  place is an example where the avatar has a landmark
+  (`AURORA_DEMO_MAP=landmarks`), and `t` can be chosen while a timer runs
+  (`AURORA_DEMO_TIMERS=5m tea`). Everything fits without scrolling, except with
+  a larger text (Preferences › Accessibility).
   The calculator: `AURORA_DEMO_COMMAND_SEARCH=1+1` lists "= 2" first, lit, and
   `1234567*2` lists "= 2,469,134" (`2 469 134` with `--language fr`, where
   `1,5+2` is 3,5). `1+1,run` copies it: "Copied: 2" stands where the palette
@@ -2717,7 +2817,11 @@ when unfocused") is ignored during a screenshot.
   keyboard when the menu opens). Capture frame
   620: the matching entries of every sub-menu under their path heading
   (`home`: Teleport home under Me, Set home to here under World), or the "No
-  entry matches" line. A broad query (`e`) scrolls under the field, and a
+  entry matches" line. The entry closest to the query stands first and is
+  lit, by Quick Find's rules (`log`: Conversation log above Log out, which is
+  first by its whole name), and the others follow in the menus' order. With
+  nothing found as typed, a letter off (`proprty`: Property lines) and a few
+  letters in order (`wmap`: World map) find entries too. A broad query (`e`) scrolls under the field, and a
   path met again (Me after Me › Avatar health) gets a divider, not its
   heading a second time. With `AURORA_DEMO_TOOLBAR=aurora-menu-bottom`
   (`aurora-menu-left`, `aurora-menu-right`) the button is in that bar, for
@@ -3007,6 +3111,7 @@ when unfocused") is ignored during a screenshot.
 | `AURORA_DEMO_MOVEMENT=surface\|underwater\|breaststroke\|backstroke\|crawl\|independent\|float-low\|float-high\|off\|run-fall\|run-ao\|run-drop\|passage-blocked\|passage-reached\|passage-pending\|passage-refused` | Movement options, local swimming poses, synthetic passage feedback and a refused passage |
 | `AURORA_DEMO_FLEXIBLE=1\|missing-params` | Flexible prims: gravity, tension, wind, force, moving parent and default-parameter fallback |
 | `AURORA_DEMO_TEXREFRESH=1\|auto` | "Refresh textures" on a panel whose cached texture is stale |
+| `AURORA_DEMO_REBAKE=1` (with `AURORA_DEMO_APPEARANCE=1`) | A region with `IncrementCOFVersion`: a rebake logs the version step and the bake request |
 | `AURORA_DEMO_SCULPT_ZERO=1` | Subtype-zero sculpt classification beside torus and sphere controls |
 | `AURORA_DEMO_SCULPT_MISSING=1\|late` | A sculpt whose map is missing: the sphere placeholder, then its torus with `late` |
 | `AURORA_DEMO_TEXTURE_MISSING=1` | Boxes whose texture is missing: the Legacy Viewer's grey, never the rez grid for ever |
@@ -3636,6 +3741,11 @@ bits`. All scenarios
 write `demo world click` / `demo world click result`; the camera's final
 focus can be compared with the visible cube/pane. Use the usual `blend-zero`,
 `mask-zero`, invisible build/menu and HUD scenarios for neighbouring behavior.
+
+`AURORA_DEMO_REBAKE=1` with `AURORA_DEMO_APPEARANCE=1` (which seeds the
+Current Outfit folder): the demo region offers `IncrementCOFVersion`. "Force
+appearance update (rebake)" logs `demo IncrementCOFVersion: Some(<n>)` and then
+`demo UpdateAvatarAppearance: COF version <n>`.
 
 `AURORA_DEMO_TEXREFRESH=1|auto`: a panel right of the avatar wears a texture
 whose file in the disk cache is stale, a grey picture crossed in red written
@@ -6124,6 +6234,9 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_TEXANIM=1` | Texture animations (llSetTextureAnim) |
 | `AURORA_DEMO_GLOW_LAYERS=1` or `shell` | Transparent glowing layer over a glowing skin |
 | `AURORA_DEMO_PROJECTOR=1`, `point`, `cluster`, `cluster-orbit`, `cluster-scan` or `cluster-bench` | Projectors and overlapping shadow-map transitions |
+| `AURORA_DEMO_BANDS=1\|show\|window\|half` | Distance bands on for the session: a warm, brighter Mid and a dim blue Far, or Mid and Far at half their light (see Details) |
+| `AURORA_DEMO_BANDS_TAB=<0..3>` | The distance tab "Personal lighting" starts on: All, Foreground, Midground, Background ("Show the distances" colours nothing on All) |
+| `AURORA_DEMO_BANDS_RAYS=<-2..2>` | With `AURORA_DEMO_BANDS`: the sun and moon rays' own brightness, in stops (see Details) |
 | `AURORA_DEMO_SKY=<gamma>[,<haze>[,<ambient>[,<probe ambiance>[,<sun colour>]]]]\|midday` | EEP sky with this gamma, classic unless it has a probe ambiance; or the library Midday |
 | `AURORA_DEMO_WATER_EEP=<fresnel offset>,<fresnel scale>,<blur>,<normal scale>[,<fog r,g,b>[,<fog density>]]` | Water of the `AURORA_DEMO_SKY` day with these values, out-of-range ones included |
 | `AURORA_DEMO_SKY_FLAGS=<flags>\|none` | Settings flags of the `AURORA_DEMO_SKY` day (rights of the sky and water snapshots) |
@@ -6143,6 +6256,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_ENV_EDITOR=<mode>` | Sky, water and day cycle editors |
 | `AURORA_DEMO_ENV_KEYS=u\|y\|n\|x\|j[:hdr][:<frame>]` | World › Environment shortcut pressed (Ctrl+Shift + the letter); `hdr`: the presets' skies lit by the reflection probes |
 | `AURORA_DEMO_WEATHER_WINDOW=rain\|snow\|night` | Aurora Weather window open on a weather of its own |
+| `AURORA_DEMO_LOOKS=open\|reference` | The Looks window open; `reference`: with the Calibration Reference on |
 | `AURORA_DEMO_DOF=<f>:<m>[:<largest blur>][:bokeh=<highlights>[,<sides>[,<rim>]]][:debug]` | Depth of field at this aperture and focus distance, with this largest blur and the photo mode's bokeh |
 | `AURORA_DEMO_WINDOW_SIZE_SWITCH=<frame>:<w>x<h>[,…]` | The window resized at these frames (logical pixels) |
 | `AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,…]` | Anti-aliasing (or frame generation) changed at these frames, as Preferences would |
@@ -6176,12 +6290,15 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LIGHT_PILLARS=street\|day\|walk` | A street of lamps under a fixed night or day sky, the light pillars on, a placed camera; `walk`: at night, nothing held (demo only) |
 | `AURORA_FOG=<0..1>\|off` | Fog of this thickness (or none, in a fog demo scene) until the Aurora Weather window is used |
 | `AURORA_FOG_TIER=height\|volumetric\|lights` | How the fog is drawn until the Aurora Weather window is used |
+| `AURORA_FOG_BASE=<metres>\|terrain` | The fog as a flat layer at that altitude, or on the ground, until the Aurora Weather window is used |
 | `AURORA_FOG_COLOUR=sky\|<r>,<g>,<b>` | The fog's colour (the sky's light, or its own in sRGB 0..1) until the Aurora Weather window is used |
 | `AURORA_WEATHER_PRESET=<name>` | An Aurora Weather preset (colour, fall, fog, wind) until the window is used |
 | `AURORA_DEBRIS=<kind>[,stream]` | Aurora Weather's debris (leaves, sand, paper, embers or dust motes) on until the window is used |
 | `AURORA_DEBRIS_PICTURES=<file>[;<file>…]` | Image files as the debris leaves' and paper's pictures until the window is used |
 | `AURORA_DEMO_TUMBLEWEEDS=1` | Aurora Weather's tumbleweeds start in view, 10 m ahead (demo only) |
-| `AURORA_DEMO_FOG=sunset\|neon\|indoor\|underwater\|shelter\|aerial\|ground` | Fog under a fixed sky with props and a placed camera |
+| `AURORA_DEMO_FOG=sunset\|neon\|indoor\|underwater\|shelter\|aerial\|ground\|dark\|lamps` | Fog under a fixed sky with props and a placed camera (`dark`: the night sky alone; `lamps`: a spotlight and an omni lamp at night) |
+| `AURORA_DEMO_FOG_SHADER=<file>` | That file in place of fog.wgsl, to try the fog's lighting without a build |
+| `AURORA_DEMO_FOG_FREE=1` | With `AURORA_DEMO_FOG`: keep the interface and place the camera once, to look around by hand |
 | `AURORA_DEMO_FOG_SWING=<degrees>` | The fog scene's camera swings side to side, through its view at full speed every 100 frames |
 | `AURORA_SUN_RAYS=<0..1>\|off` | The sun's and the moon's shafts at this strength, or none, whatever Preferences say (see Details) |
 
@@ -6202,6 +6319,13 @@ both open states and the selection count. Capture at frame 620.
   soon as the avatar turns back (the trees keep the Second Life viewer's
   thresholds, without that margin); with `AURORA_LOD_FADE=0` they pop at
   once, as in Firestorm.
+- **Fog base (`AURORA_FOG_BASE`)**: the Fog card's Base. With
+  `AURORA_DEMO_FOG=ground`, `AURORA_DEMO_ALTITUDE=2000` and
+  `AURORA_FOG_BASE=<m>` a capture shows the camera inside, over or under a
+  flat layer (the demo raises the terrain too: a platform high over low
+  land is checked on the grid). The card's depth applies, from the saved
+  settings. The shelter map reaches 40 m around the camera and 60 m over
+  and under it: past that a roof or a floor does not keep the fog out.
 - **Light pillars (`AURORA_LIGHT_PILLARS`, `AURORA_DEMO_LIGHT_PILLARS`)**:
   the Light pillars card of the Aurora Weather window, for this viewer only.
   `AURORA_DEMO_LIGHT_PILLARS=street` (demo mode) answers the region's
@@ -6814,6 +6938,17 @@ both open states and the selection count. Capture at frame 620.
   over an animation left on at rate 0 (`demo_sprite.rs`, #6157): one cell
   of the sheet at a time, not the whole sheet (it shows for the few frames
   before the script's first move, as in Firestorm).
+- **`AURORA_DEMO_BANDS=1|show|window|half`**: distance bands with the automatic
+  edges, Mid +0.5 stops and warm, Far -2 stops and blue, the sky with it;
+  `show` also colours Mid amber and Far blue, `window` opens the Distance
+  Bands window at frame 300; `half` gives Mid and Far -1 stop (half their
+  light) untinted instead. With `AURORA_SUN_RAYS`, compare the rays: with
+  the bands on they are drawn from the sky's light without Far's gain, at
+  their own brightness; `AURORA_DEMO_BANDS_RAYS=<-2..2>` sets it in stops
+  (the window's Sun and moon rays slider, 0 by default). Nothing is saved. Local lights keep their brightness. The water
+  surface follows (its own brightness by band stays at 0). Clouds,
+  particles and weather do not follow the bands yet. The exposure meters the picture
+  without the bands, so they do not move it.
 - **`AURORA_DEMO_PROJECTOR=1|point`**: four lights, three of them
   projectors: a white projector facing a wall at 4.5 m, which projects
   the demo image (four colour quarters around a white disc), with
@@ -6865,6 +7000,51 @@ both open states and the selection count. Capture at frame 620.
   at 0.02 on the other, without adding up. `shell`: the layer also shows its
   other faces; the back one, seen from behind, must add nothing (same values
   as with `1`).
+- **`AURORA_DEMO_CONTROL=<file>`** (with `AURORA_DEMO=1`): append one command
+  per line, ended by a newline; answers go to `<file>.out`.
+  `set <dotted.path> <json>` changes a setting by its `settings.json` path
+  (`set draw_distance 96`), cleaned as a loaded file is; `capture <file.png>`
+  takes a picture 30 frames later; `quit` closes the viewer. Nothing is
+  written to `settings.json` while it is on. `look reference on|off` switches
+  the Calibration Reference, `look shared` loads the shared environment over it,
+  `look undo` puts back what the last load replaced (again: forward) and
+  `look apply <name>` loads a saved look. `bands show on|off` sets Show bands (it colours the view only while "Personal lighting" is open and not minimized, on a distance tab: `AURORA_DEMO_BANDS=window` with `AURORA_DEMO_BANDS_TAB=1..3`; the demo's `AURORA_DEMO_BANDS=show` colours without the window), `bands get` answers the distance bands' edges in force, the point count and every raw point of the last reading (`s` sky, `w<m>` water, a bare number a surface; with `distance_bands.from_scene` set). `sky <field> <json>` sets one
+  control of Personal Lighting on the shown sky, which becomes a fixed local
+  one as when that window opens: `ambient`, `sunlight`, `blue_horizon`,
+  `blue_density`, `cloud_color` (`[r,g,b]`), `haze_horizon`, `haze_density`,
+  `cloud_shadow`, `cloud_scale`, `gamma`, `sun_scale`, `star_brightness`,
+  `probe_ambiance` (a number; it ends a classic sky), `sun_azimuth`,
+  `sun_elevation`, `moon_azimuth`, `moon_elevation` (degrees),
+  `glare_sharpness`, `glow_size` (the sliders' values). Beyond that window,
+  `sky` also takes `density_multiplier`, `distance_multiplier`, `max_y`,
+  `moon_brightness`, `moon_scale`, `cloud_variance`, `moisture_level`,
+  `droplet_radius`, `ice_level` (numbers), `cloud_pos_density1`,
+  `cloud_pos_density2` (three numbers) and `cloud_scroll_rate` (`[x,y]`).
+  `water <field> <json>`
+  sets one value of the shown water, which becomes a fixed local one:
+  `fog_color`, `normal_scale` (`[x,y,z]`), `fog_density`,
+  `underwater_fog_mod`, `fresnel_scale`, `fresnel_offset`,
+  `blur_multiplier` (numbers), `wave1`, `wave2` (`[x,y]`, the normal map's
+  scroll; `[0,0]` holds the water still). The normal map has no control.
+  `get <key>` answers `ok <key> <json> <unit>` (`-` for none) with the live
+  value as JSON that `set` takes back: any settings path `set` takes
+  (`get camera.fov` is the setting in radians, not the camera's own view
+  angle, so a zoom does not show), `get sky <field>` and `get water <field>`
+  with the names of the writers, `get camera.position` (`x_m`, `y_m`, `z_m`,
+  metres, the main region's coordinates) and `get camera.orientation`
+  (`yaw_deg` compass degrees, 0 north and 90 east; `pitch_deg` up;
+  `roll_deg` 0). `camera aim yaw_deg=<n> pitch_deg=<n>`, `camera aim by
+  yaw_deg=<n> pitch_deg=<n>`, `camera aim sun|moon` (the body of the sky
+  drawn, above the horizon) and `camera aim point x_m=<n> y_m=<n> z_m=<n>`
+  turn the camera, `camera move x_m=<n> y_m=<n> z_m=<n>` and `camera move by
+  dx_m=<n> dy_m=<n> dz_m=<n>` place it; every number carries its unit in its
+  name, a bare number is an error, nothing is clamped (a pitch beyond
+  89.9 degrees up or down is refused), and the answer repeats
+  the resulting values (`ok camera aim moon yaw_deg=.. pitch_deg=..`). The
+  camera's place is not a setting: it is not written to `settings.json` and
+  no look puts it back (the Reference toggle does not). A scenario that holds
+  the view answers `error camera: camera is held`. A line that is wrong
+  answers `error <line>: <reason>`.
 - **`AURORA_DEMO_SKY_FLAGS=<flags>|none`**: the settings flags of the EEP
   day `AURORA_DEMO_SKY` gives the region (0 by default): 1 no copy, 2 no
   modify, 4 no transfer, 8 no save, added up; `none` leaves the `flags` key
@@ -7307,7 +7487,11 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_TURN=<frames>[,<stop>]` | The projector of `AURORA_DEMO_NEON_ROOM=projector` turned from side to side, a crossing every `frames` frames |
+| `AURORA_DEMO_TREE_LIGHTS=1` | Eight trees full of small lights and two strings of bulbs ahead of our avatar, for the discs of a true lens; in the dark with `AURORA_DEMO_LIGHT_PILLARS=walk` and `AURORA_DEMO_POS=200,90` |
 | `AURORA_DEMO_LAMP_ROWS=1` or `walk` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
+| `AURORA_DEMO_LIGHT_GRID=1` | 64 lamps, 4 columns (white, red, green, blue) by 16 rows 2 m apart, on open ground at night: which lights the light limit keeps |
+| `AURORA_DEMO_LIGHT_AIM=<frame>:<column>,<row>[,<lights>];…` | With the grid, in a capture: focuses the camera on a lamp at each frame, with at most `lights` lamps from then on |
+| `AURORA_DEMO_LIGHT_BY_AIM=0\|1` | With the grid: "Put lights on the camera focus first" for this run, the settings untouched |
 | `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low`, `slats`, `ring`, `back` or `beam` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease; or a ring of lamps about the avatar's blended hair and clothes, or one lamp or projector behind them |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
 | `AURORA_DEMO_SNOW_TRACED=1` | A tilted mirror, a shed and a pale wall on a plate in the lying snow: the snow in a traced reflection and the light it bounces, on and off the screen, and none under a roof |
@@ -8431,6 +8615,19 @@ both open states and the selection count. Capture at frame 620.
   it; with `AURORA_RT_GI=1` the glow on the walls must go with the lamp.
   The viewer smooths an object's movement, so the lamp drawn is about
   two frames behind the place sent.
+- **`AURORA_DEMO_LIGHT_GRID=1`** (`demo_light_grid.rs`): cubes of 0.5 m,
+  80 % transparent, at least 0.2 m above the ground, each a light of 2 m
+  radius (3 m once extended), falloff 0.75, white at intensity 1, red, green
+  and blue at 0.8. Columns run east (0 to 3), rows north (0 to 15), from
+  region position (97, 56); the avatar starts beside the near end. Sun and
+  moon below the horizon, no ambient. In a capture the camera looks down the
+  grid from 20 m before its south end, and `AURORA_DEMO_LIGHT_AIM` moves the
+  focus as an Alt-click does (`AURORA_DEMO_LIGHT_AIM="620:1,8;740:1,8,16"`).
+  Run it with `AURORA_LOCAL_LIGHTS=64` and `AURORA_DEMO_LIGHT_BY_AIM=1`, so
+  that neither depends on the shared settings. With the option on, the lit
+  lamps are one group about the focused lamp whatever the limit; a second
+  group beside the camera is the fault. With a limit of 1 the lamp aimed at is the one lit, whatever its
+  colour.
 - **`AURORA_DEMO_LAMP_TURN=<frames>[,<stop>]`** (with
   `AURORA_DEMO_NEON_ROOM=projector`): the room's projector turned from one
   side of the red wall to the other in `frames` frames (120 if the value is
@@ -9602,6 +9799,9 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_EMOJI_TOGGLE=right-click\|arrow\|off` | What shows and hides the recent emojis' row for the run: a right-click on the emoji button, the arrow, or neither |
 | `AURORA_DEMO_FAVORITE_EMOJIS=<emojis>` | Favourite emojis: first in that row, the picker opening on their tab |
 | `AURORA_DEMO_CHAT_INPUT=1\|long\|ime\|os-ime` | Paragraph drafts, Japanese IME composition in chat inputs, or an empty field for a real input method |
+| `AURORA_DEMO_SCENES=1` | The Scenes window saves, renames and deletes views in demo, then quits |
+| `AURORA_DEMO_SCENES=restore` | A later launch restores the saved "Demo view" from its file from several cameras, then quits |
+| `AURORA_DEMO_SCENES=files` | A later launch hands "Demo view" through a file, loads it twice, restores it, then quits |
 | `AURORA_DEMO_SPELLING=1\|menu\|replace` | Misspelled words underlined in the chat bar and Conversations; their suggestions; auto-replace while typing |
 | `AURORA_DEMO_CONV_EMOJI=1` | Messages of emoji alone in the friend's conversation, drawn large (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_PREVIEWS=1\|states\|videos\|clips\|services\|links\|net` | Picture, GIF and YouTube cards; `clips` shows video files and an animated WebP; `links[:gif\|image\|video]` isolates URL actions; `services[:gyazo,…]` shows service pages and social posts; `net` uses real sites |
@@ -9612,7 +9812,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV_SELECT=all\|part` | Conversations open with its lines selected (Ctrl+A, or across three lines) |
 | `AURORA_DEMO_CONV_MENU=local\|im\|group\|conference` | Right-click menu of a conversation of the list open (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_FRIEND_LOCATION=allowed\|denied\|offline\|altitude\|join-map\|join-contact\|join-fly\|join-fly-blocked\|join-fly-late\|join-fly-custom` | Remote friend's received map rights in contact, conversation and profile actions |
-| `AURORA_DEMO_CONV_POPOUT=1\|option\|nearby\|nearby-out\|dock\|dock-hold` | Detached conversations and title-bar docking (with `AURORA_DEMO_CONV`) |
+| `AURORA_DEMO_CONV_POPOUT=1\|option\|nearby\|nearby-out\|nearby-closed\|dock\|dock-hold` | Detached conversations and title-bar docking (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_REORDER=1\|hold\|out\|nearby` | Drag the first conversation after the next of its category, or hold it over its new place, or drag it (or the nearby chat) out of the window (with `AURORA_DEMO_CONV`) |
 | `AURORA_DEMO_CONV_GIVE=away\|over\|many\|drop\|give` | Inventory carried to the IM shown: drop feedback, give confirmation, or give and its notice (all conversation styles) |
 | `AURORA_DEMO_FLASH=1` | Tess writes every 8 s: her conversation's entry flashes while another is shown |
@@ -12254,7 +12454,7 @@ Viewer's upload window.
   Nearby chat stays open. With `AURORA_DEMO_CALL=p2p`, wait for the call
   to connect, then try Cancel and OK. The transcript rows are greyed in
   the demo (no transcript folder).
-- **`AURORA_DEMO_CONV_POPOUT=1|option|nearby|nearby-out|dock|dock-hold`** (#717, #995, #1026): with an `AURORA_DEMO_CONV`
+- **`AURORA_DEMO_CONV_POPOUT=1|option|nearby|nearby-out|nearby-closed|dock|dock-hold`** (#717, #995, #1026, #6938): with an `AURORA_DEMO_CONV`
   scenario (`aurora`, `aurora:compact`, `bubbles` or `bubbles:legacy`), at
   frame 640: `1` pops the friend's IM (Nova) and the Aurora Builders group
   out into their own windows, at the left of the screen, one above the
@@ -12271,13 +12471,22 @@ Viewer's upload window.
   `dock` uses the real pointer events at frames 700–741 to drag the friend's
   title onto the container; capture frame 780 for the attached result.
   `dock-hold` keeps the button down; capture frame 730 for the target outline.
-  Contacts uses the same title drop; closing Contacts or nearby chat restores
-  its pinned entry without opening the container. The Conversations window shows another conversation and its
+  Contacts uses the same title drop; closing a detached Contacts or nearby
+  chat (its cross or Ctrl+W) only puts its window away: it stays detached,
+  has no entry in Conversations, and opens again in its own window, at its
+  place and size (#6938). The Conversations window shows another conversation and its
   title bar a "Detach" button, including when nearby chat alone is left
   there. `nearby` clears the open IMs and shows nearby chat alone: Detach
   must already be available. `nearby-out` also detaches it: its own window
   stays open, the empty Conversations window closes, and "Attach to
-  Conversations" reopens it on nearby chat. Opening a private conversation
+  Conversations" reopens it on nearby chat. Close the detached window: the
+  chat bar's Conversations button, Communicate › Conversations and Ctrl+H
+  each show it again where it was, never an empty Conversations window
+  (with the Contacts tab shown, Communicate › Conversations opens that
+  tab). `nearby-closed` does it by itself, without the Contacts tab: the
+  window is closed as by its cross at frame 760 and the Conversations
+  button pressed at frame 900 (capture frames 740, 850 and 1000: shown,
+  away, back at the same place). Opening a private conversation
   afterwards must leave nearby chat detached. While the detached nearby
   window is visible, nearby overlay lines stay hidden even with Conversations
   closed or showing an IM (#2546). Hide or minimize the nearby window:
@@ -12513,6 +12722,36 @@ Viewer's upload window.
   On the grid, send the message and a pasted chain of literal shortcodes;
   both should arrive converted. Unknown codes, words, times and URLs
   (including URLs containing emoji) must remain unchanged.
+- **`AURORA_DEMO_SCENES=1`** (`app/scenes.rs`), with `AURORA_DEMO`: the
+  Scenes window opens at frame 600. It saves "Demo view" (with the avatar's
+  place) and a second Scene, renames and deletes the second, has a save
+  refused in mouselook, and saves "Demo view" again so that the replace
+  question shows; the viewer quits at frame 1000. The log gives each saved
+  Scene. Stills: `AURORA_CAPTURE_FRAMES=730,770,880,960,980` (without
+  `AURORA_CAPTURE_EXIT`, so that the quit is the viewer's own).
+- **`AURORA_DEMO_SCENES=restore`** (`app/scenes.rs`), a launch after `=1`
+  with the same demo folder: at frame 760 "Demo view", read from its file, is
+  restored under a draw distance setting of 200 m, which stays. The camera is
+  then turned by hand (900), goes back by Escape (1000) and, restored again, by
+  walking (1240); it is restored from mouselook (1420) and, in photo mode (as
+  the side panel, for this launch), by the free camera (1660), which then flies
+  on and ends (1840), and by the avatar's camera (1960). Then the Director
+  opens over the restored view (2340), Escape resets the view under it (2360)
+  and it closes (2460); it opens again (2490), the Scene is restored under it
+  (2510) and it closes (2630). The viewer quits at 2660. The log gives the
+  file and the view each time: level once the free camera has ended and once
+  the Director has closed after Escape, tilted as the file whenever restored,
+  also once the Director has closed. The camera glides for
+  up to a second: run it with `AURORA_FPS_LIMIT=60` or less. Stills:
+  `AURORA_CAPTURE_FRAMES=750,870,990,1110,1370,1530,1650,1770,2070,2455,2655`. None of
+  the three launches saves settings: their lens, draw distance and photo
+  window end with them.
+- **`AURORA_DEMO_SCENES=files`** (`app/scenes.rs`), a launch after `=1`: the
+  panel that says what a Scene file holds (660 to 760), then "Demo view" saved
+  to a file in the demo's folder, deleted, loaded twice (the second load gets
+  a number) and restored at 1040 under a draw distance setting of 200 m; the
+  viewer quits at 1250. The file dialogs are not opened. Run it with
+  `AURORA_FPS_LIMIT=60` or less. Stills: `AURORA_CAPTURE_FRAMES=730,940,1150`.
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
   `ui/spelling.rs`): `1` puts "Helo, I will teleport to the sandbox with
   my frends" in the chat bar and "Teh avatar is waiting at the landng

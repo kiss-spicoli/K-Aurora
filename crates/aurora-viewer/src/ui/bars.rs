@@ -254,6 +254,8 @@ pub enum BarAction {
     /// World › Environment › Aurora Weather: its window (testers looked
     /// for the weather there, beside Personal lighting).
     AuroraWeather,
+    /// The Looks window.
+    Looks,
     /// World › Teleport history (ToggleTeleportHistory, Alt+H).
     TeleportHistory,
     /// The balance, or Me › Buy L$ (LLStatusBar::onClickBuyCurrency).
@@ -1722,6 +1724,9 @@ pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st
             if menu::command(ui, p, "ui-bars-aurora-weather").item_if("umbrella-filled", aurora_i18n::tr!("ui-bars-aurora-weather"), free) {
                 *action = BarAction::AuroraWeather;
             }
+            if menu::command(ui, p, "looks-menu").item("adjustments-filled", aurora_i18n::tr!("looks-menu")) {
+                *action = BarAction::Looks;
+            }
             // Firestorm's Phototools "New preset" buttons (World.EnvPreset)
             menu::separator(ui, p);
             use crate::world::env_select::SettingsKind;
@@ -1857,6 +1862,10 @@ pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st
         // photo: it was only on the toolbar
         if menu::command(ui, p, "toolbar-command-director").item("movie", aurora_i18n::tr!("toolbar-command-director")) {
             super::widgets::toggle_floater(ui.ctx(), super::director::WINDOW, &mut panels.director);
+        }
+        // Aurora's own: the view saved as a Scene
+        if menu::command(ui, p, "scenes-title").item("camera-filled", aurora_i18n::tr!("scenes-title")) {
+            super::widgets::toggle_floater(ui.ctx(), super::scenes::WINDOW, &mut panels.scenes);
         }
         // Aurora's own: our avatar seen by a camera of its own
         if menu::command(ui, p, "second-camera-title").check(
@@ -2059,7 +2068,7 @@ pub(super) fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st
         {
             *action = BarAction::CheckUpdates;
         }
-        if menu::command(ui, p, "bug-title").item("bug-filled", aurora_i18n::tr!("bug-title")) {
+        if !crate::links::FORK_TEST_BUILD && menu::command(ui, p, "bug-title").item("bug-filled", aurora_i18n::tr!("bug-title")) {
             *action = BarAction::ReportBug;
         }
         if menu::command(ui, p, "report-abuse-title").item("flag-filled", aurora_i18n::tr!("report-abuse-title")) {
@@ -3275,6 +3284,8 @@ pub fn run_command(ctx: &egui::Context, cmd: &str, panels: &mut Panels) -> BarAc
         "minimap" => panels.minimap = !panels.minimap,
         "worldmap" => toggle("worldmap", &mut panels.world_map),
         "regiontracker" => toggle(super::region_tracker::WINDOW, &mut panels.region_tracker),
+        // the distances are part of "Personal lighting"
+        "distance_bands" => super::widgets::toggle_floater_or_front(ctx, "personal_lighting", &mut panels.personal_lighting),
         "places" => toggle("places", &mut panels.places),
         "search" => toggle(super::search::WINDOW, &mut panels.search),
         "areasearch" => toggle(super::area_search::WINDOW, &mut panels.area_search),
@@ -3440,6 +3451,7 @@ fn command_active(cmd: &str, panels: &Panels, flying: bool, seated: bool, mousel
         "group_titles" => panels.group_titles,
         "wearable_favorites" => panels.wearable_favorites,
         "regiontracker" => panels.region_tracker,
+        "distance_bands" => panels.personal_lighting,
         "gridstatus" => panels.grid_status,
         "avatar_align" => panels.avatar_align,
         "webbrowser" => panels.web_browser,

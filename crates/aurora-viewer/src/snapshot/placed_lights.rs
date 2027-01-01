@@ -741,7 +741,7 @@ pub fn harden(projector: &mut Projector) {
     projector.light_radius = 0.0;
 }
 
-/// Whether a frame's light is a studio light's.
+/// Whether a frame's light is a studio light's, whatever its number.
 pub fn is_placed(light: &PointLight) -> bool {
     light.source_id >= SOURCE_ID
 }
@@ -1953,6 +1953,22 @@ mod tests {
         assert!(drawn(&l).is_none());
         (l.on, l.brightness) = (true, 0.0);
         assert!(drawn(&l).is_none(), "black takes no place in the list");
+    }
+
+    /// The numbers of the studio lights go past the first [`MAX`]: every one
+    /// a light can have is known as a studio light's, and none of a prim's is.
+    #[test]
+    fn every_studio_light_is_known_by_its_number() {
+        let mut l = one();
+        for slot in [0, MAX as u8 - 1, MAX as u8, MAX_KEPT as u8, MOST_READ as u8, u8::MAX] {
+            l.slot = slot;
+            assert!(is_placed(&drawn(&l).expect("on")), "{slot}");
+        }
+        let mut other = drawn(&l).expect("on");
+        for id in [1, SOURCE_ID - 1] {
+            other.source_id = id;
+            assert!(!is_placed(&other), "{id}");
+        }
     }
 
     /// Below zero a light takes light away, every colour alike whatever its

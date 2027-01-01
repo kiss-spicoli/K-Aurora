@@ -12,6 +12,10 @@
 //! volume does. The
 //! height fog takes its level under the camera, the volume the whole
 //! square. Nothing while the fog is off.
+//!
+//! A flat layer at a chosen altitude (a platform, a skybox) takes the place
+//! of the smoothed level; the raw heights stay the land's and the water's,
+//! which the volume uses to tell what is under ground.
 
 use super::Scene;
 use crate::world::World;
@@ -31,13 +35,15 @@ const SMOOTH: usize = 4;
 pub struct FogGroundCache {
     ground: FogGround,
     at: Option<Instant>,
+    /// The flat layer's altitude the map was made with.
+    base: Option<f32>,
 }
 
 impl Scene {
     /// The ground the fog pools on around `eye` into the frame's lists while
     /// it is drawn (`on`); none otherwise. `water` is the region's
-    /// water height.
-    pub fn update_fog_ground(&mut self, world: &World, eye: Vec3, water: f32, on: bool) {
+    /// water height, `base` a flat layer's altitude in place of the ground's.
+    pub fn update_fog_ground(&mut self, world: &World, eye: Vec3, water: f32, on: bool, base: Option<f32>) {
         if !on {
             self.fog_ground = FogGroundCache::default();
             self.lists.fog_ground = FogGround::default();
@@ -46,7 +52,7 @@ impl Scene {
         let origin = (eye.truncate() / SNAP).floor() * SNAP - Vec2::splat(EXTENT * 0.5);
         let cache = &mut self.fog_ground;
         let moved = cache.ground.origin != origin.to_array();
-        if moved || cache.at.is_none_or(|t| t.elapsed() >= REFRESH) {
+        if moved || cache.base != base || cache.at.is_none_or(|t| t.elapsed() >= REFRESH) {
             let n = FOG_GROUND_SIZE as usize;
             let cell = EXTENT / FOG_GROUND_SIZE as f32;
             // outside every region: the water's level, as an open sea
@@ -61,8 +67,9 @@ impl Scene {
             cache.ground = FogGround {
                 origin: origin.to_array(),
                 extent: EXTENT,
-                heights: raw.iter().zip(&smooth).map(|(&r, &s)| [r, s]).collect(),
+                heights: raw.iter().zip(&smooth).map(|(&r, &s)| [r, base.unwrap_or(s)]).collect(),
             };
+            cache.base = base;
             cache.at = Some(Instant::now());
         }
         self.lists.fog_ground = cache.ground.clone();

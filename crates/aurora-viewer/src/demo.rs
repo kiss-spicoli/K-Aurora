@@ -46,6 +46,9 @@ pub mod pointing;
 pub mod pose_stand;
 #[path = "demo_poser.rs"]
 pub mod poser;
+/// Trees full of small lights, for a true lens (AURORA_DEMO_TREE_LIGHTS).
+#[path = "demo_tree_lights.rs"]
+pub mod tree_lights;
 #[path = "demo_vehicle.rs"]
 pub mod vehicle;
 
@@ -280,6 +283,10 @@ pub mod legacy_bump;
 /// A Legacy Viewer's lists to import (AURORA_DEMO_LEGACY_LISTS).
 #[path = "demo_legacy_lists.rs"]
 pub mod legacy_lists;
+/// 64 coloured lamps in a grid at night, for the local light limit
+/// (AURORA_DEMO_LIGHT_GRID).
+#[path = "demo_light_grid.rs"]
+pub mod light_grid;
 /// AURORA_DEMO_LIGHT_PILLARS: Aurora Weather's light pillars over a street
 /// under a fixed sky.
 #[path = "demo_light_pillars.rs"]
@@ -491,6 +498,9 @@ pub mod sprite;
 /// The Aurora team's marks on demo residents (AURORA_DEMO_STAFF).
 #[path = "demo_staff.rs"]
 pub mod staff;
+/// The camera held at a place (AURORA_DEMO_VIEW).
+#[path = "demo_still_view.rs"]
+pub mod still_view;
 /// Streaming hitch test: objects and textures arriving in waves
 /// (AURORA_DEMO_STREAM).
 #[path = "demo_stream.rs"]
@@ -1828,7 +1838,7 @@ pub fn bubbles_scenario() -> Option<Bubbles> {
     })
 }
 
-/// `AURORA_DEMO_CONV_POPOUT=1|option|nearby|nearby-out` (with `AURORA_DEMO_CONV=aurora…` or
+/// `AURORA_DEMO_CONV_POPOUT=1|option|nearby|nearby-out|nearby-closed` (with `AURORA_DEMO_CONV=aurora…` or
 /// `bubbles…`): conversations in their own windows (#717).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Popout {
@@ -1840,6 +1850,9 @@ pub enum Popout {
     Nearby,
     /// The same nearby chat detached into its own window.
     NearbyOut,
+    /// That window closed at frame 760, then the Conversations button
+    /// pressed at frame 900 (#6938).
+    NearbyClosed,
 }
 
 pub fn popout_scenario() -> Option<Popout> {
@@ -1847,6 +1860,7 @@ pub fn popout_scenario() -> Option<Popout> {
         "option" => Some(Popout::Option),
         "nearby" => Some(Popout::Nearby),
         "nearby-out" => Some(Popout::NearbyOut),
+        "nearby-closed" => Some(Popout::NearbyClosed),
         "" | "0" => None,
         _ => Some(Popout::Hand),
     }
@@ -5859,6 +5873,11 @@ fn caps() -> std::collections::HashMap<String, String> {
         .chain(region::open_settings_caps())
         .chain(chatlog::service_caps())
         .collect();
+    // AURORA_DEMO_REBAKE=1: a region with IncrementCOFVersion, so a rebake
+    // steps the outfit version and then asks for its bake (both logged)
+    if std::env::var_os("AURORA_DEMO_REBAKE").is_some() {
+        caps.insert("IncrementCOFVersion".to_owned(), "demo://cof-version".to_owned());
+    }
     if crate::world::inventory::demo::big().is_some_and(|big| big.fetch) {
         for (name, url) in [
             ("InventoryAPIv3", "demo://inventory"),
@@ -8240,6 +8259,10 @@ pub fn events() -> Vec<NetEvent> {
     {
         Some(p) if p.len() >= 2 => Vec3::new(p[0], p[1], height(p[0], p[1]).max(20.0) + 1.0),
         _ if dancers => Vec3::new(100.0, 90.0, height(100.0, 90.0).max(20.0) + 1.0),
+        _ if light_grid::enabled() => {
+            let (x, y) = light_grid::start();
+            Vec3::new(x, y, height(x, y).max(20.0) + 1.0)
+        }
         _ => start,
     };
     // AURORA_DEMO_FOOT_TRACES: the avatar starts standing on the
@@ -8494,6 +8517,8 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(soft_shadows::events());
     ev.extend(contact_shadows::events());
     ev.extend(lamp_rows::events());
+    ev.extend(light_grid::events());
+    ev.extend(tree_lights::events());
     ev.extend(reflect_edge::events());
     ev.extend(snow_traced::events());
     ev.extend(thin_shadows::events());
@@ -9946,6 +9971,114 @@ pub const BUSY_HUD_PRIMS: u32 = 250;
 /// linked below it.
 pub const BUSY_SPINNERS: u32 = 60;
 
+/// What our avatar wears for AURORA_DEMO_STROBE: a ponytail, a see-through veil
+/// and a skirt of six panels, all of them flexible, so that they bend another way
+/// in each pose; and a small lamp in its hand.
+pub fn strobe_outfit() -> Vec<NetEvent> {
+    let boxp = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
+    let mut flexp = boxp;
+    flexp.path.curve_type = aurora_prim::params::LL_PCODE_PATH_FLEXIBLE;
+    let mut objects = Vec::new();
+    // (the attachment points: 2 the skull, 10 the pelvis, 6 the right hand)
+    let mut wear = |point: u8, place: (Vec3, Quat, Vec3), color: [f32; 4], volume, glow: bool, extra: ExtraParams| {
+        let id = 88_000 + objects.len() as u32;
+        let (at, turn, size) = place;
+        let mut worn = prim(
+            id,
+            at,
+            turn,
+            size,
+            volume,
+            te(color, 0, glow, if glow { 0.3 } else { 0.0 }),
+            extra,
+            "",
+        );
+        worn.parent_id = 9000;
+        worn.state = point.rotate_right(4);
+        objects.push(worn);
+    };
+    let bends = || ExtraParams {
+        flexible: Some(crate::build::edits::FLEX_DEFAULT),
+        ..Default::default()
+    };
+    let hangs = Quat::from_rotation_y(-1.9);
+    let tail = (Vec3::new(-0.3, 0.0, 0.05), hangs, Vec3::new(0.03, 0.1, 0.55));
+    wear(2, tail, [0.25, 0.1, 0.05, 1.0], flexp, false, bends());
+    let veil = (Vec3::new(-0.3, 0.12, 0.05), hangs, Vec3::new(0.02, 0.12, 0.6));
+    wear(2, veil, [0.9, 0.5, 0.9, 0.45], flexp, false, bends());
+    for panel in 0..6 {
+        let out = Quat::from_rotation_z(panel as f32 * std::f32::consts::TAU / 6.0);
+        let place = (
+            out * Vec3::new(0.27, 0.0, -0.16),
+            out * Quat::from_rotation_y(2.6),
+            Vec3::new(0.01, 0.16, 0.45),
+        );
+        wear(10, place, [0.75, 0.1, 0.2, 1.0], flexp, false, bends());
+    }
+    let light = aurora_prim::extra::LightParams {
+        color: [1.0, 0.75, 0.4, 0.8],
+        radius: 3.0,
+        cutoff: 0.0,
+        falloff: 0.75,
+    };
+    let lamp = ExtraParams {
+        light: Some(light),
+        ..Default::default()
+    };
+    let hand = (Vec3::new(0.0, 0.0, -0.05), Quat::IDENTITY, Vec3::splat(0.07));
+    wear(6, hand, [1.0, 0.8, 0.5, 1.0], boxp, true, lamp);
+    vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
+}
+
+/// Its dance: it turns once while it crosses two metres of the plaza, its arms up
+/// and down, a leg out, in four seconds.
+pub fn strobe_dance() -> aurora_assets::Animation {
+    use aurora_assets::anim::{JointMotion, PosKey, RotKey};
+    const SECONDS: f32 = 4.0;
+    let mut a = idle_animation();
+    a.duration = SECONDS;
+    a.loop_out = SECONDS;
+    let turns = |name: &str, keys: &[Quat]| JointMotion {
+        joint_name: name.into(),
+        priority: 5,
+        rot_keys: keys
+            .iter()
+            .enumerate()
+            .map(|(k, rotation)| RotKey {
+                time: k as f32 * SECONDS / (keys.len() - 1) as f32,
+                rotation: *rotation,
+            })
+            .collect(),
+        pos_keys: Vec::new(),
+    };
+    let about = |axis: Vec3, angles: [f32; 5]| angles.map(|angle| Quat::from_axis_angle(axis, angle));
+    let steps = [(-1.1, 0.0), (-0.55, 0.1), (0.0, 0.0), (0.55, 0.1), (1.1, 0.0)];
+    let around: Vec<Quat> = (0..=8)
+        .map(|k| Quat::from_rotation_z(k as f32 * std::f32::consts::FRAC_PI_4))
+        .collect();
+    a.joints = vec![
+        JointMotion {
+            pos_keys: (0..)
+                .zip(steps)
+                .map(|(k, (y, z))| PosKey {
+                    time: k as f32 * SECONDS / 4.0,
+                    position: Vec3::new(0.0, y, z),
+                })
+                .collect(),
+            ..turns("mPelvis", &around)
+        },
+        turns("mShoulderLeft", &about(Vec3::X, [-1.2, 0.3, 1.0, 0.2, -1.2])),
+        turns("mShoulderRight", &about(Vec3::X, [1.2, -0.3, -1.0, -0.2, 1.2])),
+        turns("mElbowLeft", &about(Vec3::Z, [0.0, -0.8, -0.2, -1.0, 0.0])),
+        turns("mElbowRight", &about(Vec3::Z, [0.0, 0.8, 0.2, 1.0, 0.0])),
+        turns("mHipLeft", &about(Vec3::Y, [0.0, -0.9, 0.0, 0.4, 0.0])),
+        turns("mHipRight", &about(Vec3::Y, [0.0, 0.3, 0.0, -0.9, 0.0])),
+        turns("mKneeRight", &about(Vec3::Y, [0.0, 0.0, 0.0, 0.9, 0.0])),
+        turns("mTorso", &about(Vec3::Y, [0.0, 0.2, -0.15, 0.2, 0.0])),
+    ];
+    a
+}
+
 /// What a busy place has besides worn prims and meshes, for `n` crowd
 /// avatars: on each of them a flexible ribbon and a spinning ornament with
 /// two prims linked below it (the ribbon left to the sync, the ornament
@@ -11244,6 +11377,11 @@ pub fn projector_bench_done() -> bool {
         .is_some_and(|start| start.elapsed().as_secs() >= 50)
 }
 
+/// AURORA_DEMO_FOG_FREE's one placement of the camera (demo_fog.rs).
+pub fn fog_free_view() -> Option<(Vec3, Vec3)> {
+    fog::free_view()
+}
+
 /// Fixed framing of the #1494 offline fixture, or a repeatable camera sweep.
 pub fn projector_camera(frame: u64) -> Option<(Vec3, Vec3)> {
     // (AURORA_DEMO_FOG's camera and AURORA_DEMO_LIGHT_PILLARS's, placed the
@@ -11284,11 +11422,20 @@ pub fn local_texture_mips(id: &Uuid) -> bool {
         || plants::is_texture(id)
         || neon_room::is_normal_map(id)
         || light_texture::is_texture(id)
+        || tree_lights::is_texture(id)
 }
 
 #[cfg(test)]
 mod sun_tests {
     use super::*;
+
+    #[test]
+    fn the_demo_moon_is_a_disc_on_a_clear_ground() {
+        let (px, w, h) = moon_texture();
+        assert_eq!(px.len(), (w * h * 4) as usize);
+        let alpha = |x: u32, y: u32| px[((y * w + x) * 4 + 3) as usize];
+        assert_eq!((alpha(w / 2, h / 2), alpha(0, 0), alpha(w - 1, h - 1)), (255, 0, 0));
+    }
 
     #[test]
     fn demo_sun_is_east_at_azimuth_zero_and_rises_with_elevation() {
@@ -12017,8 +12164,34 @@ fn alpha_panels() -> [(Uuid, Option<Uuid>, &'static str); 6] {
     ]
 }
 
+/// A made-up moon for the offline demo, which cannot fetch the grid's: a pale
+/// disc with a few darker patches on a clear ground. Without it the sky draws
+/// no moon (the sun has a drawn disc to fall back on, the moon has none).
+fn moon_texture() -> (Vec<u8>, u32, u32) {
+    const N: u32 = 128;
+    // patches: centre and radius, in units of the disc's radius
+    const PATCHES: [(f32, f32, f32); 4] = [(-0.35, -0.25, 0.28), (0.2, -0.4, 0.18), (0.3, 0.25, 0.33), (-0.2, 0.45, 0.14)];
+    let mut px = Vec::with_capacity((N * N * 4) as usize);
+    for j in 0..N {
+        for i in 0..N {
+            let (x, y) = ((i as f32 + 0.5) / N as f32 * 2.0 - 1.0, (j as f32 + 0.5) / N as f32 * 2.0 - 1.0);
+            // one texel of soft edge
+            let alpha = ((1.0 - x.hypot(y)) * N as f32 / 2.0).clamp(0.0, 1.0);
+            let dark = PATCHES.iter().any(|&(cx, cy, r)| (x - cx).hypot(y - cy) < r);
+            let shade: u8 = if dark { 180 } else { 240 };
+            px.extend_from_slice(&[shade, shade, shade, (alpha * 255.0) as u8]);
+        }
+    }
+    (px, N, N)
+}
+
 /// Pixels and dimensions of a procedural demo texture (RGBA8).
 pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
+    // the one grid id served here, so only in the demo: on a grid the real
+    // moon is downloaded
+    if *id == crate::world::eep::DEFAULT_MOON_ID && std::env::var_os("AURORA_DEMO").is_some() {
+        return Some(moon_texture());
+    }
     if let Some(texture) = alpha_sort::texture(id) {
         return Some(texture);
     }
@@ -12056,6 +12229,9 @@ pub fn local_texture(id: &Uuid) -> Option<(Vec<u8>, u32, u32)> {
         return Some(pixels);
     }
     if let Some(texture) = light_texture::texture(id) {
+        return Some(texture);
+    }
+    if let Some(texture) = tree_lights::texture(id) {
         return Some(texture);
     }
     let alpha = match *id {

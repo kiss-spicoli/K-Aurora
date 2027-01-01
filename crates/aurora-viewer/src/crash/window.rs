@@ -143,6 +143,10 @@ impl Sending {
                 }
             }
         }
+        // fork test build: the report stays on this PC (links::FORK_TEST_BUILD)
+        if crate::links::FORK_TEST_BUILD {
+            mode = CrashReports::Never;
+        }
         Self {
             mode,
             github,
@@ -744,13 +748,13 @@ mod tests {
         ))
         .unwrap();
         let fresh = Sending::new(&dir, &record);
-        assert_eq!((fresh.sent, fresh.preview), (None, true));
+        // the fork test build never offers to send (links::FORK_TEST_BUILD)
+        let fork = crate::links::FORK_TEST_BUILD;
+        assert_eq!((fresh.sent, fresh.preview), (None, !fork));
         std::fs::write(dir.join("sent.txt"), "812").unwrap();
         let sending = Sending::new(&dir, &record);
-        assert_eq!(
-            (sending.sent, sending.mode, sending.preview),
-            (Some(812), CrashReports::Always, false)
-        );
+        let mode = if fork { CrashReports::Never } else { CrashReports::Always };
+        assert_eq!((sending.sent, sending.mode, sending.preview), (Some(812), mode, false));
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

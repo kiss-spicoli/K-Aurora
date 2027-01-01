@@ -34,6 +34,8 @@ pub mod adapter_choice;
 mod alpha_mask_tests;
 pub mod arena;
 mod aurora_map;
+#[cfg(test)]
+mod band_tests;
 /// How dark it is for what the sky shows at night only (the northern
 /// lights, the light pillars).
 pub use aurora_map::night;
@@ -158,6 +160,9 @@ mod film_readback;
 mod fit_clip;
 mod local_exposure;
 pub use fit_clip::FitClipParams;
+mod depth_grid;
+pub use lens_points::{Opening, joined_by, lens_point, own_blur};
+pub use true_lens::lens_bytes;
 mod fog;
 mod frame_gen;
 mod frame_gen_present;
@@ -183,10 +188,12 @@ pub mod hud;
 mod hud_layer;
 mod label_depth;
 mod lamp_casters;
+mod lens_points;
 pub mod light_list;
 #[cfg(test)]
 mod light_skip_tests;
 pub mod light_tiles;
+mod light_trail;
 pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
@@ -205,6 +212,7 @@ mod packet;
 pub mod panorama;
 mod part_pick;
 mod pick;
+mod picture_sum;
 pub mod pipeline_cache;
 #[cfg(test)]
 mod portal_tests;
@@ -258,6 +266,7 @@ mod staging_bench;
 pub mod stars;
 pub mod start_progress;
 pub mod stereo_view;
+mod strobe;
 mod sun_shafts;
 #[cfg(test)]
 mod terrain_tests;
@@ -268,6 +277,7 @@ pub mod texture_costs;
 pub mod textures;
 pub mod thread_cpu;
 pub mod thumbnail;
+mod true_lens;
 pub mod types;
 mod ui_blur;
 mod ui_frame;
@@ -325,6 +335,7 @@ pub use arena::MeshAlloc;
 pub use bloom::tile_reach as bloom_tile_reach;
 pub use clouds::type_of_shadow as clouds_type_of_shadow;
 pub use contact_shadows::tile_reach as contact_tile_reach;
+pub use depth_grid::{CENTRE_POINTS, DepthGrid};
 pub use dof::tile_reach as dof_tile_reach;
 pub use drawn_pick::{Drawn, DrawnFace, DrawnMode};
 pub use equirect::{Answer as EquirectAnswer, CAPTURE_CAMERAS, CaptureCamera, EquirectJob, pixel_direction};
@@ -867,7 +878,7 @@ mod shader_tests {
             "fs_blend must veil portals with portal=true and ordinary faces with false"
         );
         assert!(
-            object.contains("rain_veiled(apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos), in.world_pos, true)")
+            object.contains("rain_veiled(band_show(band_haze(fogged, in.world_pos, gain, in_water), in.world_pos), in.world_pos, true)")
                 && object.contains("rain_veiled(c.rgb, in.world_pos, false)"),
             "portal and ordinary rain_veiled call sites keep the portal flag"
         );

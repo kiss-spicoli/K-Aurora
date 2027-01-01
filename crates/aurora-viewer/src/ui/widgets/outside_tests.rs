@@ -30,6 +30,9 @@ fn a_window_whose_sizing_is_not_followed_outside_stays_inside() {
     let mut tall = window("e");
     tall.height_only = true;
     assert!(!tall.goes_outside());
+    // unless its body scrolls at any size (Personal lighting)
+    tall.height_rule = 1;
+    assert!(tall.goes_outside());
     // a picture of a kept shape keeps it in its window outside, a compact
     // view is drawn there too, and a window over an overlay of the
     // viewer's is a window of its own there
@@ -311,10 +314,23 @@ fn a_close_asked_of_a_window_left_as_it_is_waits_for_it() {
         frames.run(Vec::new(), |_| {});
         assert!(keep_close_asked(&ctx, window), "one waits: its window outside goes at once");
         assert!(!keep_close_asked(&ctx, egui::Id::unique("another window")));
+        // what is saved meanwhile knows of it, and leaves it waiting
+        assert!(close_waits(&ctx, name) && !close_waits(&ctx, "another window"));
     }
     assert!(!close_asked(&ctx, "another window"));
     show(&mut frames, &mut open);
     assert!(!open, "closed when its code ran again");
+    assert!(!close_waits(&ctx, name));
+    // opened again meanwhile: the close is over, and the window stays
+    open = true;
+    show(&mut frames, &mut open);
+    close_window(&ctx, window);
+    frames.run(Vec::new(), |_| {});
+    assert!(keep_close_asked(&ctx, window));
+    drop_close(&ctx, name);
+    assert!(!close_waits(&ctx, name) && !keep_close_asked(&ctx, window));
+    show(&mut frames, &mut open);
+    assert!(open, "the later opening wins");
     // without it, the request is dropped
     open = true;
     show(&mut frames, &mut open);

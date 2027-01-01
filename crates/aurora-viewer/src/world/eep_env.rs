@@ -266,6 +266,10 @@ struct Outside {
     pending: VecDeque<Pending>,
 }
 
+/// The local environment set aside by a look load, for its undo.
+#[derive(Debug, Clone)]
+pub struct LocalAside(Outside);
+
 /// LOCAL_ENV_STORAGE_FILE of LLEnvironment (in the account folder).
 pub const LOCAL_ENV_FILE: &str = "local_environment_data.bin";
 
@@ -634,6 +638,43 @@ impl EnvSelector {
         // an edited sky without an asset: "Personal lighting" edits it next
         self.photo_yield(SettingsKind::Sky);
         self.apply_sky(LocalOrigin::Personal(rights), sky);
+    }
+
+    /// The sky a saved look kept (only full rights skies are stored), over a
+    /// time of day preset still loading. False: RLVa holds the environment.
+    pub fn apply_look_sky(&mut self, sky: SkyFrame) -> bool {
+        if self.rlva_locked {
+            return false;
+        }
+        self.pending.retain(|p| p.preset == 0);
+        self.apply_local_sky(sky, SourceRights::Flags(0));
+        true
+    }
+
+    /// The local environment as it is, before a look load.
+    pub fn aside(&self) -> LocalAside {
+        LocalAside(self.outside_now())
+    }
+
+    /// Put `aside` back and return what it replaced. Under RLVa nothing
+    /// changes and `aside` is returned.
+    pub fn put_back(&mut self, aside: LocalAside) -> LocalAside {
+        if self.rlva_locked {
+            return aside;
+        }
+        let now = self.aside();
+        let LocalAside(outside) = aside;
+        self.generation += 1;
+        self.local = outside.local.map(|mut l| {
+            l.generation = self.generation;
+            l
+        });
+        self.pending = outside.pending;
+        self.preset_moved |= self.local_preset != outside.preset;
+        self.local_preset = outside.preset;
+        self.note_local_choice();
+        self.drain_pending();
+        now
     }
 
     pub fn apply_local_water(&mut self, water: WaterFrame, rights: SourceRights) {
@@ -1152,6 +1193,16 @@ impl EnvSelector {
         self.drop_preset();
         self.note_local_choice();
         true
+    }
+
+    /// The sky last shown ("Personal lighting" without a local one).
+    pub fn shown_sky(&self) -> SkyFrame {
+        self.shown.map_or_else(SkyFrame::default, |s| s.target_sky)
+    }
+
+    /// The sky shown, with the photo's layer and without the crossfade.
+    pub fn photo_sky(&self) -> SkyFrame {
+        self.shown.map_or_else(SkyFrame::default, |s| s.photo_sky)
     }
 
     /// The local fixed sky, if any ("Personal lighting" shows it).

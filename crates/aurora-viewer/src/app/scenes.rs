@@ -1,0 +1,786 @@
+//! Scenes in the app (`crate::scenes`, K-Aurora#14): what a Scene takes from
+//! the view when it is saved, how a saved one is restored, when either is
+//! refused, and the window's actions.
+
+use super::App;
+use crate::keybinds::Input;
+use crate::scenes::{
+    self, AvatarLocation, CameraLocation, CameraSpecification, FORMAT, Invalid, LocalOnlyContent, Refused, Request, Scene,
+};
+use crate::theme::Palette;
+use crate::ui::scenes::{Action, FileDone};
+use aurora_i18n::tr;
+use glam::Vec3;
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
+
+/// Why no Scene moves the camera now, whichever it is: RLVa holds the view,
+/// or a headset has it. Its views have a rig of their own (`apply_vr_mode`),
+/// and one that jumps or tilts by itself is bad for whoever wears it.
+fn restore_refused(held: bool, headset: Option<crate::camera::VrView>) -> Option<String> {
+    if held {
+        Some(tr!("scenes-restore-held").to_owned())
+    } else if headset.is_some() {
+        Some(tr!("scenes-restore-headset").to_owned())
+    } else {
+        None
+    }
+}
+
+/// The view is the avatar's own. A flight begun in mouselook with the game
+/// controller keeps that mode beneath it, but has a view of its own.
+fn through_the_eyes(camera: &crate::camera::Camera) -> bool {
+    camera.mouselook() && camera.flycam.is_none()
+}
+
+impl App {
+    pub(super) fn scenes_window(&mut self, ctx: &egui::Context, p: &Palette, size: (u32, u32)) {
+        self.scenes_demo(size);
+        self.scene_file_poll();
+        self.scenes_replies();
+        if self.panels.scenes && self.in_world() {
+            let dir = crate::settings::account_dir(&self.world.agent_id).join(scenes::FOLDER);
+            if let Err(e) = self.scene_store.follow(dir) {
+                self.panels.scenes = false;
+                self.scene_message(tr!("scenes-failed", error = e.to_string()));
+                return;
+            }
+        }
+        let mut open = self.panels.scenes && self.in_world();
+        let world = &self.world;
+        let own = self.own_draw_distance();
+        let action = self.scenes_ui.show(ctx, p, &mut open, self.scene_store.entries(), own, &|sim| {
+            world.rlva_hides_region(sim)
+        });
+        if self.in_world() {
+            self.panels.scenes = open;
+        }
+        if let Some(action) = action {
+            self.scenes_action(action, size);
+        }
+    }
+
+    fn scenes_action(&mut self, action: Action, size: (u32, u32)) {
+        if matches!(
+            action,
+            Action::Save { .. } | Action::Restore { .. } | Action::Export { .. } | Action::Import
+        ) {
+            self.scenes_ui.refusal = None;
+        }
+        let request = match action {
+            Action::Save { name } => match self.capture_scene(name, self.scenes_ui.with_avatar, size) {
+                Ok(scene) => Request::Save {
+                    scene: Box::new(scene),
+                    replace: false,
+                },
+                Err(why) => {
+                    log::info!("scenes: not saved: {why}");
+                    // kept in the window too: mouselook starts no toast
+                    self.scenes_ui.refusal = Some(why.clone());
+                    self.scene_message(why);
+                    return;
+                }
+            },
+            Action::Replace(scene) => Request::Save { scene, replace: true },
+            Action::Restore { file } => {
+                if let Err(why) = self.restore_scene(&file) {
+                    log::info!("scenes: not restored: {why}");
+                    self.scenes_ui.refusal = Some(why.clone());
+                    self.scene_message(why);
+                }
+                return;
+            }
+            Action::Rename { file, name } => Request::Rename { file, name },
+            Action::Delete { file } => Request::Delete { file },
+            Action::Export { file, with_avatar } => {
+                match self.scene_file_bytes(&file, with_avatar) {
+                    Ok((name, bytes)) => self.scene_save_dialog(&name, bytes),
+                    Err(why) => {
+                        self.scenes_ui.refusal = Some(why.clone());
+                        self.scene_message(why);
+                    }
+                }
+                return;
+            }
+            Action::Import => {
+                self.scene_open_dialog();
+                return;
+            }
+        };
+        if let Err(e) = self.scene_store.ask(request) {
+            self.scene_message(tr!("scenes-failed", error = e.to_string()));
+        }
+    }
+
+    /// The camera goes to a saved Scene, with its lens, as if moved there by
+    /// hand; the draw distance stays the user's (the window names one that
+    /// differs). Only where the Scene's region is connected: nothing travels
+    /// yet. Err: the notice that says why not.
+    fn restore_scene(&mut self, file: &str) -> Result<(), String> {
+        let scene = self
+            .scene_store
+            .entries()
+            .iter()
+            .find(|e| e.file == file)
+            .map(|e| e.scene.clone())
+            .ok_or_else(|| tr!("scenes-gone").to_owned())?;
+        if let Some(why) = restore_refused(self.world.rlva.camera_view_held(), self.vr_mode) {
+            return Err(why);
+        }
+        let spec = &scene.camera_specification;
+        let at = &spec.camera_location;
+        // the connected regions of that name, each with its grid if known
+        let named: Vec<_> = self
+            .world
+            .regions
+            .values()
+            .filter(|r| r.name.to_lowercase() == at.sim.to_lowercase())
+            .map(|r| {
+                let grid = self.world.grid_of(r.handle);
+                let grid = scenes::grid_id(&self.settings.grid, &self.settings.custom_login_uri, grid.as_deref());
+                (r.handle, r.name.clone(), grid)
+            })
+            .collect();
+        // before anything that would name the region
+        if named.iter().any(|(_, name, _)| self.world.rlva_hides_region(name)) {
+            return Err(tr!("scenes-restore-hidden").to_owned());
+        }
+        let here = named.iter().find(|(_, _, grid)| grid.as_ref() == Some(&at.grid));
+        let Some(offset) = here.and_then(|(handle, ..)| self.world.region_offset(*handle)) else {
+            if named.iter().any(|(_, _, grid)| grid.is_none()) {
+                return Err(tr!("scenes-refused-grid").to_owned());
+            }
+            return Err(tr!("scenes-restore-elsewhere", region = at.sim.as_str()));
+        };
+        let o = spec.camera_orientation;
+        let eye = offset + Vec3::new(at.x as f32, at.y as f32, at.z as f32);
+        let aspect = self.view_aspect();
+        let limits = self.world.rlva.camera_fov_limits(aspect);
+        self.world.rlva.user_chose_camera_view();
+        self.world.rlva.user_chose_fov();
+        self.settings.camera.fov = crate::camera::zoom_lens((spec.camera_field_of_view as f32).to_radians(), Some(1.0), aspect, limits);
+        let mouselook = self.camera.mouselook();
+        self.camera.go_to_view(
+            eye,
+            scenes::forward(o),
+            (o.roll as f32).to_radians(),
+            &mut self.world.agent,
+            &self.settings.camera,
+        );
+        self.director.keep_lens(&mut self.settings);
+        self.band_forget = true;
+        if mouselook {
+            self.set_mouselook_grab(false);
+        }
+        self.preview_at_rest();
+        if !self.demo {
+            self.settings.save();
+        }
+        log::info!("scenes: restored {file}");
+        Ok(())
+    }
+
+    /// The saved Scene in `file` as a file to hand on, and its name. Err: the
+    /// notice that says why not.
+    fn scene_file_bytes(&self, file: &str, with_avatar: bool) -> Result<(String, Vec<u8>), String> {
+        let scene = self
+            .scene_store
+            .entries()
+            .iter()
+            .find(|e| e.file == file)
+            .map(|e| &e.scene)
+            .ok_or_else(|| tr!("scenes-gone").to_owned())?;
+        // the file would tell what is hidden
+        let avatar = scene.local_only_content.me_avatar.as_ref().filter(|_| with_avatar);
+        if self.world.rlva_hides_region(&scene.camera_specification.camera_location.sim)
+            || avatar.is_some_and(|me| self.world.rlva_hides_region(&me.sim))
+        {
+            return Err(tr!("scenes-export-hidden").to_owned());
+        }
+        let bytes = scenes::to_file(scene, with_avatar).map_err(|why| {
+            log::warn!("scenes: {file} cannot be written as a file: {why:?}");
+            match why {
+                Invalid::Name => tr!("scenes-refused-name").to_owned(),
+                _ => tr!("scenes-refused-view").to_owned(),
+            }
+        })?;
+        Ok((scene.name.clone(), bytes))
+    }
+
+    /// Ask where to save the file, and save it there. The system's window
+    /// asks before it replaces one.
+    fn scene_save_dialog(&mut self, name: &str, bytes: Vec<u8>) {
+        let suggested = format!("scene-{}.json", scenes::file_stem(name));
+        self.scene_dialog(move || {
+            FileDone::Saved(
+                rfd::FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .set_file_name(suggested)
+                    .save_file()
+                    .map(|path| crate::atomic_file::write(&path, &bytes)),
+            )
+        });
+    }
+
+    fn scene_open_dialog(&mut self) {
+        self.scene_dialog(|| {
+            FileDone::Picked(
+                rfd::FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .pick_file()
+                    .map(|path| scenes::from_file(&path).map(Box::new)),
+            )
+        });
+    }
+
+    /// A file dialog blocks its thread: not the frame's. One at a time.
+    fn scene_dialog(&mut self, ask: impl FnOnce() -> FileDone + Send + 'static) {
+        if self.scenes_ui.dialog.is_some() {
+            return;
+        }
+        let (tx, rx) = channel();
+        self.scenes_ui.dialog = Some(rx);
+        self.scenes_ui.dialog_account = self.world.agent_id;
+        std::thread::spawn(move || {
+            let _ = tx.send(ask());
+        });
+    }
+
+    fn scene_file_poll(&mut self) {
+        let done = match self.scenes_ui.dialog.as_ref().map(Receiver::try_recv) {
+            None | Some(Err(TryRecvError::Empty)) => return,
+            Some(done) => done.ok(),
+        };
+        self.scenes_ui.dialog = None;
+        match done {
+            None | Some(FileDone::Saved(None) | FileDone::Picked(None)) => {}
+            Some(FileDone::Saved(Some(Ok(())))) => self.scene_message(tr!("scenes-exported").to_owned()),
+            Some(FileDone::Saved(Some(Err(e)))) => self.scene_message(tr!("scenes-failed", error = e.to_string())),
+            // the list is per account: not into the one logged out of
+            Some(FileDone::Picked(Some(_))) if self.scenes_ui.dialog_account != self.world.agent_id => {
+                log::info!("scenes: a file was chosen for another account; not loaded");
+            }
+            Some(FileDone::Picked(Some(read))) => self.scene_take_in(read),
+        }
+    }
+
+    /// Keep what a file held; nothing moves.
+    fn scene_take_in(&mut self, read: Result<Box<Scene>, String>) {
+        match read {
+            Ok(scene) if self.in_world() => {
+                // the window may have been closed since a change of account
+                let dir = crate::settings::account_dir(&self.world.agent_id).join(scenes::FOLDER);
+                if let Err(e) = self.scene_store.follow(dir) {
+                    self.scene_message(tr!("scenes-failed", error = e.to_string()));
+                    return;
+                }
+                if let Err(e) = self.scene_store.ask(Request::Add { scene }) {
+                    self.scene_message(tr!("scenes-failed", error = e.to_string()));
+                }
+            }
+            Ok(_) => log::info!("scenes: a file was chosen after logging out; not loaded"),
+            Err(why) => {
+                log::warn!("scenes: the file is not loaded: {why}");
+                let why = tr!("scenes-not-a-scene").to_owned();
+                self.scenes_ui.refusal = Some(why.clone());
+                self.scene_message(why);
+            }
+        }
+    }
+
+    fn scenes_replies(&mut self) {
+        while let Some(reply) = self.scene_store.poll() {
+            match (reply.request, reply.refused) {
+                (Request::Save { scene, .. }, None) => {
+                    self.scenes_ui.name.clear();
+                    self.scene_message(tr!("scenes-saved", name = scene.name.as_str()));
+                }
+                (Request::Save { scene, .. }, Some(Refused::NameTaken(_))) => self.scenes_ui.replace = Some(scene),
+                (Request::Add { scene }, None) => self.scene_message(tr!("scenes-imported", name = scene.name.as_str())),
+                (request, Some(why)) => {
+                    log::warn!("scenes: {why:?}");
+                    // no list to show: opening the window reads it again
+                    if matches!(request, Request::Load) {
+                        self.panels.scenes = false;
+                    }
+                    let text = match why {
+                        Refused::NameTaken(name) => tr!("scenes-name-taken", name = name),
+                        Refused::Invalid(_) => tr!("scenes-refused-view").to_owned(),
+                        Refused::Gone => tr!("scenes-gone").to_owned(),
+                        Refused::Io(error) => tr!("scenes-failed", error = error),
+                    };
+                    self.scene_message(text);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// The user's own draw distance, not one that stepping or Autotune has
+    /// lowered for the moment.
+    fn own_draw_distance(&self) -> f32 {
+        match (self.settings.draw_stepping, &self.settings.autotune_hold) {
+            (Some(stepping), _) => stepping.user,
+            (None, Some(hold)) => hold.user(&self.settings).draw_distance,
+            (None, None) => self.settings.draw_distance,
+        }
+    }
+
+    /// The view as a Scene. Err: the notice that says why it cannot be saved.
+    fn capture_scene(&self, name: String, with_avatar: bool, (width, height): (u32, u32)) -> Result<Scene, String> {
+        if through_the_eyes(&self.camera) {
+            return Err(tr!("scenes-refused-mouselook").to_owned());
+        }
+        // the view as rendered: every camera mode, roll and shake included
+        let view = self.camera.view().inverse();
+        let eye = view.transform_point3(Vec3::ZERO);
+        let (sim, at, handle) = self
+            .scene_region_at(eye)
+            .ok_or_else(|| tr!("scenes-refused-no-region").to_owned())?;
+        if self.world.rlva_hides_region(&sim) {
+            return Err(tr!("scenes-refused-hidden").to_owned());
+        }
+        let me_avatar = if with_avatar {
+            let (sim, at, _) = self
+                .scene_region_at(self.world.agent.position)
+                .ok_or_else(|| tr!("scenes-refused-no-region").to_owned())?;
+            if self.world.rlva_hides_region(&sim) {
+                return Err(tr!("scenes-refused-hidden").to_owned());
+            }
+            Some(AvatarLocation {
+                sim,
+                x: at.x.into(),
+                y: at.y.into(),
+                z: at.z.into(),
+            })
+        } else {
+            None
+        };
+        let region_grid = self.world.grid_of(handle);
+        let grid = scenes::grid_id(&self.settings.grid, &self.settings.custom_login_uri, region_grid.as_deref())
+            .ok_or_else(|| tr!("scenes-refused-grid").to_owned())?;
+        let scene = Scene {
+            format: FORMAT,
+            name,
+            camera_specification: CameraSpecification {
+                camera_location: CameraLocation {
+                    grid,
+                    sim,
+                    x: at.x.into(),
+                    y: at.y.into(),
+                    z: at.z.into(),
+                },
+                camera_orientation: scenes::orientation(view.transform_vector3(Vec3::NEG_Z), view.transform_vector3(Vec3::Y)),
+                camera_field_of_view: f64::from(self.camera.fov_y.to_degrees()),
+                frustum_aspect_ratio: scenes::aspect(width, height),
+                frustum_draw_distance: f64::from(self.own_draw_distance()),
+            },
+            local_only_content: LocalOnlyContent { me_avatar },
+        };
+        match scene.check() {
+            Ok(()) => Ok(scene),
+            Err(Invalid::Name) => Err(tr!("scenes-refused-name").to_owned()),
+            Err(why) => {
+                log::warn!("scenes: the view cannot be recorded: {why:?}");
+                Err(tr!("scenes-refused-view").to_owned())
+            }
+        }
+    }
+
+    /// The named region under a render-space position, and the position in it.
+    fn scene_region_at(&self, p: Vec3) -> Option<(String, Vec3, aurora_net::RegionHandle)> {
+        self.world.regions.values().find_map(|r| {
+            let local = p - self.world.region_offset(r.handle)?;
+            let inside = local.x >= 0.0 && local.y >= 0.0 && local.x < r.heightmap.size_x as f32 && local.y < r.heightmap.size_y as f32;
+            (inside && !r.name.is_empty()).then(|| (r.name.clone(), local, r.handle))
+        })
+    }
+
+    fn scene_message(&mut self, text: String) {
+        if self.viewfinder_on() {
+            let now = self.egui_ctx.input(|i| i.time);
+            self.snapshots.vf.say(text, true, now);
+        } else {
+            self.world.notify_to_history(tr!("scenes-title").to_string(), text);
+        }
+    }
+
+    /// AURORA_DEMO_SCENES=1: the Scenes window opens and saves the view,
+    /// with the avatar's place, then a second Scene; the second is renamed
+    /// and deleted, a save in mouselook is refused, and the window is left
+    /// showing the first, then the viewer quits. The log gives each Scene as
+    /// the folder holds it.
+    fn scenes_demo(&mut self, size: (u32, u32)) {
+        if !self.demo {
+            return;
+        }
+        let run = std::env::var("AURORA_DEMO_SCENES").unwrap_or_default();
+        if !["1", "restore", "files"].contains(&run.as_str()) {
+            return;
+        }
+        // the lens, the draw distance and the photo window of these runs are
+        // for them alone, however they end
+        self.settings.save_blocked = true;
+        match run.as_str() {
+            "restore" => return self.scenes_restore_demo(size),
+            "files" => return self.scenes_files_demo(size),
+            _ => {}
+        }
+        const KEPT: &str = "Demo view";
+        const PASSING: &str = "Second view";
+        const RENAMED: &str = "Renamed view";
+        let file_of = |app: &App, name: &str| {
+            app.scene_store
+                .entries()
+                .iter()
+                .find(|e| e.scene.name == name)
+                .map(|e| e.file.clone())
+        };
+        let save = |app: &mut App, name: &str| {
+            app.scenes_ui.name = name.to_owned();
+            app.scenes_action(Action::Save { name: name.to_owned() }, size);
+        };
+        match self.frame_count {
+            600 => {
+                crate::ui::widgets::place_floater(
+                    &self.egui_ctx,
+                    crate::ui::scenes::WINDOW,
+                    egui::pos2(340.0, 120.0),
+                    egui::vec2(crate::ui::scenes::WIDTH, 200.0),
+                );
+                self.panels.scenes = true;
+            }
+            // what an earlier run left in the demo's own folder
+            620 => {
+                for file in [KEPT, PASSING, RENAMED]
+                    .iter()
+                    .filter_map(|name| file_of(self, name))
+                    .collect::<Vec<_>>()
+                {
+                    self.scenes_action(Action::Delete { file }, size);
+                }
+            }
+            // a lens and a tilt that are not the defaults, so that the log
+            // and the file can be compared
+            640 => {
+                self.settings.camera.fov = 0.7;
+                self.camera.roll = 10f32.to_radians();
+            }
+            660 => {
+                self.scenes_ui.with_avatar = true;
+                log::info!(
+                    "demo scenes: view eye {:?} fov {:.3} roll {:.3} window {size:?} draw distance {}",
+                    self.camera.view().inverse().transform_point3(Vec3::ZERO),
+                    self.camera.fov_y.to_degrees(),
+                    self.camera.roll.to_degrees(),
+                    self.settings.draw_distance
+                );
+                save(self, KEPT);
+            }
+            700 => save(self, PASSING),
+            740 => match file_of(self, PASSING) {
+                Some(file) => self.scenes_action(
+                    Action::Rename {
+                        file,
+                        name: RENAMED.to_owned(),
+                    },
+                    size,
+                ),
+                None => log::warn!("demo scenes: {PASSING} is missing"),
+            },
+            780 => {
+                self.log_demo_scenes("after rename");
+                match file_of(self, RENAMED) {
+                    Some(file) => self.scenes_action(Action::Delete { file }, size),
+                    None => log::warn!("demo scenes: {RENAMED} is missing"),
+                }
+            }
+            820 => self.toggle_mouselook(),
+            850 => save(self, "Refused view"),
+            860 => self.toggle_mouselook(),
+            // the same name again: the window asks before replacing
+            900 => save(self, KEPT),
+            940 => self.log_demo_scenes("at the end"),
+            // a refusal with the interface in view: its notice unrolls
+            970 => self.scenes_action(
+                Action::Restore {
+                    file: "gone.json".to_owned(),
+                },
+                size,
+            ),
+            1000 => {
+                log::info!("demo scenes: quitting");
+                self.confirm_exit(crate::ui::exit::Action::Quit);
+            }
+            _ => {}
+        }
+    }
+
+    /// AURORA_DEMO_SCENES=restore, a launch after =1: "Demo view" is read
+    /// from its file and restored under another draw distance setting and
+    /// from the front of the avatar; then the camera is turned about it, goes
+    /// back by Escape and by walking, and is moved there from mouselook and in
+    /// the photo mode, on the free camera and off it; last before and while the
+    /// Director is open.
+    fn scenes_restore_demo(&mut self, size: (u32, u32)) {
+        // a setting that differs from the Scene's
+        const OWN: f32 = 200.0;
+        let restore = |app: &mut App| {
+            let found = app.scene_store.entries().iter().find(|e| e.scene.name == "Demo view");
+            match found.map(|e| (e.file.clone(), serde_json::to_string(&e.scene).unwrap_or_default())) {
+                Some((file, json)) => {
+                    log::info!("demo scenes: file {file} {json}");
+                    app.scenes_action(Action::Restore { file }, size);
+                }
+                None => log::warn!("demo scenes: Demo view is missing"),
+            }
+        };
+        // the key as the keyboard gives it, bindings and all
+        let key = |app: &mut App, code: winit::keyboard::KeyCode, down: bool| app.on_input(Input::key(code), down);
+        use winit::keyboard::KeyCode::{ArrowUp, Escape};
+        match self.frame_count {
+            600 => {
+                crate::ui::widgets::place_floater(
+                    &self.egui_ctx,
+                    crate::ui::scenes::WINDOW,
+                    egui::pos2(340.0, 120.0),
+                    egui::vec2(crate::ui::scenes::WIDTH, 200.0),
+                );
+                self.panels.scenes = true;
+            }
+            640 => {
+                self.settings.draw_distance = OWN;
+                // (the full-screen viewfinder hides every window)
+                self.settings.photo_window = crate::settings::PhotoWindowStyle::Panel;
+                // so that restoring moves and turns the camera, not only
+                // its lens
+                self.switch_camera_view(crate::camera::CameraPreset::Front);
+            }
+            760 => {
+                self.log_demo_view("before", size);
+                restore(self);
+            }
+            // (the camera glides there: up to a second)
+            880 => self.log_demo_view("restored", size),
+            900..920 => self.camera.orbit_drag(6.0, 0.0, 1.0, &mut self.world.agent),
+            1000 => {
+                self.log_demo_view("turned by hand", size);
+                key(self, Escape, true);
+                key(self, Escape, false);
+            }
+            1120 => {
+                self.log_demo_view("after Escape", size);
+                restore(self);
+            }
+            1240 => {
+                self.log_demo_view("restored again", size);
+                key(self, ArrowUp, true);
+            }
+            1260 => key(self, ArrowUp, false),
+            1380 => {
+                self.log_demo_view("after walking", size);
+                self.toggle_mouselook();
+            }
+            1420 => {
+                self.log_demo_view("in mouselook", size);
+                restore(self);
+            }
+            1540 => {
+                self.log_demo_view("restored from mouselook", size);
+                self.reset_camera_view();
+                self.panels.snapshot = true;
+                self.snapshots.ui.free.on = true;
+            }
+            // so that restoring moves the free camera
+            1600 => {
+                if let Some(free) = self.camera.free_mut() {
+                    free.position += Vec3::new(3.0, 6.0, 4.0);
+                    free.yaw += 1.5;
+                }
+            }
+            1660 => {
+                self.log_demo_view("photo mode, free", size);
+                restore(self);
+            }
+            1780 => {
+                self.log_demo_view("restored in photo mode", size);
+                key(self, ArrowUp, true);
+            }
+            1800 => key(self, ArrowUp, false),
+            1840 => {
+                self.log_demo_view("free camera flown on", size);
+                self.snapshots.ui.free.on = false;
+            }
+            1960 => {
+                self.log_demo_view("free camera ended", size);
+                restore(self);
+            }
+            2080 => {
+                self.log_demo_view("restored in photo mode, not free", size);
+                self.panels.snapshot = false;
+            }
+            2110 => key(self, Escape, true),
+            2111 => key(self, Escape, false),
+            2220 => {
+                self.log_demo_view("photo mode closed, after Escape", size);
+                restore(self);
+            }
+            // the Director over the tilted Scene, and Escape under it
+            2340 => {
+                self.log_demo_view("restored for the Director", size);
+                self.panels.director = true;
+            }
+            2360 => key(self, Escape, true),
+            2361 => key(self, Escape, false),
+            2460 => {
+                self.log_demo_view("Director open, after Escape", size);
+                self.panels.director = false;
+            }
+            2480 => {
+                self.log_demo_view("Director closed after Escape", size);
+                self.settings.camera.fov = 1.0;
+            }
+            // the Director first, then the Scene
+            2490 => self.panels.director = true,
+            2510 => restore(self),
+            2630 => {
+                self.log_demo_view("restored under the Director", size);
+                self.panels.director = false;
+            }
+            2650 => self.log_demo_view("Director closed after Restore", size),
+            2660 => {
+                log::info!("demo scenes: quitting");
+                self.confirm_exit(crate::ui::exit::Action::Quit);
+            }
+            _ => {}
+        }
+    }
+
+    /// AURORA_DEMO_SCENES=files, a launch after =1: "Demo view" is saved to a
+    /// file without the avatar's place, deleted, loaded back twice (the
+    /// second load gets a number) and restored. The dialogs themselves are
+    /// not opened: the file is one in the demo's own folder.
+    fn scenes_files_demo(&mut self, size: (u32, u32)) {
+        const KEPT: &str = "Demo view";
+        const TAKEN: &str = "Demo view (2)";
+        let path = crate::settings::account_dir(&self.world.agent_id).join("scene-demo-export.json");
+        let file_of = |app: &App, name: &str| {
+            app.scene_store
+                .entries()
+                .iter()
+                .find(|e| e.scene.name == name)
+                .map(|e| e.file.clone())
+        };
+        match self.frame_count {
+            600 => {
+                crate::ui::widgets::place_floater(
+                    &self.egui_ctx,
+                    crate::ui::scenes::WINDOW,
+                    egui::pos2(340.0, 60.0),
+                    egui::vec2(crate::ui::scenes::WIDTH, 200.0),
+                );
+                self.panels.scenes = true;
+            }
+            620 => {
+                if let Some(file) = file_of(self, TAKEN) {
+                    self.scenes_action(Action::Delete { file }, size);
+                }
+            }
+            // the panel that says what the file holds, left for a still
+            660 => self.scenes_ui.exporting = file_of(self, KEPT).map(|file| (file, false)),
+            760 => match file_of(self, KEPT) {
+                Some(file) => {
+                    self.scenes_ui.exporting = None;
+                    match self.scene_file_bytes(&file, false) {
+                        Ok((_, bytes)) => {
+                            log::info!("demo scenes: exported {}", String::from_utf8_lossy(&bytes));
+                            if let Err(e) = crate::atomic_file::write(&path, &bytes) {
+                                log::warn!("demo scenes: not written: {e}");
+                            }
+                        }
+                        Err(why) => log::warn!("demo scenes: not exported: {why}"),
+                    }
+                    self.scenes_action(Action::Delete { file }, size);
+                }
+                None => log::warn!("demo scenes: {KEPT} is missing"),
+            },
+            800 => self.log_demo_scenes("after delete"),
+            820 | 860 => self.scene_take_in(scenes::from_file(&path).map(Box::new)),
+            900 => self.log_demo_scenes("after two loads"),
+            920 => {
+                // another one than the file's, which must not come with it
+                self.settings.draw_distance = 200.0;
+                self.switch_camera_view(crate::camera::CameraPreset::Front);
+            }
+            1040 => match file_of(self, KEPT) {
+                Some(file) => self.scenes_action(Action::Restore { file }, size),
+                None => log::warn!("demo scenes: {KEPT} did not come back"),
+            },
+            1160 => self.log_demo_view("restored from the file", size),
+            1200 => {
+                // the demo's folder as the =1 launch left it
+                if let Some(file) = file_of(self, TAKEN) {
+                    self.scenes_action(Action::Delete { file }, size);
+                }
+                let _ = std::fs::remove_file(&path);
+            }
+            1250 => {
+                log::info!("demo scenes: quitting");
+                self.confirm_exit(crate::ui::exit::Action::Quit);
+            }
+            _ => {}
+        }
+    }
+
+    fn log_demo_view(&self, when: &str, size: (u32, u32)) {
+        let view = self.camera.view().inverse();
+        let eye = view.transform_point3(Vec3::ZERO);
+        let o = scenes::orientation(view.transform_vector3(Vec3::NEG_Z), view.transform_vector3(Vec3::Y));
+        log::info!(
+            "demo scenes: {when}: eye {eye:?} yaw {:.3} pitch {:.3} roll {:.3} fov {:.3} window {size:?} drawn {} setting {} mouselook {} free {} on avatar {}",
+            o.yaw,
+            o.pitch,
+            o.roll,
+            self.camera.fov_y.to_degrees(),
+            self.scene.draw_distance,
+            self.settings.draw_distance,
+            self.camera.mouselook(),
+            self.camera.free().is_some(),
+            self.camera.focus_on_avatar()
+        );
+    }
+
+    fn log_demo_scenes(&self, when: &str) {
+        let entries = self.scene_store.entries();
+        log::info!("demo scenes: {} saved {when}", entries.len());
+        for e in entries {
+            log::info!("demo scenes: {} {}", e.file, serde_json::to_string(&e.scene).unwrap_or_default());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::camera::{Camera, CameraSettings, VrView};
+
+    #[test]
+    fn a_flight_begun_in_mouselook_can_be_saved() {
+        let (mut camera, s) = (Camera::default(), CameraSettings::default());
+        assert!(!through_the_eyes(&camera));
+        camera.toggle_mouselook(&mut Default::default(), &s);
+        assert!(through_the_eyes(&camera));
+        camera.start_flycam(&s, true);
+        assert!(camera.mouselook() && !through_the_eyes(&camera));
+        camera.clear_flycam();
+        assert!(through_the_eyes(&camera));
+    }
+
+    #[test]
+    fn a_scene_is_not_restored_in_a_headset_nor_under_a_held_view() {
+        assert_eq!(restore_refused(false, None), None);
+        for view in [VrView::Avatar, VrView::FirstPerson, VrView::Flycam] {
+            assert_eq!(restore_refused(false, Some(view)).as_deref(), Some(tr!("scenes-restore-headset")));
+        }
+        assert_eq!(restore_refused(true, None).as_deref(), Some(tr!("scenes-restore-held")));
+    }
+}

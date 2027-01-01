@@ -76,6 +76,8 @@ mod hover_height;
 pub mod interface_account;
 pub mod registry;
 pub mod stream_list;
+#[cfg(test)]
+mod taken_out_tests;
 mod test_hold;
 
 /// Where a contact-set marker stands on an avatar (`ui/contact_markers.rs`).
@@ -174,7 +176,8 @@ impl ChatStyle {
 }
 
 /// Nearby chat belongs to the layout, unlike account-specific IM sessions.
-/// Hidden keeps its detached window available to the nearby-chat button.
+/// Hidden: detached, its window closed or put away; each way to the nearby
+/// chat shows that window again.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum NearbyChatWindow {
     #[default]
@@ -2005,6 +2008,27 @@ pub struct Settings {
     /// written in their place.
     #[serde(skip)]
     pub photo_held: Option<crate::snapshot::quality::Held>,
+    /// Sunlight on surfaces, times this (looks; 1: the sky's own).
+    pub sun_gain: f32,
+    /// Ambient light on surfaces (sky and reflection probes), times this
+    /// (looks; 1: the sky's own).
+    pub ambient_gain: f32,
+    /// The looks' reflection gain: the light of the surroundings reflected by
+    /// shiny and metallic surfaces (the sky, the probes, the mirrors). 1 is
+    /// the reference; the ambient gain leaves it alone, it only scales the
+    /// diffuse ambient.
+    pub reflection_gain: f32,
+    /// The Calibration Reference's sky and water are drawn instead of the
+    /// environment's (looks.rs).
+    pub reference_sky: bool,
+    /// The looks the user saved, by name.
+    pub looks: std::collections::BTreeMap<String, crate::looks::SavedLook>,
+    /// The user's look while the Calibration Reference is on; never saved.
+    #[serde(skip)]
+    pub look_held: Option<Box<serde_json::Map<String, serde_json::Value>>>,
+    /// What the last look load replaced, for one undo; never saved.
+    #[serde(skip)]
+    pub look_undo: Option<Box<crate::looks::LookUndo>>,
     /// The ordinary camera preference while the viewfinder uses a temporary
     /// lens. All settings saves must write this preference, not the photo lens.
     #[serde(skip)]
@@ -2169,12 +2193,22 @@ pub struct Settings {
     pub projector_shadows: bool,
     /// Include lights worn by other residents (Preferences › Graphics).
     pub others_attached_lights: bool,
+    /// Keep first the local lights that light the camera's focus point most
+    /// (`Camera::focus_point`, else its look-at point: the avatar by default),
+    /// not those nearest the camera, when more are near than
+    /// `local_light_count` allows (Preferences › Graphics, "Put lights
+    /// on the camera focus first"). Off: the Legacy Viewer's order
+    /// (`scene::lights::select`).
+    pub light_priority_by_aim: bool,
     /// Local lights drawn at most, the nearest in view first (Preferences ›
     /// Graphics, "Maximum nearby lights"; the Legacy Viewer's
     /// RenderLocalLightCount). 0 to the 4096 the renderer holds, where the
     /// Legacy Viewer's slider goes to 8192 with 256 by default. 8 in Potato,
     /// as the Legacy Viewer's Low, and 64 in every other level.
     pub local_light_count: u32,
+    /// Distance bands (`world::distance_bands`): the environment's light by
+    /// distance from the camera. Off by default.
+    pub distance_bands: crate::world::distance_bands::DistanceBands,
     /// Maximum simultaneous projector shadows, independent of local-light count.
     pub projector_shadow_limit: u8,
     /// Screen-space contact shadows of the sun or the moon, beyond the
@@ -2600,6 +2634,7 @@ pub struct Settings {
     /// settings.json was there but could not be read at the start (another
     /// program held it): this session runs on the defaults and never writes
     /// over the player's file, rather than taking it for a first launch.
+    /// Set for a controlled demo run too (`demo_control`).
     #[serde(skip)]
     pub(crate) save_blocked: bool,
     /// The keyboard's defaults were placed for a layout that may only stand
@@ -2621,7 +2656,7 @@ pub(crate) const SCREEN_INDIRECT_INTENSITY: f32 = 1.5;
 /// The default shadow softness, 0.25 (a light about 0.6 degrees across, close
 /// to the real sun (0.53 degrees, a softness of 0.23); 1 is 2.3 degrees), and the range of the slider.
 pub(crate) const SHADOW_SOFTNESS: f32 = 0.25;
-pub(crate) const SHADOW_SOFTNESS_MAX: f32 = 2.0;
+pub(crate) const SHADOW_SOFTNESS_MAX: f32 = 4.0;
 /// The shadows as the Legacy Viewer draws them.
 pub(crate) const SHADOW_INTENSITY: f32 = 1.0;
 
@@ -3530,6 +3565,13 @@ impl Default for Settings {
             world_map_style: WorldMapStyle::Aurora,
             photo_window: PhotoWindowStyle::Aurora,
             photo_held: None,
+            sun_gain: 1.0,
+            ambient_gain: 1.0,
+            reflection_gain: 1.0,
+            reference_sky: false,
+            looks: Default::default(),
+            look_held: None,
+            look_undo: None,
             photo_fov_before: None,
             director_fov_before: None,
             classic_about_land: false,
@@ -3583,6 +3625,8 @@ impl Default for Settings {
             shadow_quality: saved.quality.shadow_quality,
             projector_shadows: saved.quality.projector_shadows,
             others_attached_lights: true,
+            light_priority_by_aim: false,
+            distance_bands: Default::default(),
             local_light_count: saved.quality.local_light_count,
             projector_shadow_limit: saved.quality.projector_shadow_limit,
             contact_shadows: saved.quality.effects.contact_shadows,
@@ -4028,6 +4072,17 @@ impl Settings {
                 saved_window = saved_window_state(&value);
                 // Select before serde fills missing fields: default auto-replies
                 // must use the saved locale too, without replacing custom text.
+                // Distance bands switched off by the version before: its
+                // tuned values are not taken (`take_older`) and the next
+                // save writes the file without them, so it is kept beside
+                if value["distance_bands"]["enabled"] == false {
+                    let copy = path.with_file_name("settings.before-distances.json");
+                    // (never over an earlier copy: an older build saving in
+                    // between would put plain values in place of the good ones)
+                    if !copy.try_exists().unwrap_or(true) {
+                        crate::tolerant::keep_bytes(path, &copy, b.clone());
+                    }
+                }
                 let file = language_file_in(&value);
                 crate::language_file::start(file.as_deref());
                 crate::language_file::select(value["language"].as_str().unwrap_or("default"), file.is_some());
@@ -4190,6 +4245,14 @@ impl Settings {
             .is_some_and(|name| !self.graphics_saved.contains_key(name))
         {
             self.graphics_saved_active = None;
+        }
+        for gain in [&mut self.sun_gain, &mut self.ambient_gain, &mut self.reflection_gain] {
+            let range = crate::looks::GAIN_RANGE;
+            *gain = if gain.is_finite() {
+                gain.clamp(*range.start(), *range.end())
+            } else {
+                1.0
+            };
         }
         for profile in self.world_context_menus.profiles.values_mut() {
             profile.locked = true;
@@ -5015,6 +5078,7 @@ impl Settings {
             save_blocked: old.save_blocked,
             // Named profiles are user content, like separate preset files.
             graphics_saved: old.graphics_saved,
+            looks: old.looks,
             // Reset this avatar's hover and transcript folder options while keeping other accounts.
             hover_height_accounts: old.hover_height_accounts,
             hover_height_account: old.hover_height_account,
@@ -5078,6 +5142,28 @@ impl Settings {
         });
     }
 
+    /// The fields `old` holds that are never saved, onto a copy read back
+    /// from a document (`demo_control`).
+    pub(crate) fn keep_unsaved(&mut self, old: &Settings) {
+        self.debug = old.debug;
+        self.distance_bands.show = old.distance_bands.show;
+        self.hover_height_account = old.hover_height_account;
+        self.draw_stepping = old.draw_stepping;
+        self.autotune_hold = old.autotune_hold;
+        self.autoresponse_account = old.autoresponse_account.clone();
+        self.interface_account = old.interface_account.clone();
+        self.photo_held = old.photo_held.clone();
+        self.photo_fov_before = old.photo_fov_before;
+        self.look_held = old.look_held.clone();
+        self.look_undo = old.look_undo.clone();
+        self.test_hold = old.test_hold.clone();
+        self.chat_log_account = old.chat_log_account.clone();
+        self.newer_file = old.newer_file.clone();
+        self.new_profile = old.new_profile;
+        self.save_blocked = old.save_blocked;
+        self.camera_limits_restored = old.camera_limits_restored;
+    }
+
     /// What is written to the file: the user's own graphics values while
     /// the photo quality raises them, their own settings where a test
     /// variable of this launch holds others, no user name unless remembered.
@@ -5088,6 +5174,9 @@ impl Settings {
     /// `to_saved`, with the demo's scripted cache folder `hold` (`None`: none).
     pub(crate) fn to_saved_holding(&self, hold: Option<&crate::cache_location::ScriptedHold>) -> Settings {
         let mut copy = self.clone();
+        // the Calibration Reference on: what is written is the user's own look,
+        // put back after the holds below (they were taken over the reference)
+        let look_held = copy.look_held.take();
         copy.remember_hover_account();
         copy.shared_autoresponse();
         copy.remember_chat_log_account();
@@ -5101,6 +5190,9 @@ impl Settings {
         copy.test_hold = None;
         if let Some(hold) = &self.test_hold {
             hold.restore(&mut copy);
+        }
+        if let Some(mine) = look_held {
+            crate::looks::write(&mut copy, &mine);
         }
         // of the keys that are saved, so after the holds gave theirs back
         copy.command_search_keys = Some(copy.keybinds.get(crate::keybinds::Action::CommandSearch));
@@ -5161,10 +5253,25 @@ impl Settings {
         }
     }
 
+    /// The draw distance the user chose, whatever a photo's quality, the
+    /// steps after a teleport or Autotune hold the live one at.
+    pub(crate) fn own_draw_distance(&self) -> f32 {
+        let mut distance = self
+            .photo_held
+            .as_ref()
+            .map_or(self.draw_distance, |held| held.user_values(self).0.draw_distance);
+        if let Some(steps) = self.draw_stepping
+            && distance == steps.step
+        {
+            distance = steps.user;
+        }
+        self.autotune_hold.map_or(distance, |hold| hold.own_draw_distance(distance))
+    }
+
     /// The values the viewer holds for a while (a photo's quality, the draw
     /// distance steps, Autotune) given back, and the holds let go of: for a
     /// copy.
-    fn end_passing_holds(&mut self) {
+    pub(crate) fn end_passing_holds(&mut self) {
         if let Some(mut held) = self.photo_held.take() {
             // a setting changed since the last frame is the user's too
             held.sync(self);
@@ -5272,7 +5379,7 @@ impl Settings {
         if self.save_blocked {
             static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
-                log::warn!("settings not saved: settings.json was unreadable at start");
+                log::warn!("settings not saved: settings.json was unreadable at start, or a controlled demo run");
             }
             return None;
         }
@@ -8922,6 +9029,29 @@ mod tests {
             let loaded = loaded.sanitized();
             assert_eq!(loaded.download_connections, DownloadConnections::Custom);
             assert_eq!(loaded.downloads_at_once, kept, "{saved}");
+        }
+    }
+
+    #[test]
+    fn distances_switched_off_before_keep_their_values_in_a_copy() {
+        for enabled in [false, true] {
+            let path = scratch_settings_file();
+            let mut file = serde_json::to_value(Settings::default()).expect("synthetic settings");
+            file["distance_bands"] = serde_json::json!({"enabled": enabled, "far_exposure": -2.0});
+            let bytes = serde_json::to_vec(&file).expect("serialize");
+            std::fs::write(&path, &bytes).expect("write");
+            let _ = Settings::load_from(&path);
+            let copy = path.with_file_name("settings.before-distances.json");
+            assert_eq!(std::fs::read(&copy).ok(), (!enabled).then_some(bytes), "switched on: {enabled}");
+            // an older build saved in between: the first copy stays
+            if !enabled {
+                let first = std::fs::read(&copy).expect("the copy");
+                file["distance_bands"]["far_exposure"] = 0.0.into();
+                std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
+                let _ = Settings::load_from(&path);
+                assert_eq!(std::fs::read(&copy).ok(), Some(first));
+            }
+            let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
         }
     }
 

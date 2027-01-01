@@ -42,6 +42,7 @@ pub(super) enum DockButton {
     Pad,
     FreezeWorld,
     Light,
+    OpenShutter,
     Isolate,
     Looks,
     Presets,
@@ -54,17 +55,18 @@ pub(super) enum DockButton {
 /// Those above the shutter, the first of `DockButton::ALL`: the display and
 /// the panels of the shot. Under it, what the photo shows, the tools of the
 /// scene and the help.
-const ABOVE: usize = 6;
+const ABOVE: usize = 7;
 
 impl DockButton {
     /// In the dock's order.
-    pub const ALL: [DockButton; 13] = [
+    pub const ALL: [DockButton; 14] = [
         DockButton::Menu,
         DockButton::Drawer,
         DockButton::Display,
         DockButton::Pad,
         DockButton::FreezeWorld,
         DockButton::Light,
+        DockButton::OpenShutter,
         DockButton::Isolate,
         DockButton::Looks,
         DockButton::Presets,
@@ -83,6 +85,7 @@ impl DockButton {
             DockButton::Pad => "pad",
             DockButton::FreezeWorld => "freeze-world",
             DockButton::Light => "light",
+            DockButton::OpenShutter => "open-shutter",
             DockButton::Isolate => "isolate",
             DockButton::Looks => "filters",
             DockButton::Presets => "camera-presets",
@@ -102,6 +105,7 @@ impl DockButton {
             DockButton::Pad => tr!("photo-vf-dock-pad"),
             DockButton::FreezeWorld => tr!("photo-freeze-world"),
             DockButton::Light => tr!("photo-section-light"),
+            DockButton::OpenShutter => tr!("photo-open-shutter"),
             DockButton::Isolate => tr!("photo-isolate"),
             DockButton::Looks => tr!("photo-looks"),
             DockButton::Presets => tr!("camera-presets"),
@@ -121,6 +125,7 @@ impl DockButton {
             DockButton::Pad => "device-gamepad-filled",
             DockButton::FreezeWorld => "snowflake",
             DockButton::Light => "sun-filled",
+            DockButton::OpenShutter => "aperture",
             DockButton::Isolate => "user-scan",
             DockButton::Looks => "color-filter",
             DockButton::Presets => "bookmark-filled",
@@ -167,6 +172,7 @@ impl Tools<'_> {
             DockButton::Pad => tr!("photo-vf-pad-toggle-tip"),
             DockButton::FreezeWorld => tr!("photo-freeze-world-tip"),
             DockButton::Light => tr!("photo-vf-light-tip"),
+            DockButton::OpenShutter => tr!("photo-open-shutter-effects-tip"),
             DockButton::Isolate => tr!("photo-isolate-tip"),
             DockButton::Looks => tr!("photo-looks-tip"),
             DockButton::Presets => tr!("camera-presets-tip"),
@@ -185,6 +191,8 @@ fn tool(b: DockButton, inventory: DockTool, edit: DockTool) -> DockTool {
     match b {
         DockButton::Inventory => inventory,
         DockButton::Edit => edit,
+        // (nor is an outfit's square picture painted in)
+        DockButton::OpenShutter if edit == DockTool::Absent => DockTool::Absent,
         _ => DockTool::Closed,
     }
 }
@@ -219,6 +227,7 @@ impl Viewfinder {
         out: &mut Vec<Out>,
     ) {
         let one = self.columns < 2;
+        let (_, gap) = dock_on(screen, &s.viewfinder, tools.inventory, tools.edit);
         let first = egui::Area::new(Id::unique("vf_dock"))
             .order(Order::Foreground)
             .fade_in(false)
@@ -226,7 +235,7 @@ impl Viewfinder {
             .fixed_pos(Pos2::new(screen.right() - 20.0, screen.center().y))
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
-                    ui.spacing_mut().item_spacing.y = DOCK_GAP;
+                    ui.spacing_mut().item_spacing.y = gap;
                     self.dock_buttons(ui, p, &DockButton::ALL[..ABOVE], s, panel, tools, out);
                     ui.add_space(SHUTTER_ROOM);
                     self.shutter_button(ui, p, out);
@@ -251,7 +260,7 @@ impl Viewfinder {
                 .fixed_pos(Pos2::new(screen.right() - 20.0 - SHUTTER_SIDE - DOCK_GAP, top))
                 .show(ctx, |ui| {
                     ui.vertical_centered(|ui| {
-                        ui.spacing_mut().item_spacing.y = DOCK_GAP;
+                        ui.spacing_mut().item_spacing.y = gap;
                         self.dock_scene(ui, p, s, panel, tools, out);
                     });
                 })
@@ -310,6 +319,7 @@ impl Viewfinder {
             DockButton::Pad => s.viewfinder.pad,
             DockButton::FreezeWorld => panel.freeze_world,
             DockButton::Light => self.light,
+            DockButton::OpenShutter => self.open_shutter || panel.exposed().is_some(),
             DockButton::Isolate => self.isolate || tools.isolating,
             DockButton::Looks => self.looks || !s.looks.is_empty(),
             DockButton::Presets => self.presets,
@@ -338,6 +348,12 @@ impl Viewfinder {
             DockButton::Light => {
                 self.light = !self.light;
                 if self.light {
+                    self.only_panel(b, out);
+                }
+            }
+            DockButton::OpenShutter => {
+                self.open_shutter = !self.open_shutter;
+                if self.open_shutter {
                     self.only_panel(b, out);
                 }
             }
@@ -384,6 +400,7 @@ impl Viewfinder {
     fn only_panel(&mut self, kept: DockButton, out: &mut Vec<Out>) {
         self.drawer &= kept == DockButton::Drawer;
         self.light &= kept == DockButton::Light;
+        self.open_shutter &= kept == DockButton::OpenShutter;
         self.looks &= kept == DockButton::Looks;
         self.presets &= kept == DockButton::Presets;
         if self.isolate && kept != DockButton::Isolate {
@@ -508,6 +525,8 @@ enum Face<'a> {
 pub(crate) const DOCK_SIDE: f32 = 44.0;
 /// Between two of the dock's buttons.
 const DOCK_GAP: f32 = 10.0;
+/// The same where that keeps the dock in one column on a short window.
+const DOCK_GAP_CLOSE: f32 = 6.0;
 /// The shutter's button, and the room above and under it.
 pub(super) const SHUTTER_SIDE: f32 = 66.0;
 const SHUTTER_ROOM: f32 = 6.0;
@@ -515,11 +534,15 @@ const SHUTTER_ROOM: f32 = 6.0;
 /// sharp zone's text, at the dock's side.
 const DOCK_CLEAR: f32 = 58.0;
 
-/// The dock's columns, for `buttons` in `room` points of height: a second
-/// one, left of the shutter's, when one is too tall (a 1080p screen at 125 %).
-fn dock_columns(room: f32, buttons: usize) -> usize {
-    let height = buttons as f32 * (DOCK_SIDE + DOCK_GAP) + SHUTTER_SIDE + 2.0 * SHUTTER_ROOM;
-    if height <= room { 1 } else { 2 }
+/// The dock's columns, and the room between two buttons, for `buttons` in
+/// `room` points of height: closer together when one column is too tall, then
+/// a second one, left of the shutter's (a 1080p screen at 125 %).
+fn dock_columns(room: f32, buttons: usize) -> (usize, f32) {
+    let fits = |gap: f32| buttons as f32 * (DOCK_SIDE + gap) + SHUTTER_SIDE + 2.0 * SHUTTER_ROOM <= room;
+    match [DOCK_GAP, DOCK_GAP_CLOSE].into_iter().find(|gap| fits(*gap)) {
+        Some(gap) => (1, gap),
+        None => (2, DOCK_GAP),
+    }
 }
 
 /// The top of the second column of `buttons`: in line with the first one's
@@ -548,10 +571,15 @@ pub(super) fn histogram_place(screen: Rect, columns: usize) -> Rect {
     Rect::from_min_size(Pos2::new(dock_left(screen, columns) - size.x, screen.top() + 52.0), size)
 }
 
-/// The dock's columns on this `screen`: the buttons really shown, and Exit.
-pub(super) fn columns_on(screen: Rect, prefs: &Prefs, inventory: DockTool, edit: DockTool) -> usize {
+/// `dock_columns` on this `screen`: the buttons really shown, and Exit.
+fn dock_on(screen: Rect, prefs: &Prefs, inventory: DockTool, edit: DockTool) -> (usize, f32) {
     let buttons = DockButton::ALL.into_iter().filter(|&b| shown(b, prefs, inventory, edit)).count() + 1;
     dock_columns(screen.height() - 2.0 * DOCK_CLEAR, buttons)
+}
+
+/// The dock's columns on this `screen`.
+pub(super) fn columns_on(screen: Rect, prefs: &Prefs, inventory: DockTool, edit: DockTool) -> usize {
+    dock_on(screen, prefs, inventory, edit).0
 }
 
 /// The room of the windows over the picture (the poser's, the inventory's…):

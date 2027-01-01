@@ -519,7 +519,135 @@ fn partial_outside(ctx: &egui::Context, id: Id) -> bool {
 }
 
 pub(crate) fn edges_for(ctx: &egui::Context, id: Id) -> Edges {
-    if partial_outside(ctx, id) { Edges::OPEN } else { window_edges(ctx) }
+    if arrival_of(ctx, id).is_some_and(|a| a.on) {
+        Edges {
+            left: true,
+            right: true,
+            bottom: true,
+        }
+    } else if partial_outside(ctx, id) {
+        Edges::OPEN
+    } else {
+        window_edges(ctx)
+    }
+}
+
+/// A window arrives: opened by a press, by a preset or at a start, or the
+/// viewer changed size around one that was whole in it. One whose place
+/// lies whole in the viewer, or has none yet, is stopped by every edge
+/// until its size has settled, so it stands wholly in the viewer if it
+/// fits. One whose place cannot be used (`in_reach`) is brought in the same
+/// way. One the user put partly outside, still usable there, is left there.
+#[derive(Clone, Copy)]
+struct Arrival {
+    /// The frame the window was last open in.
+    seen: u64,
+    on: bool,
+    /// Its recorded place was not whole in its viewer: the anchor is made
+    /// anew from where it comes to stand.
+    repair: bool,
+    /// Its size the frame before, `ZERO` before it is measured.
+    size: Vec2,
+}
+
+fn arrival_id(id: Id) -> Id {
+    id.with("arrival")
+}
+
+fn arrival_of(ctx: &egui::Context, id: Id) -> Option<Arrival> {
+    ctx.data(|d| d.get_temp::<Arrival>(arrival_id(id)))
+}
+
+fn root_frame(ctx: &egui::Context) -> u64 {
+    ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT)
+}
+
+/// Window `id`, `width` wide, is about to be shown: ask before its `slot`.
+pub(crate) fn arrival(ctx: &egui::Context, id: Id, width: f32) {
+    let frame = root_frame(ctx);
+    let screen = ctx.content_rect();
+    let room = move_area(ctx);
+    if !usable(screen) {
+        // a minimized viewer closes no window
+        arrival_held(ctx, id);
+        return;
+    }
+    let recorded = windows(ctx, |w| w.placed.get(&id.value()).copied());
+    // (shown right before frames that no window's code ran, and they end
+    // here: it was there all along, `arrivals_held`)
+    let held = ctx.data(|d| d.get_temp::<(u64, u64)>(held_id()));
+    let stayed = |a: &Arrival| frame <= a.seen + 1 || held.is_some_and(|(from, to)| a.seen + 1 >= from && frame <= to + 1);
+    let mut now = match arrival_of(ctx, id).filter(stayed) {
+        None => {
+            // where it would stand: by its record, else where egui kept it
+            // (under an id every build shares)
+            let place = match recorded {
+                Some(p) if p.screen == screen && p.room == Some(room) => Some(p.rect),
+                Some(p) => Some(p.anchor.map_or(p.rect, |anchor| {
+                    Rect::from_min_size(anchor.position(room, p.rect.size()), p.rect.size())
+                })),
+                None => egui::AreaState::load(ctx, id).map(|state| {
+                    let size = state.size.unwrap_or(egui::vec2(width, TITLE_BAR_H));
+                    Rect::from_min_size(state.left_top_pos(), size)
+                }),
+            };
+            let whole = place.is_none_or(|rect| room.expand(0.5).contains_rect(rect));
+            let lost = place.is_some_and(|rect| !in_reach(room, rect));
+            Arrival {
+                seen: frame,
+                on: whole || lost,
+                repair: lost,
+                size: Vec2::ZERO,
+            }
+        }
+        Some(a) => a,
+    };
+    let moved = recorded.is_some_and(|p| p.screen != screen || p.room != Some(room));
+    let was_whole = recorded.is_some_and(|p| p.room.unwrap_or(p.screen).expand(0.5).contains_rect(p.rect));
+    if !now.on && moved && was_whole {
+        now.on = true;
+        now.repair = false;
+        now.size = Vec2::ZERO;
+    }
+    now.seen = frame;
+    ctx.data_mut(|d| d.insert_temp(arrival_id(id), now));
+}
+
+/// Can a window at `rect` be used in `room`: its close button (the right
+/// end of its title bar) and at least half of the bar in it.
+fn in_reach(room: Rect, rect: Rect) -> bool {
+    let room = room.expand(0.5);
+    let bar = Rect::from_min_size(rect.min, egui::vec2(rect.width(), TITLE_BAR_H.min(rect.height())));
+    let close = Rect::from_min_max(egui::pos2(bar.right() - bar.height(), bar.top()), bar.max);
+    room.contains_rect(close) && room.intersect(bar).width() >= bar.width() * 0.5
+}
+
+/// Window `id` is open but not drawn this frame: it does not arrive again
+/// when it is.
+pub(crate) fn arrival_held(ctx: &egui::Context, id: Id) {
+    if let Some(mut now) = arrival_of(ctx, id) {
+        now.seen = root_frame(ctx);
+        ctx.data_mut(|d| d.insert_temp(arrival_id(id), now));
+    }
+}
+
+fn held_id() -> Id {
+    Id::unique("window_arrivals_held")
+}
+
+/// No window's code runs this frame ("UI off" and the like).
+pub(crate) fn arrivals_held(ctx: &egui::Context) {
+    let frame = root_frame(ctx);
+    let from = match ctx.data(|d| d.get_temp::<(u64, u64)>(held_id())) {
+        Some((from, to)) if frame <= to + 1 => from,
+        _ => frame,
+    };
+    ctx.data_mut(|d| d.insert_temp(held_id(), (from, frame)));
+}
+
+/// Window `id` is closed: its next opening is an arrival.
+pub(crate) fn departed(ctx: &egui::Context, id: Id) {
+    ctx.data_mut(|d| d.remove::<Arrival>(arrival_id(id)));
 }
 
 /// The rect a window of `size` is kept in (`egui::Window::constrain_to`):
@@ -964,6 +1092,14 @@ impl Slot {
         let screen = ctx.content_rect();
         let room = move_area(ctx);
         let partial_outside = partial_outside(ctx, self.id);
+        let arriving = arrival_of(ctx, self.id).filter(|a| a.on);
+        let repair = self.sized && arriving.is_some_and(|a| a.repair);
+        if let Some(mut now) = arriving {
+            let dragged = ctx.dragged_id() == Some(self.id.with("move"));
+            now.on = !(dragged || self.sized && now.size == rect.size());
+            now.size = if self.sized { rect.size() } else { Vec2::ZERO };
+            ctx.data_mut(|d| d.insert_temp(arrival_id(self.id), now));
+        }
         windows(ctx, |w| {
             let key = self.id.value();
             let recorded = w.placed.get(&key).copied();
@@ -977,6 +1113,7 @@ impl Slot {
                 _ => rect,
             };
             let anchor = recorded
+                .filter(|_| !repair)
                 .and_then(|old| {
                     old.anchor.map(|anchor| {
                         // Content growth and collapse change the window's own
@@ -1091,6 +1228,9 @@ pub(crate) fn resizing(ctx: &egui::Context, p: &Palette, id: Id, rect: Rect, edg
     }
     rect
 }
+
+#[cfg(test)]
+mod arrival_tests;
 
 #[cfg(test)]
 mod tests {

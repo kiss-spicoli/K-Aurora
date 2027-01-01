@@ -3,8 +3,9 @@
 //!
 //! They shine while the viewfinder, their own window or the Avatar Studio is
 //! open: closing them puts them out, opening them again brings them back, and
-//! the logout ends them. Those that are kept on shine at any time, and are
-//! back after the next login (`snapshot::kept_lights`).
+//! the logout ends them. Those that are kept on shine at any time, except
+//! under the Calibration Reference, and are back after the next login
+//! (`snapshot::kept_lights`).
 //! RLVa's @setenv and @setsphere put them all out: they own the scene's
 //! light, and a lamp of one's own would light an imposed darkness.
 //! "Only studio lights" holds in the photo mode and the Avatar Studio, no
@@ -91,6 +92,13 @@ fn shine(open: bool, directed: bool, track: bool) -> Shine {
     }
 }
 
+/// The Calibration Reference shows the world without one's own lights: where
+/// those kept on would shine alone ([`Shine::Kept`]), none does. No light is
+/// changed, so they are back as it is switched off.
+fn under_reference(shine: Shine, reference: bool) -> Option<Shine> {
+    (!(reference && shine == Shine::Kept)).then_some(shine)
+}
+
 /// Whether the lights of the Director's track are the ones that shine: the
 /// Director is `open`, its track `has_lights`, and nothing keeps the track from
 /// the view (`restricted`). What is seen then is the film, at rest too. Not
@@ -133,7 +141,8 @@ impl App {
             return None;
         }
         let open = self.placed_staged() || self.panels.studio_lights;
-        Some(shine(open, self.placed_directed(), self.track_lights_on()))
+        let lit = shine(open, self.placed_directed(), self.track_lights_on());
+        under_reference(lit, crate::looks::reference_on(&self.settings))
     }
 
     /// The lights of the Director's track are the ones that shine, unless RLVa
@@ -296,7 +305,7 @@ impl App {
     /// of a group), else our avatar's head, else what the camera looks at.
     /// Outside the photo mode nothing is in focus: what the camera was turned
     /// to in the world (Alt and a click), else our avatar's head.
-    fn placed_subject(&self) -> Vec3 {
+    pub(super) fn placed_subject(&self) -> Vec3 {
         let now = Instant::now();
         let stage = self.studio_view(1.0);
         let head = || {
@@ -569,6 +578,7 @@ impl App {
         let beams = lights.iter().filter(|l| l.light.projector.is_some()).count();
         // (a light kept on in the world asks for no more than Preferences give)
         self.snapshots.ui.light.placed_spots = if self.placed_staged() { beams as u8 } else { 0 };
+        self.snapshots.ui.light.painted_torches = self.painting_torches();
         // (the Avatar Studio draws no probe: none holds the light of its
         // stage, and those of the world wait for it to close)
         if self.avatar_studio.active {
@@ -994,6 +1004,26 @@ mod tests {
         for (open, directed) in [(false, false), (false, true), (true, true)] {
             assert_eq!(shine(open, directed, false), Shine::Kept, "open {open}, directed {directed}");
         }
+    }
+
+    /// Under the Calibration Reference the lights kept on are out in the world
+    /// and in a film, and back when it is switched off. Where one works with
+    /// them (photo mode, the Studio, their window), and under a track with
+    /// lights of its own, nothing changes.
+    #[test]
+    fn the_calibration_reference_puts_the_lights_kept_on_out() {
+        let mut settings = crate::settings::Settings::default();
+        let lit = |settings: &crate::settings::Settings, open, directed, track| {
+            under_reference(shine(open, directed, track), crate::looks::reference_on(settings))
+        };
+        assert_eq!(lit(&settings, false, false, false), Some(Shine::Kept));
+        crate::looks::set_reference(&mut settings, true);
+        assert_eq!(lit(&settings, false, false, false), None, "in the world");
+        assert_eq!(lit(&settings, true, true, false), None, "in a film");
+        assert_eq!(lit(&settings, true, false, false), Some(Shine::All));
+        assert_eq!(lit(&settings, false, false, true), Some(Shine::Track));
+        crate::looks::set_reference(&mut settings, false);
+        assert_eq!(lit(&settings, false, false, false), Some(Shine::Kept), "given back");
     }
 
     /// The table "What is seen" of the design (AV-5522).

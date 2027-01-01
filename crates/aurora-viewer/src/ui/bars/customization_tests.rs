@@ -627,7 +627,9 @@ fn menu_search_keywords_name_main_menu_commands() {
         .filter_map(|line| line.split(" = ").next())
         .collect();
     assert!(keys.len() > 50, "{}", keys.len());
-    let unknown: Vec<&&str> = keys.iter().filter(|key| !leaves.contains(**key)).collect();
+    // (a test build of a fork has no "Report a bug", which writes to Aurora)
+    let left_out = |key: &str| crate::links::FORK_TEST_BUILD && key == "bug-title";
+    let unknown: Vec<&&str> = keys.iter().filter(|key| !leaves.contains(**key) && !left_out(key)).collect();
     assert!(unknown.is_empty(), "keywords for no main menu command: {unknown:?}");
 }
 

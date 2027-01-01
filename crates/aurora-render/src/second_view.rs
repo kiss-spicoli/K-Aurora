@@ -276,7 +276,14 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
     params.photo_job = None;
     params.film_job = None;
     params.film_dt = None;
+    // (the window's picture is the one that is painted in)
+    params.sum = None;
+    params.strobe = None;
+    params.lens = None;
+    params.trails = Default::default();
     params.part_pick = None;
+    // the bands' distances are found from the window's own picture
+    params.depth_grid = 0;
     // focused for the window's camera
     params.dof = None;
     // (the window's alone: another copy of its pictures is not worth it)

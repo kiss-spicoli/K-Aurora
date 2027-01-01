@@ -85,7 +85,10 @@ fn fs_ssr(in: SsrOut) -> @location(0) vec4<f32> {
     let held = metal_left_of(g.w);
     let k = reflection_weight(p, n, v, r, roughness, held.x, hit.a);
     // premultiplied: mix the reflection over the lit color
-    return vec4<f32>(hit.rgb * (k * held.y), k);
+    // the reflection gain scales what is added; below 1 it lessens the share
+    // taken from the face too, or the hit left a dark shape on it
+    let gain = frame.sky_horizon.w;
+    return vec4<f32>(hit.rgb * (gain * k * held.y), k * min(gain, 1.0));
 }
 
 // The share of a mirror ray's reflection a surface of this roughness
@@ -182,7 +185,7 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     let spec_ao = specular_occlusion(in.clip.xy, r, rough, screen_ao(in.clip.xy));
     // (the sky's, darkened where the traced probes do not see the sky, as
     // `shade_pbr` darkens it)
-    var env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))), hemi, rough) * (1.0 - 0.75 * rough) * screen_sky(in.clip.xy);
+    var env = mix(sky_color(vec3<f32>(r.x, r.y, max(r.z, -0.2))) * band_sky_reflected(p), hemi, rough) * (1.0 - 0.75 * rough) * screen_sky(in.clip.xy);
     if (probes_on()) {
         let s = sample_probes(probe_point(p, n), in.clip.xy, r, rough * probe_max_lod());
         if (s.w > 0.0) {
@@ -192,9 +195,12 @@ fn fs_ssr_rt(in: SsrOut) -> @location(0) vec4<f32> {
     // (the air between: what `apply_fog` lets through of a colour)
     let in_water = water_fogs_source(p);
     let through = apply_fog_known(vec3<f32>(1.0), p, in_water) - apply_fog_known(vec3<f32>(0.0), p, in_water);
-    let given = env * share * spec_ao * through;
+    // (and the band the shading gave the pixel: `lit` has it, the traced
+    // reflection has the bands of what it shows, rt_reflect.wgsl `hit_band`)
+    // both with the reflection gain the shading gave its own
+    let given = env * share * spec_ao * through * band_gain(p) * frame.sky_horizon.w;
     let lit = textureSampleLevel(scene_tex, lin_clamp, uv, 0.0).rgb;
-    let brought = (sharp.rgb * k_sharp + gloss.rgb * k_gloss) * share * through * ssr_w;
+    let brought = (sharp.rgb * k_sharp + gloss.rgb * k_gloss) * share * through * ssr_w * frame.sky_horizon.w;
     // the lit colour less the reflection it had, and the traced one
     return traced_over(lit, given, brought, traced * ssr_w, held.y);
 }

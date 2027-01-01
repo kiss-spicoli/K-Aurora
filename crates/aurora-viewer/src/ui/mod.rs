@@ -77,6 +77,7 @@ pub mod director_look;
 pub mod director_output;
 pub mod director_ruler;
 pub mod display_name;
+pub mod distance_bands;
 pub mod emoji;
 pub mod env_day_editor;
 pub mod env_editor;
@@ -116,6 +117,7 @@ pub mod loading;
 pub mod login;
 pub mod lookat_targets;
 pub mod looks_editor;
+pub mod looks_window;
 pub mod map_surveys;
 pub mod map_tiles;
 pub mod marketplace;
@@ -168,6 +170,7 @@ pub mod report_abuse;
 pub(crate) mod resource_drop;
 pub mod rlva;
 pub mod rlva_selftest;
+pub mod scenes;
 pub mod script_queue;
 pub mod scripts;
 pub mod scroll_area;
@@ -249,6 +252,9 @@ pub struct Panels {
     pub time_of_day: u8,
     /// The environment selector (Firestorm's quick preferences lists).
     pub environment: bool,
+    /// The Looks window (looks_window.rs).
+    pub looks: bool,
+    pub looks_state: looks_window::State,
     /// "Personal lighting" (LLFloaterEnvironmentAdjust).
     pub personal_lighting: bool,
     pub inventory: bool,
@@ -341,6 +347,8 @@ pub struct Panels {
     /// button (LLFloaterPreferenceViewAdvanced); not kept across sessions,
     /// like the Legacy Viewer's.
     pub camera_position: bool,
+    /// The Scenes window (`ui::scenes`).
+    pub scenes: bool,
     /// Navigation bar location being edited (text) and "just opened" (select all).
     pub nav_edit: Option<String>,
     pub nav_edit_new: bool,
@@ -366,6 +374,7 @@ impl Panels {
             perf: settings.show_perf,
             debug_settings: false,
             camera_position: false,
+            scenes: false,
             dev_toolbox: false,
             sim_console: false,
             group_titles: false,
@@ -383,6 +392,8 @@ impl Panels {
             settings: false,
             time_of_day: settings.time_of_day,
             environment: false,
+            looks: false,
+            looks_state: Default::default(),
             personal_lighting: false,
             inventory: settings.show_inventory,
             inventory_dual: settings.inventory.dual_panel,
@@ -395,11 +406,10 @@ impl Panels {
             ao_mini: false,
             people_tab: settings.people_tab.min(1),
             // FSFloaterContacts::onOpen: torn off, Contacts is its own window
-            // (ContactsTornOff). Closing that window puts the flag back to
-            // false (contacts.rs), so the flag alone says the window was
-            // open: keeping it while always starting closed left a torn-off
-            // Contacts with no way back to its tab.
-            contacts: settings.contacts.torn_off,
+            // (ContactsTornOff). Closing that window keeps the flag: whether
+            // it was open at the end of the session is kept apart
+            // (`window_closed`).
+            contacts: settings.contacts.window_at_start(),
             about_land: false,
             region_estate: false,
             about_land_classic: settings.classic_about_land,
@@ -540,6 +550,26 @@ mod tests {
         settings.contacts.torn_off = true;
         let panels = Panels::from_settings(&settings);
         assert!(panels.contacts, "the torn-off Contacts window is open");
+        // closed at the last exit, it stays closed, still torn off (#6938)
+        let restart = |settings: &Settings| -> Settings {
+            let saved = serde_json::to_string(settings).expect("settings");
+            serde_json::from_str(&saved).expect("the settings read back")
+        };
+        settings.contacts.remember_window(false);
+        settings = restart(&settings);
+        assert!(settings.contacts.torn_off && !Panels::from_settings(&settings).contacts);
+        // opened again
+        settings.contacts.remember_window(true);
+        settings = restart(&settings);
+        assert!(settings.contacts.torn_off && Panels::from_settings(&settings).contacts);
+        // docked, then detached: nothing is left of an earlier close
+        settings.contacts.remember_window(false);
+        settings.contacts.torn_off = false;
+        settings.contacts.remember_window(false);
+        assert!(!settings.contacts.window_closed);
+        // a file from before that state: its window opens, as it did
+        let old: Settings = serde_json::from_str(r#"{"contacts": {"torn_off": true}}"#).expect("an older file");
+        assert!(old.contacts.torn_off && Panels::from_settings(&old).contacts);
         settings.contacts.torn_off = false;
         assert!(!Panels::from_settings(&settings).contacts);
     }

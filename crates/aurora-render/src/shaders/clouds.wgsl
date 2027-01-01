@@ -30,6 +30,7 @@ struct U {
     misc: vec4u,           // frame, steps, light steps, history valid
     gen: vec4u,            // x: z of the first noise layer of this frame's slice; a still: yz: its first pixel in the whole image, w: sub-samples
     planet: vec4f,         // x: the planet's radius (km), y: the camera's height above the sea (km), z: 1 = the world is drawn curved (curvature.rs)
+    band: vec4f,           // rgb: the distance bands' Far gain on the clouds' light (1 = off), w: 1 = Show bands
 }
 
 @group(0) @binding(0) var<uniform> u: U;
@@ -658,7 +659,15 @@ fn vs_clouds(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4f {
 fn clouds_pixel(pos: vec4f) -> vec4f {
     let s = read_samples(pos.xy / vec2f(u.sizes.xy));
     // A texel with no sample lies under an object, drawn over this later.
-    return select(vec4f(0.0, 0.0, 0.0, 1.0), s, has_sample(s));
+    if !has_sample(s) { return vec4f(0.0, 0.0, 0.0, 1.0); }
+    // The distance bands: clouds are Far, as the sky behind them. Their own
+    // light only, the transmittance stays. Show bands mixes in Far's colour
+    // as common.wgsl `band_shown` does on the sky.
+    var l = s.rgb * u.band.rgb;
+    if u.band.w > 0.5 {
+        l = mix(l, vec3f(0.03, 0.21, 1.0) * (1.0 - s.a), 0.4);
+    }
+    return vec4f(l, s.a);
 }
 
 @fragment
