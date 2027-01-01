@@ -1018,6 +1018,20 @@ fn band_gain(world_pos: vec3<f32>) -> vec3<f32> {
     return mix(mix(frame.band_near.rgb, frame.band_mid.rgb, w.x), frame.band_far.rgb, w.y);
 }
 
+// A flat avatar's picture keeps, texel by texel, what share of the light is
+// the local lights', so that its card can leave that share while the distance
+// dims the rest (object.wgsl `impostor_sample`). The view that takes such a
+// picture says so (`frame.band_light[1].w`, ImpostorCapture.shares); 0 in
+// every other view. Brightness, not hue: a card has one number a texel.
+var<private> picture_share: f32 = 0.0;
+
+fn picture_lamp_share(col: vec3<f32>, lamps: vec3<f32>) {
+    picture_share = 0.0;
+    if (frame.band_light[1].w < 0.5) { return; }
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    picture_share = clamp(dot(lamps, luma) / max(dot(col, luma), 1e-6), 0.0, 1.0);
+}
+
 // All of `col` takes the band but `lamps`, the local lights' share of it.
 fn band_split(col: vec3<f32>, lamps: vec3<f32>, gain: vec3<f32>) -> vec3<f32> {
     if (!bands_on()) { return col; }

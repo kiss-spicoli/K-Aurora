@@ -17,8 +17,8 @@
 //! near, at once when the view turns or the avatar moves).
 
 use aurora_render::{
-    IMPOSTOR_CAPTURES, IMPOSTOR_FULLBRIGHT, IMPOSTOR_MAX_TILES, IMPOSTOR_PENDING, IMPOSTOR_TILE, IMPOSTOR_TILES, ImpostorCapture,
-    ImpostorSprite,
+    IMPOSTOR_CAPTURES, IMPOSTOR_FULLBRIGHT, IMPOSTOR_MAX_TILES, IMPOSTOR_PENDING, IMPOSTOR_SHARES, IMPOSTOR_TILE, IMPOSTOR_TILES,
+    IMPOSTOR_USE_SHARES, ImpostorCapture, ImpostorSprite,
 };
 use glam::Vec3;
 use std::collections::{HashMap, HashSet};
@@ -195,6 +195,9 @@ struct State {
     /// The picture shows the silhouette (`Far::silhouette` when taken).
     silhouette: bool,
     seen: Instant,
+    /// Its picture keeps the local lights' share of each texel
+    /// (`ImpostorCapture::shares`).
+    holds_shares: bool,
 }
 
 #[derive(Default)]
@@ -204,9 +207,20 @@ pub struct Impostors {
     capacity: u32,
     /// Wearer of the object on which the camera is focused.
     pub(super) focus: Option<usize>,
+    /// The pictures taken from now on keep the local lights' share
+    /// (`ImpostorCapture::shares`): the distances are in use.
+    keep_shares: bool,
 }
 
 impl Scene {
+    /// Whether flat avatars' pictures keep the local lights' share, from this
+    /// frame on (`DistanceBands::pictures_keep_shares`). A picture is taken
+    /// anew within a second at most (`period`); until then its card dims it
+    /// whole where it holds no share of the lamps.
+    pub fn distance_pictures(&mut self, keep_shares: bool) {
+        self.impostors.keep_shares = keep_shares;
+    }
+
     /// The same restrictions apply to granting a full slot and to
     /// selecting a resident by clicking their picture with the camera.
     pub(super) fn ready_for_focus(&self, idx: usize) -> bool {
@@ -385,6 +399,7 @@ impl Impostors {
                         card: None,
                         silhouette: a.silhouette,
                         seen: now,
+                        holds_shares: false,
                     },
                 );
             }
@@ -418,6 +433,7 @@ impl Impostors {
             captures: Vec::new(),
             sprites: Vec::new(),
         };
+        let shares = self.keep_shares;
         for (_, idx) in wanted.into_iter().take(IMPOSTOR_CAPTURES) {
             let Some(a) = avatars.iter().find(|a| a.idx == idx) else {
                 continue;
@@ -433,6 +449,7 @@ impl Impostors {
             let eye_c = center - dir * (HALF + 1.0);
             s.taken = Some((now, dir, center));
             s.silhouette = a.silhouette;
+            s.holds_shares = shares;
             plan.capture.insert(idx, plan.captures.len());
             plan.captures.push(ImpostorCapture {
                 tile: s.tile,
@@ -443,6 +460,7 @@ impl Impostors {
                 at: center,
                 opaque: Vec::new(),
                 blend: Vec::new(),
+                shares,
             });
         }
         // A card for every visible impostor, even before its first capture
@@ -470,7 +488,8 @@ impl Impostors {
                 record: a.record,
                 center: a.center.to_array(),
                 tile: s.map_or(IMPOSTOR_PENDING | IMPOSTOR_FULLBRIGHT, |s| {
-                    s.tile | if s.silhouette { IMPOSTOR_FULLBRIGHT } else { 0 }
+                    let shares = if s.holds_shares { IMPOSTOR_SHARES | IMPOSTOR_USE_SHARES } else { 0 };
+                    s.tile | shares | if s.silhouette { IMPOSTOR_FULLBRIGHT } else { 0 }
                 }),
                 right: (right * HALF).to_array(),
                 up: (up * HALF).to_array(),
@@ -771,6 +790,26 @@ mod tests {
     }
 
     #[test]
+    fn pictures_keep_the_lamps_share_from_the_time_the_distances_are_in_use() {
+        const KEPT: u32 = IMPOSTOR_SHARES | IMPOSTOR_USE_SHARES;
+        let mut imp = Impostors::default();
+        let t0 = Instant::now();
+        // (a second and more between the frames: every picture is due again)
+        let flags = |imp: &mut Impostors, second: u64| {
+            let plan = imp.plan(&[far(1, false)], Vec3::ZERO, t0 + Duration::from_secs(2 * second));
+            assert_eq!(plan.captures.len(), 1);
+            let kept = plan.captures[0].shares;
+            // (the card of this frame is drawn with the picture of this frame)
+            (kept, plan.sprites[0].tile & KEPT)
+        };
+        assert_eq!(flags(&mut imp, 0), (false, 0));
+        imp.keep_shares = true;
+        assert_eq!(flags(&mut imp, 1), (true, KEPT));
+        imp.keep_shares = false;
+        assert_eq!(flags(&mut imp, 2), (false, 0));
+    }
+
+    #[test]
     fn the_focus_pick_follows_the_visible_wearer_across_reordering_and_tile_reuse() {
         let mut imp = Impostors::default();
         let now = Instant::now();
@@ -967,6 +1006,7 @@ mod tests {
             at: Vec3::ZERO,
             opaque: Vec::new(),
             blend: Vec::new(),
+            shares: false,
         }
     }
 

@@ -28,8 +28,10 @@ fn run_in(source: &str, functions: &[&str], cases: &[String]) -> Option<Vec<[f32
     let count = cases.len();
     let source = format!(
         "struct Frame {{ band_origin: vec4<f32>, band_edges: vec4<f32>, band_near: vec4<f32>,
-            band_mid: vec4<f32>, band_far: vec4<f32>, band_water: vec4<f32> }}
+            band_mid: vec4<f32>, band_far: vec4<f32>, band_water: vec4<f32>,
+            band_light: array<vec4<f32>, 12> }}
         var<private> frame: Frame;
+        var<private> picture_share: f32;
         var<private> band_less: f32 = 0.0;
         const FOLD_NO_BANDS: bool = false;
         @group(0) @binding(0) var<storage, read_write> results: array<vec4<f32>>;
@@ -460,11 +462,248 @@ fn the_haze_takes_the_distance_and_the_surface_its_share() {
         "band_take((rec.flags.x & FLAG_SKINNED) != 0u || (rec.identity.x & RECORD_WORN) != 0u);",
         "let far_gain = band_gain(in.world_pos);\n    let gain = band_own(far_gain);",
         "band_haze(apply_fog_known(col, in.world_pos, in_water), in.world_pos, far_gain, in_water);",
-        "band_take(true);\n    let gain = band_gain(in.world_pos);\n    col *= band_own(gain);",
+        "band_take(true);\n    let gain = band_gain(in.world_pos);\n    col = band_split(col, lamps, band_own(gain));",
     ] {
         assert!(object.contains(line), "object.wgsl: {line}");
     }
     let common = crate::common_wgsl();
     assert!(common.contains("const RECORD_WORN: u32 = 0x80000000u;"));
     assert_eq!(crate::DrawRecord::WORN, 1 << 31);
+}
+
+// What a flat avatar's picture keeps of each texel: the local lights' share of
+// its brightness, only in a view that asks for it.
+#[test]
+fn a_picture_keeps_the_local_lights_share_of_its_brightness_gpu() {
+    let case = |on: u32, col: &str, lamps: &str| {
+        format!(
+            "frame.band_light[1].w = {on}.0; picture_lamp_share(vec3<f32>({col}), vec3<f32>({lamps})); \
+             out = vec3<f32>(picture_share);"
+        )
+    };
+    let Some(got) = run(
+        &["picture_lamp_share"],
+        &[
+            case(1, "0.8", "0.2"),
+            case(1, "1.0", "1.0, 0.0, 0.0"),
+            case(0, "0.8", "0.2"),
+            case(1, "0.0", "0.0"),
+            case(1, "0.5", "0.75"),
+        ],
+    ) else {
+        return;
+    };
+    near(got[0], [0.25; 3], "a quarter of a neutral texel");
+    near(got[1], [0.2126; 3], "by brightness, not by channel");
+    near(got[2], [0.0; 3], "no share kept outside such a picture");
+    near(got[3], [0.0; 3], "a black texel");
+    near(got[4], [1.0; 3], "never more than all of it");
+}
+
+/// `x` as a half float; exact for the short fractions a test writes.
+fn half(x: f32) -> u16 {
+    if x == 0.0 {
+        return 0;
+    }
+    let bits = x.to_bits();
+    let exponent = ((bits >> 23) & 0xff) + 15 - 127;
+    (((bits >> 16) & 0x8000) | (exponent << 10) | ((bits >> 13) & 0x3ff)) as u16
+}
+
+/// object.wgsl's `impostor_sample` on a picture of 16 texels a side (two a
+/// tile) whose first tile is `texels`, asked at `asks` (position in texels,
+/// card flags): what it returns and the lamps' light it sets aside, for each.
+/// `None` without a card.
+fn sample_cards(texels: [[f32; 4]; 4], asks: &[([f32; 2], u32)]) -> Option<Vec<([f32; 4], [f32; 4])>> {
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let constants: String = object
+        .lines()
+        .filter(|line| line.starts_with("const IMPOSTOR_"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let calls: String = asks
+        .iter()
+        .enumerate()
+        .map(|(i, ([x, y], flags))| {
+            format!(
+                "{{ impostor_lamps = vec3<f32>(0.0); \
+                 let t = impostor_sample(SpriteOut(vec2<f32>({x:?}, {y:?}) / 16.0, {flags}u)); \
+                 results[{}u] = t; results[{}u] = vec4<f32>(impostor_lamps, 0.0); }}\n",
+                2 * i,
+                2 * i + 1
+            )
+        })
+        .collect();
+    let source = format!(
+        "struct SpriteOut {{ uv: vec2<f32>, tile: u32 }}
+        {constants}
+        const impostor_tiles_per_row: f32 = 8.0;
+        @group(0) @binding(0) var<storage, read_write> results: array<vec4<f32>>;
+        @group(0) @binding(1) var impostor_atlas: texture_2d_array<f32>;
+        @group(0) @binding(2) var impostor_sampler: sampler;
+        var<private> impostor_lamps: vec3<f32>;
+        {}
+        @compute @workgroup_size(1)
+        fn cases() {{ {calls} }}",
+        function(&object, "impostor_sample")
+    );
+
+    let _gpu = crate::test_gpu::lock();
+    let instance = wgpu::Instance::default();
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("card sample test"),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+        label: Some("card sample test"),
+        layout: None,
+        module: &module,
+        entry_point: Some("cases"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let extent = wgpu::Extent3d {
+        width: 16,
+        height: 16,
+        depth_or_array_layers: 1,
+    };
+    let atlas = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("card sample picture"),
+        size: extent,
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba16Float,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+        view_formats: &[],
+    });
+    let mut halves = vec![[0u16; 4]; 16 * 16];
+    for (i, texel) in texels.iter().enumerate() {
+        halves[(i / 2) * 16 + i % 2] = texel.map(half);
+    }
+    queue.write_texture(
+        atlas.as_image_copy(),
+        bytemuck::cast_slice(&halves),
+        wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(16 * 8),
+            rows_per_image: None,
+        },
+        extent,
+    );
+    let view = atlas.create_view(&wgpu::TextureViewDescriptor {
+        dimension: Some(wgpu::TextureViewDimension::D2Array),
+        ..Default::default()
+    });
+    let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+        mag_filter: wgpu::FilterMode::Linear,
+        min_filter: wgpu::FilterMode::Linear,
+        ..Default::default()
+    });
+    let size = (asks.len() * 32) as u64;
+    let buffer = |usage| {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size,
+            usage,
+            mapped_at_creation: false,
+        })
+    };
+    let results = buffer(wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+    let readback = buffer(wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST);
+    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: None,
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: results.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: wgpu::BindingResource::Sampler(&sampler),
+            },
+        ],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(&pipeline);
+        pass.set_bind_group(0, &group, &[]);
+        pass.dispatch_workgroups(1, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&results, 0, &readback, 0, size);
+    queue.submit([encoder.finish()]);
+    readback.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    let bytes = readback.slice(..).get_mapped_range().expect("mapped");
+    let values = bytemuck::cast_slice::<u8, [f32; 4]>(&bytes);
+    Some(values.chunks_exact(2).map(|pair| (pair[0], pair[1])).collect())
+}
+
+// A card reads coverage and the local lights' light apart from a picture whose
+// alpha is their sum, and its outline is the one of a picture without shares.
+#[test]
+fn a_card_reads_coverage_and_the_lamps_share_apart_gpu() {
+    // solid with half its light from lamps, beside an empty texel; under
+    // them solid with none, beside another empty one
+    let texels = [
+        [0.5, 0.25, 0.125, 1.5],
+        [0.0, 0.0, 0.0, 0.0],
+        [0.5, 0.25, 0.125, 1.0],
+        [0.0, 0.0, 0.0, 0.0],
+    ];
+    let shares = crate::IMPOSTOR_SHARES | crate::IMPOSTOR_USE_SHARES;
+    let (solid, edge, between) = ([0.5, 0.5], [1.0, 0.5], [0.5, 1.0]);
+    let Some(got) = sample_cards(
+        texels,
+        &[(solid, shares), (edge, shares), (between, shares), (edge, 0), (between, 0)],
+    ) else {
+        return;
+    };
+    let close = |got: [f32; 4], want: [f32; 4], what: &str| {
+        for k in 0..4 {
+            assert!((got[k] - want[k]).abs() < 0.01, "{what}: {got:?}, not {want:?}");
+        }
+    };
+    close(
+        got[0].0,
+        [0.5, 0.25, 0.125, 1.0],
+        "a solid texel is covered once, not one and a half times",
+    );
+    close(got[0].1, [0.25, 0.125, 0.0625, 0.0], "half its light is the lamps'");
+    close(got[1].0, [0.25, 0.125, 0.0625, 0.5], "half covered at the outline");
+    close(got[1].1, [0.125, 0.0625, 0.03125, 0.0], "and half of the lamps' light");
+    close(got[2].0, [0.5, 0.25, 0.125, 1.0], "between two solid texels");
+    close(got[2].1, [0.125, 0.0625, 0.03125, 0.0], "a quarter of it the lamps'");
+    // a card without the flag is filtered as it always was, and sets no lamps
+    // aside: the same picture read wrongly would be too covered
+    close(got[3].0, [0.25, 0.125, 0.0625, 0.75], "the raw alpha");
+    close(got[4].0, [0.5, 0.25, 0.125, 1.25], "the raw alpha of two solid texels");
+    assert_eq!(got[3].1, [0.0; 4]);
+}
+
+// The card's flags and its tile share one number, on both sides alike.
+#[test]
+fn the_cards_flags_are_the_shaders_and_leave_the_tile_alone() {
+    let object = include_str!("shaders/object.wgsl");
+    for (name, value) in [
+        ("IMPOSTOR_FULLBRIGHT", crate::IMPOSTOR_FULLBRIGHT),
+        ("IMPOSTOR_PENDING", crate::IMPOSTOR_PENDING),
+        ("IMPOSTOR_SHARES", crate::IMPOSTOR_SHARES),
+        ("IMPOSTOR_USE_SHARES", crate::IMPOSTOR_USE_SHARES),
+        ("IMPOSTOR_TILE_MASK", crate::IMPOSTOR_TILE_MASK),
+    ] {
+        let line = format!("const {name}: u32 = {value:#010x}u;");
+        assert!(object.contains(&line), "object.wgsl: {line}");
+    }
+    let flags = crate::IMPOSTOR_FULLBRIGHT | crate::IMPOSTOR_PENDING | crate::IMPOSTOR_SHARES | crate::IMPOSTOR_USE_SHARES;
+    assert_eq!(flags & crate::IMPOSTOR_TILE_MASK, 0);
+    assert!(crate::IMPOSTOR_MAX_TILES <= crate::IMPOSTOR_TILE_MASK);
 }

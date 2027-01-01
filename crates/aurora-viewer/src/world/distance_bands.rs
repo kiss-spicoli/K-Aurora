@@ -246,6 +246,20 @@ impl DistanceBands {
         self.frame(draw_distance, found)
     }
 
+    /// Whether the picture of a flat avatar is to keep the local lights'
+    /// share (`ImpostorCapture::shares`): the distances dim or light
+    /// something, in a picture or on its card. `held` as in [`Self::drawn`].
+    pub fn pictures_keep_shares(mut self, held: bool) -> bool {
+        // (neither a picture nor its card has a part of these)
+        self.show = false;
+        self.water = 0.0;
+        self.rays_exposure = 0.0;
+        for own in &mut self.own {
+            own.water = None;
+        }
+        !held && self.active()
+    }
+
     /// What the frame draws: None while nothing differs by distance.
     pub fn frame(&self, draw_distance: f32, found: Option<(f32, f32)>) -> Option<FrameBands> {
         if !self.active() {
@@ -513,6 +527,31 @@ mod tests {
         bands.own[FAR].exposure = Some(-1.0);
         assert!(bands.as_drawn(false).frame(256.0, None).is_some_and(|f| !f.show));
         assert!(bands.show, "the switch stays as it was set");
+    }
+
+    #[test]
+    fn only_what_dims_or_lights_an_avatar_makes_its_picture_keep_the_lamps_share() {
+        let keeps = |change: &dyn Fn(&mut DistanceBands)| {
+            let mut bands = DistanceBands::default();
+            change(&mut bands);
+            bands.pictures_keep_shares(false)
+        };
+        // nothing by distance, or only what no picture has a part in
+        assert!(!keeps(&|_| {}));
+        assert!(!keeps(&|b| b.show = true));
+        assert!(!keeps(&|b| b.water = 1.0));
+        assert!(!keeps(&|b| b.rays_exposure = 1.0));
+        assert!(!keeps(&|b| b.avatars = 0.5));
+        assert!(keeps(&|b| b.exposure = -2.0));
+        assert!(keeps(&|b| b.own[FAR].tint = Some([1.0, 0.5, 1.0])));
+        assert!(keeps(&|b| b.own[MID].ambient = Some([0.5; 3])));
+        assert!(keeps(&|b| b.own[MID].sunlight = Some([0.5; 3])));
+        // held by @setenv: none of it
+        let held = DistanceBands {
+            exposure: -2.0,
+            ..DistanceBands::default()
+        };
+        assert!(!held.pictures_keep_shares(true));
     }
 
     #[test]
