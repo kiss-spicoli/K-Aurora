@@ -8175,6 +8175,12 @@ pub fn events() -> Vec<NetEvent> {
         object.position = Vec3::new(cx, cy, g(cx, cy) - 0.5);
         object.rotation = Quat::IDENTITY;
     }
+    // AURORA_DEMO_LINEUP: of the plaza only its floor, so that nothing
+    // stands before the line-up and no lamp of the plaza tints it
+    if lineup() {
+        objs.retain(|o| o.local_id == 100);
+        overrides.clear();
+    }
     ev.push(NetEvent::ObjectUpdates {
         handle: HANDLE,
         objects: objs,
@@ -8279,6 +8285,11 @@ pub fn events() -> Vec<NetEvent> {
     } else {
         (start, Vec3::new(0.8, 0.4, 0.0))
     };
+    // AURORA_DEMO_LINEUP: our avatar alone, behind the eye; the second
+    // resident would stand before the line-up
+    if lineup() {
+        avatars.retain(|o| o.local_id == 9000);
+    }
     ev.push(NetEvent::ObjectUpdates {
         handle: HANDLE,
         objects: avatars,
@@ -10398,11 +10409,22 @@ pub fn lineup() -> bool {
     *ON.get_or_init(|| std::env::var_os("AURORA_DEMO_LINEUP").is_some())
 }
 
-/// The line-up's camera: eye and focus.
+/// The line-up's camera: eye and focus. AURORA_DEMO_LINEUP="x,y,h,f" stands
+/// the eye at (x, y), `h` m over the floor, and aims it 12 m ahead at `f` m
+/// over the floor; the line-up moves with the eye.
 pub fn lineup_view() -> (Vec3, Vec3) {
-    let (x, y) = (128.5, 130.0);
-    let eye = Vec3::new(x, y, floor_at(x, y) + 2.2);
-    (eye, Vec3::new(x + 12.0, y, floor_at(x + 12.0, y) + 0.9))
+    let asked: Vec<f32> = std::env::var("AURORA_DEMO_LINEUP")
+        .unwrap_or_default()
+        .split(',')
+        .filter_map(|v| v.trim().parse().ok())
+        .collect();
+    // (the focus low enough for the feet at 6 m to clear the toolbar)
+    let (x, y, height, focus) = match asked[..] {
+        [x, y, height, focus] => (x, y, height, focus),
+        _ => (128.5, 130.0, 2.2, 0.45),
+    };
+    let eye = Vec3::new(x, y, floor_at(x, y) + height);
+    (eye, Vec3::new(x + 12.0, y, floor_at(x + 12.0, y) + focus))
 }
 
 /// Where the line-up's `k`-th stands, turned to the eye, and what it wears.
