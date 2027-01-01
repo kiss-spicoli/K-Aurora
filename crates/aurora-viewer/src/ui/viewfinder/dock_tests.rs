@@ -85,12 +85,12 @@ fn the_dock_folds_in_two_when_the_window_is_too_short() {
 #[test]
 fn the_dock_folds_by_the_buttons_shown_and_the_windows_follow() {
     let on = |prefs: &Prefs| columns_on(screen(864.0), prefs, DockTool::Closed, DockTool::Closed);
-    let two = hiding(&[DockButton::Pad, DockButton::Poser]);
-    assert_eq!(on(&hiding(&[DockButton::Pad])), 2);
-    assert_eq!(on(&two), 1);
+    let one = hiding(&[DockButton::Pad]);
+    assert_eq!(on(&Prefs::default()), 2);
+    assert_eq!(on(&one), 1);
     let right = |prefs: &Prefs| windows_room(screen(864.0), prefs, DockTool::Closed, DockTool::Closed).right();
     assert_eq!(right(&Prefs::default()), 1451.0);
-    assert_eq!(right(&two), 1516.0);
+    assert_eq!(right(&one), 1516.0);
 }
 
 #[test]
@@ -377,7 +377,7 @@ fn the_menu_moves_clear_of_a_second_column_that_comes_back() {
 /// still ends above the bottom bar.
 #[test]
 fn the_second_column_stays_above_the_bottom_bar() {
-    for (height, hidden) in [(720.0, 4), (640.0, 5), (620.0, 6), (640.0, 0)] {
+    for (height, hidden) in [(720.0, 3), (640.0, 4), (620.0, 5), (640.0, 0)] {
         let mut run = Run::new(hiding(&DockButton::ALL[..hidden]));
         run.screen = screen(height);
         run.idle();
