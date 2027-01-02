@@ -7599,8 +7599,9 @@ impl Pictures {
     fn cards<'a>(&self, sprites: &'a [ImpostorSprite]) -> std::borrow::Cow<'a, [ImpostorSprite]> {
         let mut cards = std::borrow::Cow::Borrowed(sprites);
         for (i, sprite) in sprites.iter().enumerate() {
-            let tile = sprite.tile & !IMPOSTOR_FULLBRIGHT;
-            if tile & IMPOSTOR_PENDING == 0 && self.0.get(tile as usize) != Some(&true) {
+            // the number alone: the other bits say how the card is drawn
+            let tile = (sprite.tile & IMPOSTOR_TILE_MASK) as usize;
+            if sprite.tile & IMPOSTOR_PENDING == 0 && self.0.get(tile) != Some(&true) {
                 cards.to_mut()[i].tile |= IMPOSTOR_PENDING;
             }
         }
@@ -30607,6 +30608,9 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(cards[1].tile, tile | IMPOSTOR_FULLBRIGHT | IMPOSTOR_PENDING);
         assert_eq!(cards[1].record, 27);
         assert_eq!(cards[2].tile, IMPOSTOR_PENDING);
+        // Distance bands' flags are no part of the tile's number
+        let shared = [1 | IMPOSTOR_SHARES | IMPOSTOR_USE_SHARES].map(|tile| ImpostorSprite { tile, ..sprites[0] });
+        assert_eq!(pictures.cards(&shared)[0].tile, shared[0].tile);
         let mut next = pictures;
         assert!(next.capture(tile, 2));
         assert!(matches!(next.cards(&sprites), std::borrow::Cow::Borrowed(_)));
