@@ -11473,7 +11473,7 @@ impl App {
     fn begin_teleport(&mut self, dest: String, show_progress: bool) {
         self.portal_journey = None;
         // another teleport: the view waiting for the last one is given up
-        scenes::give_up_wait(&mut self.scene_journey, &mut self.scenes_ui.refusal, false);
+        self.give_up_view(false);
         self.drop_clicks();
         self.stop_autopilot(true);
         if self.hud_drag.is_some() {

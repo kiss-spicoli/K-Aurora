@@ -45,7 +45,27 @@ pub enum Published {
 /// The file at `path`, read again while another program holds it for an
 /// instant; an absent file and a refused one are never confused.
 pub fn read_published(path: &Path) -> Published {
-    read_within(|| std::fs::read(path), path, READ_PATIENCE)
+    read_within(|| std::fs::read(path), LogName(path, None), READ_PATIENCE)
+}
+
+/// [`read_published`] for a file whose name must not reach the log: the log
+/// says `name` instead of the path.
+pub fn read_published_as(path: &Path, name: &'static str) -> Published {
+    read_within(|| std::fs::read(path), LogName(path, Some(name)), READ_PATIENCE)
+}
+
+/// How the log calls a file: by its path, unless the caller gave it a name
+/// that tells nothing of what the user called it.
+#[derive(Clone, Copy)]
+struct LogName<'a>(&'a Path, Option<&'static str>);
+
+impl std::fmt::Display for LogName<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.1 {
+            Some(name) => f.write_str(name),
+            None => self.0.display().fmt(f),
+        }
+    }
 }
 
 /// Whether `e` only says that another program holds the file for now:
@@ -57,7 +77,7 @@ fn held_for_now(e: &std::io::Error) -> bool {
 
 /// [`read_published`] with its reader and its patience: the last attempt is
 /// the first one refused once `patience` has passed.
-fn read_within(mut read: impl FnMut() -> std::io::Result<Vec<u8>>, path: &Path, patience: Duration) -> Published {
+fn read_within(mut read: impl FnMut() -> std::io::Result<Vec<u8>>, path: LogName<'_>, patience: Duration) -> Published {
     let started = Instant::now();
     let mut pause = Duration::from_millis(1);
     let mut refused = false;
@@ -65,7 +85,7 @@ fn read_within(mut read: impl FnMut() -> std::io::Result<Vec<u8>>, path: &Path, 
         match read() {
             Ok(bytes) => {
                 if refused {
-                    log::warn!("{}: busy, read after {} ms", path.display(), started.elapsed().as_millis());
+                    log::warn!("{path}: busy, read after {} ms", started.elapsed().as_millis());
                 }
                 return Published::Bytes(bytes);
             }
@@ -90,6 +110,14 @@ fn read_within(mut read: impl FnMut() -> std::io::Result<Vec<u8>>, path: &Path, 
 /// ([`RENAME_PATIENCE`]): off the frame thread.
 pub fn write(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     publish_with(path, bytes, true)?;
+    crate::disk_io::written(crate::disk_io::Origin::Other, bytes.len());
+    Ok(())
+}
+
+/// [`write`] for a file whose name must not reach the log: the log says `name`
+/// instead of the path.
+pub fn write_as(path: &Path, bytes: &[u8], name: &'static str) -> std::io::Result<()> {
+    publish_from_if(LogName(path, Some(name)), true, |file| file.write_all(bytes), || true)?;
     crate::disk_io::written(crate::disk_io::Origin::Other, bytes.len());
     Ok(())
 }
@@ -145,11 +173,11 @@ fn publish_with(path: &Path, bytes: &[u8], durable: bool) -> std::io::Result<()>
 /// inventory cache, sealed as it is written). Nothing is published when
 /// `write` fails.
 pub fn publish_from(path: &Path, write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>) -> std::io::Result<()> {
-    publish_from_if(path, false, write, || true).map(|_| ())
+    publish_from_if(LogName(path, None), false, write, || true).map(|_| ())
 }
 
 fn publish_if(path: &Path, bytes: &[u8], durable: bool, still: impl FnOnce() -> bool) -> std::io::Result<bool> {
-    publish_from_if(path, durable, |file| file.write_all(bytes), still)
+    publish_from_if(LogName(path, None), durable, |file| file.write_all(bytes), still)
 }
 
 /// Whether `name` is one of the temporary files written here, beside the
@@ -179,11 +207,12 @@ pub fn is_own_temporary(name: &std::ffi::OsStr) -> bool {
 }
 
 fn publish_from_if(
-    path: &Path,
+    name: LogName<'_>,
     durable: bool,
     write: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
     still: impl FnOnce() -> bool,
 ) -> std::io::Result<bool> {
+    let path = name.0;
     let parent = path.parent().unwrap_or_else(|| Path::new("."));
     let temporary = parent.join(own_temporary());
     let result = (|| {
@@ -196,7 +225,7 @@ fn publish_from_if(
         if !still() {
             return Ok(false);
         }
-        rename_retrying(&temporary, path)?;
+        rename_retrying(&temporary, name)?;
         if durable {
             sync_dir(parent);
         }
@@ -223,18 +252,18 @@ fn sync_dir(_: &Path) {}
 
 /// `rename`, tried again for [`RENAME_PATIENCE`] while it is only refused
 /// for an access conflict; any other error is returned at once.
-fn rename_retrying(from: &Path, to: &Path) -> std::io::Result<()> {
+fn rename_retrying(from: &Path, to: LogName<'_>) -> std::io::Result<()> {
     rename_within(from, to, RENAME_PATIENCE)
 }
 
 /// [`rename_retrying`] with its patience: the last attempt is the first one
 /// refused once `patience` has passed.
-fn rename_within(from: &Path, to: &Path, patience: Duration) -> std::io::Result<()> {
+fn rename_within(from: &Path, to: LogName<'_>, patience: Duration) -> std::io::Result<()> {
     let started = Instant::now();
     let mut pause = Duration::from_millis(1);
     let mut refused = false;
     loop {
-        let result = std::fs::rename(from, to);
+        let result = std::fs::rename(from, to.0);
         let waited = started.elapsed();
         match result {
             Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied && waited < patience => {
@@ -245,11 +274,7 @@ fn rename_within(from: &Path, to: &Path, patience: Duration) -> std::io::Result<
             other => {
                 if refused && waited >= RENAME_WAIT_LOGGED {
                     let outcome = if other.is_ok() { "published" } else { "not published" };
-                    log::info!(
-                        "{}: {outcome} after {} ms, another program held the file",
-                        to.display(),
-                        waited.as_millis()
-                    );
+                    log::info!("{to}: {outcome} after {} ms, another program held the file", waited.as_millis());
                 }
                 return other;
             }
@@ -259,7 +284,7 @@ fn rename_within(from: &Path, to: &Path, patience: Duration) -> std::io::Result<
 
 #[cfg(test)]
 mod tests {
-    use super::{Published, read_within};
+    use super::{LogName, Published, read_within};
     use std::io::{Error, ErrorKind};
     use std::path::Path;
     use std::time::Duration;
@@ -275,7 +300,7 @@ mod tests {
                 Ok(b"saved".to_vec())
             }
         };
-        assert!(matches!(read_within(read, Path::new("x"), Duration::from_secs(5)), Published::Bytes(b) if b == b"saved"));
+        assert!(matches!(read_within(read, LogName(Path::new("x"), None), Duration::from_secs(5)), Published::Bytes(b) if b == b"saved"));
         assert_eq!(calls, 3);
         let mut calls = 0;
         let missing = || {
@@ -283,7 +308,7 @@ mod tests {
             Err(Error::from(ErrorKind::NotFound))
         };
         assert!(matches!(
-            read_within(missing, Path::new("x"), Duration::from_secs(5)),
+            read_within(missing, LogName(Path::new("x"), None), Duration::from_secs(5)),
             Published::Absent
         ));
         assert_eq!(calls, 1, "an absent file is not waited for");
@@ -292,17 +317,27 @@ mod tests {
     #[test]
     fn a_file_held_too_long_or_unreadable_is_refused_not_absent() {
         let held = || Err(Error::from(ErrorKind::PermissionDenied));
-        assert!(matches!(read_within(held, Path::new("x"), Duration::ZERO), Published::Refused(_)));
+        assert!(matches!(
+            read_within(held, LogName(Path::new("x"), None), Duration::ZERO),
+            Published::Refused(_)
+        ));
         let mut calls = 0;
         let broken = || {
             calls += 1;
             Err(Error::from(ErrorKind::InvalidData))
         };
         assert!(matches!(
-            read_within(broken, Path::new("x"), Duration::from_secs(5)),
+            read_within(broken, LogName(Path::new("x"), None), Duration::from_secs(5)),
             Published::Refused(_)
         ));
         assert_eq!(calls, 1, "only a file held by another program is waited for");
+    }
+
+    #[test]
+    fn the_log_calls_a_file_by_the_name_given_for_it() {
+        let path = Path::new("folder").join("Harbour.json");
+        assert_eq!(LogName(&path, None).to_string(), path.display().to_string());
+        assert_eq!(LogName(&path, Some("a Scene's file")).to_string(), "a Scene's file");
     }
 
     #[test]
@@ -495,12 +530,12 @@ mod tests {
         std::fs::write(&path, "old").unwrap();
         std::fs::write(&temporary, "new").unwrap();
         let holder = hold(&path);
-        let refused = super::rename_within(&temporary, &path, std::time::Duration::ZERO).unwrap_err();
+        let refused = super::rename_within(&temporary, LogName(&path, None), std::time::Duration::ZERO).unwrap_err();
         assert_eq!(refused.kind(), std::io::ErrorKind::PermissionDenied);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "old");
         assert_eq!(std::fs::read_to_string(&temporary).unwrap(), "new");
         drop(holder);
-        super::rename_within(&temporary, &path, std::time::Duration::ZERO).unwrap();
+        super::rename_within(&temporary, LogName(&path, None), std::time::Duration::ZERO).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "new");
         std::fs::remove_dir_all(dir).unwrap();
     }

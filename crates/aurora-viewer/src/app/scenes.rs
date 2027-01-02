@@ -132,6 +132,15 @@ pub(super) fn give_up_wait(waiting: &mut Option<Journey>, notice: &mut Option<St
     }
 }
 
+/// [`give_up_wait`], and what is still to be said as a notice: with the window
+/// closed nobody sees its line.
+fn give_up_unseen(waiting: &mut Option<Journey>, notice: &mut Option<String>, landed_only: bool, window_open: bool) -> Option<String> {
+    let waited = waiting.is_some();
+    give_up_wait(waiting, notice, landed_only);
+    let given_up = waited && waiting.is_none();
+    (given_up && !window_open).then(|| tr!("scenes-view-called-off").to_string())
+}
+
 /// The view a new "Teleport" brings from now on. It replaces the one that
 /// waited: what starting its teleport said of that one is no longer news.
 fn start_wait(waiting: &mut Option<Journey>, notice: &mut Option<String>, scene: Scene) {
@@ -484,7 +493,16 @@ impl App {
     /// Scene's view that landed and still waits, for its camera's sim, would
     /// undo it later.
     pub(super) fn leave_waiting_view(&mut self) {
-        give_up_wait(&mut self.scene_journey, &mut self.scenes_ui.refusal, true);
+        self.give_up_view(true);
+    }
+
+    /// The waiting view is given up (`give_up_wait`), and said where it is seen.
+    pub(super) fn give_up_view(&mut self, landed_only: bool) {
+        let window_open = self.panels.scenes && self.in_world();
+        let unseen = give_up_unseen(&mut self.scene_journey, &mut self.scenes_ui.refusal, landed_only, window_open);
+        if let Some(text) = unseen {
+            self.scene_message(text);
+        }
     }
 
     /// The camera goes to a saved Scene, with its lens, as if moved there by
@@ -663,7 +681,7 @@ impl App {
                     .add_filter("JSON", &["json"])
                     .set_file_name(suggested)
                     .save_file()
-                    .map(|path| crate::atomic_file::write(&path, &bytes)),
+                    .map(|path| crate::atomic_file::write_as(&path, &bytes, scenes::LOG_NAME)),
             )
         });
     }
@@ -1855,6 +1873,25 @@ mod tests {
 
     fn called_off() -> Option<String> {
         Some(tr!("scenes-view-called-off").to_string())
+    }
+
+    #[test]
+    fn a_view_given_up_while_the_window_is_closed_is_a_notice_too() {
+        for (landed, landed_only) in [(false, false), (true, true)] {
+            let (mut journey, mut notice) = (waiting(landed), None);
+            assert_eq!(give_up_unseen(&mut journey, &mut notice, landed_only, false), called_off());
+            assert!(journey.is_none());
+            // the window opened afterwards has cleared its line: said once only
+            assert_eq!(give_up_unseen(&mut journey, &mut notice, landed_only, false), None);
+        }
+        // open: the line in the window is enough
+        let (mut journey, mut notice) = (waiting(true), None);
+        assert_eq!(give_up_unseen(&mut journey, &mut notice, true, true), None);
+        assert_eq!(notice, called_off());
+        // not landed: Escape and walking give nothing up
+        let (mut journey, mut notice) = (waiting(false), None);
+        assert_eq!(give_up_unseen(&mut journey, &mut notice, true, false), None);
+        assert!(journey.is_some());
     }
 
     #[test]

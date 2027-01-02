@@ -383,13 +383,17 @@ pub fn load(dir: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
+/// How the log calls a Scene's file: its path holds the Scene's name, often a
+/// place, and the log names neither.
+pub const LOG_NAME: &str = "a Scene's file";
+
 fn read(path: &Path) -> Result<Scene, String> {
     let size = std::fs::metadata(path).map_err(|e| e.to_string())?.len();
     if size > FILE_LIMIT {
         return Err(format!("{size} bytes"));
     }
     // (an antivirus may hold a file just written)
-    let bytes = match crate::atomic_file::read_published(path) {
+    let bytes = match crate::atomic_file::read_published_as(path, LOG_NAME) {
         Published::Bytes(bytes) => bytes,
         Published::Absent => return Err("absent".to_owned()),
         Published::Refused(e) => return Err(e.to_string()),
@@ -399,7 +403,7 @@ fn read(path: &Path) -> Result<Scene, String> {
 
 fn write(path: &Path, scene: &Scene) -> Result<(), Refused> {
     let bytes = serde_json::to_vec_pretty(scene).map_err(|e| Refused::Io(e.to_string()))?;
-    crate::atomic_file::write(path, &bytes)?;
+    crate::atomic_file::write_as(path, &bytes, LOG_NAME)?;
     Ok(())
 }
 
