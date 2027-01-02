@@ -19,7 +19,12 @@ fn run(functions: &[&str], cases: &[String]) -> Option<Vec<[f32; 4]>> {
 /// `run` with the functions of another shader's `source`.
 fn run_in(source: &str, functions: &[&str], cases: &[String]) -> Option<Vec<[f32; 4]>> {
     let common = source.replace("\r\n", "\n");
-    let body: String = functions.iter().map(|name| function(&common, name)).collect();
+    let constants: String = common
+        .lines()
+        .filter(|line| line.starts_with("const BAND_"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let body: String = constants + &functions.iter().map(|name| function(&common, name)).collect::<String>();
     let arms: String = cases
         .iter()
         .enumerate()
@@ -33,6 +38,7 @@ fn run_in(source: &str, functions: &[&str], cases: &[String]) -> Option<Vec<[f32
         var<private> frame: Frame;
         var<private> picture_share: f32;
         var<private> band_less: f32 = 0.0;
+        var<private> band_worn: bool = false;
         const FOLD_NO_BANDS: bool = false;
         @group(0) @binding(0) var<storage, read_write> results: array<vec4<f32>>;
         {body}
@@ -546,15 +552,106 @@ fn the_haze_takes_the_distance_and_the_surface_its_share() {
     let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
     for line in [
         "band_take((rec.flags.x & FLAG_SKINNED) != 0u || (rec.identity.x & RECORD_WORN) != 0u);",
-        "let far_gain = band_gain(in.world_pos);\n    let gain = band_own(far_gain);",
+        "let far_gain = band_gain(in.world_pos);\n    let gain = band_avatar_gain(col - lamps, in.world_pos);",
         "band_haze(apply_fog_known(col, in.world_pos, in_water), in.world_pos, far_gain, in_water);",
-        "band_take(true);\n    let gain = band_gain(in.world_pos);\n    col = band_split(col, lamps, band_own(gain));",
+        "band_take(true);\n    let gain = band_gain(in.world_pos);\n    col = band_split(col, lamps, band_avatar_gain(col - lamps, in.world_pos));",
     ] {
         assert!(object.contains(line), "object.wgsl: {line}");
     }
     let common = crate::common_wgsl();
     assert!(common.contains("const RECORD_WORN: u32 = 0x80000000u;"));
     assert_eq!(crate::DrawRecord::WORN, 1 << 31);
+}
+
+/// The value of `const name: f32` in common.wgsl.
+fn shader_const(name: &str) -> f32 {
+    let common = crate::common_wgsl();
+    let start = common.find(&format!("const {name}: f32 = ")).expect("the constant") + name.len() + 14;
+    let len = common[start..].find(';').expect("its end");
+    common[start..start + len].parse().expect("a number")
+}
+
+#[test]
+fn a_bound_avatar_keeps_the_order_of_its_tones_gpu() {
+    let (floor, ceiling) = (shader_const("BAND_FLOOR") / 2.0, shader_const("BAND_CEILING") / 2.0);
+    let tones = [0.0f32, 0.001, 0.003, 0.006, 0.012, 0.05, 0.2, 0.4, 0.5, 0.52, 0.9, 2.0];
+    let stops = [-6.0f32, -4.0, -2.0, -1.0, -0.001, 0.0, 0.001, 1.0, 2.0];
+    // (the light that comes out: the tone times the gain it takes)
+    let case = |tone: f32, gain: [f32; 3]| {
+        let [r, g, b] = gain;
+        format!("out = vec3<f32>({tone:?}) * band_held(vec3<f32>({tone:?}), vec3<f32>({r:?}, {g:?}, {b:?}), {floor:?}, {ceiling:?});")
+    };
+    let mut cases: Vec<String> = stops.iter().flat_map(|s| tones.map(|t| case(t, [s.exp2(); 3]))).collect();
+    // a tint of luminance 1 is no change of brightness, and stays as it is
+    let tint = [1.5, (1.0 - 0.2126 * 1.5 - 0.0722) / 0.7152, 1.0];
+    cases.extend(tones.map(|t| case(t, tint)));
+    let Some(got) = run(&["band_held"], &cases) else { return };
+    let (rows, tinted) = got.split_at(stops.len() * tones.len());
+    for (s, row) in stops.iter().zip(rows.chunks(tones.len())) {
+        let gain = s.exp2();
+        let mut last = 0.0;
+        for (&t, out) in tones.iter().zip(row) {
+            let out = out[0];
+            let slack = 1e-5 + t * 2e-3;
+            assert!(out >= last - 1e-6, "{s} stops, {t}: {out} after {last}");
+            last = out;
+            if s.abs() < 0.01 {
+                assert!((out - t).abs() <= slack, "{s} stops, {t}: {out}");
+            } else if gain < 1.0 {
+                assert!(out <= t + slack && out >= 0.8 * t.min(floor), "{s} stops, {t}: {out}");
+            } else {
+                assert!(out >= t - slack && out <= t.max(ceiling) + slack, "{s} stops, {t}: {out}");
+            }
+        }
+    }
+    // more stops never give less light
+    for (i, &t) in tones.iter().enumerate() {
+        let column: Vec<f32> = rows.chunks(tones.len()).map(|row| row[i][0]).collect();
+        assert!(column.is_sorted_by(|a, b| *b >= *a - 1e-6), "{t}: {column:?}");
+    }
+    for (&t, out) in tones.iter().zip(tinted) {
+        near(*out, tint.map(|c| c * t), &format!("tint at {t}"));
+    }
+}
+
+// The floor and ceiling are of the exposed picture: a changed exposure in the
+// row's w changes the gain, and an avatar only is held.
+#[test]
+fn the_bound_goes_by_the_exposure_in_the_frame_gpu() {
+    let row = crate::DistanceBands::EXPOSURE_ROW;
+    let floor = shader_const("BAND_FLOOR");
+    let case = |avatar: bool, exposure: f32| {
+        format!(
+            "frame.band_edges = vec4<f32>(1.0, 2.0, 100.0, 200.0); frame.band_mid = vec4<f32>(0.015625, 0.015625, 0.015625, 1.0);
+             frame.band_far = vec4<f32>(1.0); frame.band_light[{row}].w = {exposure:?}; band_take({avatar});
+             out = band_avatar_gain(vec3<f32>(1.0), vec3<f32>(10.0, 0.0, 0.0));"
+        )
+    };
+    let functions = [
+        "bands_on",
+        "band_weights",
+        "band_gain",
+        "band_take",
+        "band_own",
+        "band_held",
+        "band_avatar_gain",
+    ];
+    let cases = [case(true, 1.0), case(true, 4.0), case(false, 1.0)];
+    let Some(got) = run(&functions, &cases) else {
+        return;
+    };
+    let g = 0.015625f32;
+    for (exposure, out) in [1.0f32, 4.0].into_iter().zip(&got) {
+        let held = held_darker(g, 1.0, floor / exposure);
+        assert!((out[0] - held).abs() < 1e-5, "{exposure}: {out:?}, not {held}");
+    }
+    near(got[2], [g; 3], "the ground takes the distance alone");
+}
+
+/// common.wgsl `band_held`'s darkening, for a gray of `light` and a gray gain.
+fn held_darker(gain: f32, light: f32, floor: f32) -> f32 {
+    let r = light / floor;
+    gain + (1.0 - gain) * (1.0 + r * r * r * r).powf(-0.25)
 }
 
 // What a flat avatar's picture keeps of each texel: the local lights' share of

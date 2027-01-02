@@ -3037,6 +3037,10 @@ impl DistanceBands {
         rows
     }
 
+    /// The row of `light_uniform` whose `w` is the exposure an avatar's floor
+    /// and ceiling are measured by (common.wgsl `band_avatar_gain`).
+    pub(crate) const EXPOSURE_ROW: usize = 6;
+
     /// `band_edges`, `band_light` and `band_water.w` for a flat avatar's
     /// picture (Aurora's own): the sun's and the ambient colour of the
     /// distance its avatar is at, `distance` from the camera, the same at

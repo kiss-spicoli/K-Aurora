@@ -664,4 +664,102 @@ mod tests {
         assert!(Override::Alternate.on(4));
         assert!(!Override::Alternate.on(5));
     }
+
+    // Distance Bands bounds an avatar's pixel over the last frame's exposure
+    // (common.wgsl `band_avatar_gain`), and the meter divides it by the
+    // distance's whole gain: a loop. It settles, one way, at one exposure.
+    #[test]
+    fn the_exposure_settles_with_a_bounded_avatar_in_view() {
+        const FLOOR: f32 = 0.0195;
+        const CEILING: f32 = 1.04;
+        // the brightest the sun and sky light a surface here
+        const LIT: f32 = 2.0;
+        assert!(crate::common_wgsl().contains(&format!("const BAND_FLOOR: f32 = {FLOOR:?};")));
+        assert!(crate::common_wgsl().contains(&format!("const BAND_CEILING: f32 = {CEILING:?};")));
+        // common.wgsl `band_held`, for a gray
+        let held = |gain: f32, light: f32, exposure: f32| {
+            if gain < 1.0 {
+                let r = light * exposure / FLOOR;
+                light * (gain + (1.0 - gain) * (1.0 + r * r * r * r).powf(-0.25))
+            } else if gain > 1.0 {
+                let (a, h) = ((gain - 1.0) * light, (CEILING / exposure - light).max(0.0));
+                let most = a.max(h);
+                if most <= 0.0 {
+                    return light;
+                }
+                let t = a.min(h) / most;
+                light + a.min(h) * (1.0 + t * t * t * t).powf(-0.25)
+            } else {
+                light
+            }
+        };
+        let (lo, hi) = range(true, 2.0);
+        let band = (DARK_LOW, DARK_STOPS);
+        // `shown`: what the avatar's pixel holds at this exposure
+        let goal = |share: f32, ground: f32, gain: f32, shown: f32| {
+            let lit = (shown / gain).min((shown).max(LIT));
+            let cells = [(share, lit), (1.0 - share, ground)];
+            let average: f32 = cells.iter().map(|(n, l)| n * l * DIFFUSE_SCALE).sum();
+            let level = cells
+                .iter()
+                .map(|(n, l)| n * (l * DIFFUSE_SCALE).max(1.0 / 8192.0).log2())
+                .sum::<f32>()
+                .exp2();
+            let l = average.clamp(0.0, COEFFICIENT) / COEFFICIENT;
+            (hi + (lo - hi) * l * l) * dark_factor(level, band)
+        };
+        let settle = |start: f32, dt: f32, goal_at: &dyn Fn(f32) -> f32| {
+            let step = 1.0 - (-(-SPEED_ERROR.ln() / SPEED_TARGET) * dt).exp();
+            let (mut exposure, mut way) = (start, 0.0f32);
+            for frame in 0..(120.0 / dt) as usize {
+                let next = exposure + (goal_at(exposure) - exposure) * step;
+                let moved = next - exposure;
+                if frame > 0 && moved.abs() > 1e-4 {
+                    assert!(way * moved >= 0.0, "turned back at frame {frame}: {exposure} to {next}");
+                    way = moved;
+                }
+                exposure = next;
+            }
+            exposure
+        };
+        let mut far_off: Vec<String> = Vec::new();
+        let mut at_six = (0.0f32, 0.0f32);
+        for stops in [-6.0f32, -4.0, -2.0, 1.0, 2.0] {
+            let gain = stops.exp2();
+            for share in [0.6f32, 0.3] {
+                for light in [0.02f32, 0.12, 0.5] {
+                    for ground in [0.002f32, 0.15] {
+                        for dt in [1.0f32 / 60.0, 0.5] {
+                            let bound = |e: f32| goal(share, ground, gain, held(gain, light, e));
+                            let low = settle(lo, dt, &bound);
+                            let high = settle(hi, dt, &bound);
+                            if (low / high - 1.0).abs() >= 0.01 {
+                                far_off.push(format!("two ends: {stops} {share} {light} {ground} dt {dt}: {low} / {high}"));
+                            }
+                            let without = goal(share, ground, gain, gain * light);
+                            let shift = (low / without).log2();
+                            let none = (goal(share, ground, gain, light) / without).log2();
+                            let case =
+                                format!("{stops} stops, share {share}, light {light}, ground {ground}: {shift:+.2} (none: {none:+.2})");
+                            if stops > -6.0 && shift.abs() > 0.5 {
+                                far_off.push(case);
+                            } else if stops <= -6.0 {
+                                if shift.abs() > none.abs() + 0.01 {
+                                    far_off.push(case.clone());
+                                }
+                                if shift.abs() > at_six.0.abs() {
+                                    at_six = (shift, none);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!(
+            "at -6 stops, furthest from no bound: {:+.2} stops (none of the band: {:+.2})",
+            at_six.0, at_six.1
+        );
+        assert!(far_off.is_empty(), "{far_off:#?}");
+    }
 }

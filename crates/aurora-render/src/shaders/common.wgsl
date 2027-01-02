@@ -1295,10 +1295,20 @@ fn bands_shown() -> bool {
 // distance, 0 unless it is an avatar's or worn. Private: `shade_material` and
 // the flat avatar's card set it for their own pixel.
 var<private> band_less: f32 = 0.0;
+// The surface is an avatar's or worn, whatever "On avatars" says: what it takes
+// of its distance is bounded (`band_avatar_gain`).
+var<private> band_worn: bool = false;
+
+// The bounds of an avatar's pixel, as the picture is exposed: a distance that
+// darkens does not take it far below the floor, one that brightens not far
+// past the ceiling.
+const BAND_FLOOR: f32 = 0.0195;
+const BAND_CEILING: f32 = 1.04;
 
 fn band_take(avatar: bool) {
     if (FOLD_NO_BANDS) { return; }
     band_less = select(0.0, frame.band_water.w, avatar);
+    band_worn = avatar;
 }
 
 // What the pixel's own surface takes of a distance's `gain`: all of it, an
@@ -1345,6 +1355,47 @@ fn band_gain(world_pos: vec3<f32>) -> vec3<f32> {
     if (!bands_on()) { return vec3<f32>(1.0); }
     let w = band_weights(world_pos);
     return mix(mix(frame.band_near.rgb, frame.band_mid.rgb, w.x), frame.band_far.rgb, w.y);
+}
+
+// The gain a pixel of light `own` takes in place of its distance's `gain`, held
+// pixel by pixel: what is darkened is not taken far below `floor`, what is
+// brightened not far past `ceiling`. No corner, no two tones change places, and
+// at `gain` 1 it is 1. Darkening, by luminance L: g L + (1 - g) softmin(L,
+// floor). Brightening, by the brightest channel M: M + softmin((g - 1) M,
+// ceiling - M). softmin(a, b) = (a^-4 + b^-4)^-1/4.
+fn band_held(own: vec3<f32>, gain: vec3<f32>, floor: f32, ceiling: f32) -> vec3<f32> {
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    if (all(gain == vec3<f32>(1.0))) { return gain; }
+    let g = dot(gain, luma);
+    if (g < 1.0) {
+        let r = min(max(dot(own, luma), 0.0) / max(floor, 1e-6), 1e6);
+        return gain + vec3<f32>((1.0 - g) * pow(1.0 + r * r * r * r, -0.25));
+    }
+    let m = max(own.r, max(own.g, own.b));
+    if (m <= 0.0) { return gain; }
+    let a = (g - 1.0) * m;
+    let h = max(ceiling - m, 0.0);
+    let most = max(a, h);
+    if (most <= 0.0) { return gain / g; }
+    let t = min(a, h) / most;
+    let rise = min(a, h) * pow(1.0 + t * t * t * t, -0.25);
+    return gain * ((m + rise) / (g * m));
+}
+
+// What the pixel's own surface takes of its distance at `world_pos`, `own` its
+// light without the local lights: `band_own` of `band_gain`, on an avatar held
+// between the floor and the ceiling. They are of the exposed picture, so the
+// scene's light is held at them over the exposure of the last frame
+// (`frame.band_light[6].w`, copied from the exposure's state on the GPU; it has
+// Preferences' exposure in it).
+fn band_avatar_gain(own: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
+    let gain = band_own(band_gain(world_pos));
+    if (FOLD_NO_BANDS || !band_worn) { return gain; }
+    // (0 in a frame nothing was copied into: exposed as it is, not a floor of
+    // thousands of times the shipped one)
+    let copied = frame.band_light[6].w;
+    let exposure = select(1.0, max(copied, 1e-3), copied > 0.0);
+    return band_held(own, gain, BAND_FLOOR / exposure, BAND_CEILING / exposure);
 }
 
 // A flat avatar's picture keeps, texel by texel, what share of the light is

@@ -21215,6 +21215,20 @@ impl Backend {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        // Distance bands: an avatar's floor and ceiling are of the exposed
+        // picture. The last frame's exposure, Preferences' in it, goes into
+        // the views that take bands, before anything of them is drawn.
+        if f.bands.is_some() {
+            let at = std::mem::offset_of!(FrameU, band_light) + 16 * crate::DistanceBands::EXPOSURE_ROW + 12;
+            for view in [
+                &self.frame_buffer,
+                &self.refl_buffers[0],
+                &self.refl_buffers[1],
+                &self.refl_buffers[7],
+            ] {
+                encoder.copy_buffer_to_buffer(self.exposure.state(), crate::exposure::STATE_WHOLE_OFFSET, view, at as u64, 4);
+            }
+        }
         if self.motion_cut && self.motion_now {
             self.motion_history.encode(&self.device, &mut encoder, &scene);
         }
