@@ -4395,7 +4395,11 @@ impl App {
                     handle: self.world.main_region.unwrap_or_default(),
                     objects: items
                         .into_iter()
-                        .flat_map(|item| crate::demo::worn::rez(item).unwrap_or_else(|| vec![crate::demo::outfit_attachment(item)]))
+                        .flat_map(|item| {
+                            crate::demo::worn::rez(item)
+                                .or_else(|| crate::world::standins::dress::demo_rez(item))
+                                .unwrap_or_else(|| vec![crate::demo::outfit_attachment(item)])
+                        })
                         .collect(),
                 });
                 return;

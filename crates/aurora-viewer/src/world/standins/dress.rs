@@ -17,6 +17,15 @@ pub const ME_WORD: &str = "me";
 pub const DEMO_YELLOW: u128 = 0x57a9_f000;
 pub const DEMO_BLUE: u128 = 0x57a9_f001;
 pub const DEMO_RED: u128 = 0x57a9_f002;
+/// The demo server's rez of the red hat: drawn, on the skull, so that a
+/// picture shows who wears it. `None` for another item.
+pub fn demo_rez(item: &aurora_net::AttachRequest) -> Option<Vec<aurora_net::objects::ObjectUpdate>> {
+    (item.item_id == Uuid::from_u128(DEMO_RED)).then(|| {
+        let mut item = item.clone();
+        item.point = 2;
+        vec![crate::demo::visible_attachment(&item, [0.9, 0.1, 0.1, 1.0])]
+    })
+}
 /// A HUD of the "Me" outfit that we have off.
 const DEMO_HUD: u128 = 0x57a9_f003;
 /// A piece the "Me" outfit gets later, worn by neither.
