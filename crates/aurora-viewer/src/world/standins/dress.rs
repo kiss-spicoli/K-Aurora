@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use aurora_net::NetCommand;
 
-use super::pieces::{self, PieceStore, Row};
+use super::pieces::{self, Layers, PieceStore, Row};
 use super::*;
 use crate::world::inventory::{FetchState, Folder};
 use crate::world::{appearance, outfit, outfit_folders};
@@ -692,7 +692,12 @@ impl World {
         }
         let mut noted = Layers::default();
         let mut layers = Vec::new();
-        for link in folder.items.iter().filter_map(|id| inv.items.get(id)).filter(|it| it.parent == outfit) {
+        for link in folder
+            .items
+            .iter()
+            .filter_map(|id| inv.items.get(id))
+            .filter(|it| it.parent == outfit)
+        {
             let target = match link.asset_type {
                 24 => link.asset_id,
                 t if WEARABLES.contains(&t) => link.id,

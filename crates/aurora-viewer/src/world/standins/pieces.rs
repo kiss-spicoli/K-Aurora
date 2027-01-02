@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use std::thread::JoinHandle;
 
 use aurora_assets::sealed::{Key, Names};
+use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::world::World;
