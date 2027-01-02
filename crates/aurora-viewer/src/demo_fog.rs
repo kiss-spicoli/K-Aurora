@@ -24,7 +24,7 @@
 //! - `ground`: 4 m over the ground, looking across it at a low angle: the
 //!   fog even over it, without bands at the slices' distances.
 //! - `dark`: `neon`'s night sky alone, no props and the camera left where it
-//!   is, for another scenario's lights in dark fog (`AURORA_DEMO_MY_LIGHTS`).
+//!   is, for lights of one's own in dark fog.
 //! - `lamps`: the same night, a spotlight 6 m up pointing down on the left and
 //!   an omni lamp 3.5 m up on the right, seen from the side (their prims not
 //!   glowing: any halo is the fog's).

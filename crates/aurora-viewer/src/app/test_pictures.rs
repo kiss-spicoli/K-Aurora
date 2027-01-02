@@ -221,8 +221,10 @@ impl App {
             return Err(tr!("scenes-test-none").to_owned());
         }
         if let Some(why) = super::scenes::restore_refused(self.world.rlva.camera_view_held(), self.vr_mode) {
-            return Err(why);
+            return Err(why.notice);
         }
+        // (a Scene teleported to by hand no longer waits for its view)
+        super::scenes::give_up_wait(&mut self.scene_journey, &mut self.scenes_ui.refusal, false);
         let stamp = chrono::Local::now().format("%Y-%m-%d %H-%M-%S").to_string();
         let folder = crate::settings::account_dir(&self.world.agent_id).join(FOLDER).join(&stamp);
         std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
@@ -575,34 +577,12 @@ impl App {
         self.test_pictures.run = Some(active);
     }
 
-    /// Err: why the Scene's region is not gone to.
+    /// To the Scene's place, by the rules of the window's "Teleport". Err: why
+    /// its region is not gone to.
     fn test_run_teleport(&mut self, scene: &Scene) -> Result<Vec3, String> {
-        if let Some(why) = super::scenes::restore_refused(self.world.rlva.camera_view_held(), self.vr_mode) {
-            return Err(why);
-        }
-        let at = &scene.camera_specification.camera_location;
-        if self.world.rlva_hides_region(&at.sim) {
-            return Err(tr!("scenes-restore-hidden").to_owned());
-        }
-        let here = self.world.main_region.and_then(|h| self.world.grid_of(h));
-        let here = scenes::grid_id(&self.settings.grid, &self.settings.custom_login_uri, here.as_deref());
-        if here.as_ref() != Some(&at.grid) {
-            return Err(tr!("scenes-test-grid").to_owned());
-        }
-        let [x, y, z] = scene.avatar_place().unwrap_or([at.x, at.y, at.z]);
-        let landing = Vec3::new(x as f32, y as f32, z as f32);
         // (the run's own teleport: the stop in begin_teleport finds no run,
         // which `test_run_obey` holds while it acts)
-        let asking = self.suitcase_ask.is_some();
-        if self.teleport_to_location(at.sim.clone(), landing) {
-            Ok(landing)
-        } else {
-            // the Scene is skipped: no question stays behind for it
-            if !asking {
-                self.suitcase_ask = None;
-            }
-            Err("the teleport was refused".to_owned())
-        }
+        self.scene_teleport(scene).map_err(|why| why.notice)
     }
 
     /// The Reference as the shot has it, then the Scene's view.
@@ -636,7 +616,7 @@ impl App {
         self.test_pictures.restoring = true;
         let restored = self.restore_scene(&active.run.items()[scene].file);
         self.test_pictures.restoring = false;
-        restored
+        restored.map_err(|why| why.notice)
     }
 
     fn test_run_finish(&mut self, mut active: Active, end: End) {
@@ -838,7 +818,7 @@ pub(super) fn demo_saves() -> bool {
 fn item(file: &str, scene: &Scene) -> Item {
     Item {
         file: file.to_owned(),
-        region: scene.camera_specification.camera_location.sim.clone(),
+        region: scene.place().sim.to_owned(),
     }
 }
 

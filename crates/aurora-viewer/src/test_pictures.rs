@@ -169,7 +169,8 @@ pub fn teleports(items: &[Item], here: &str) -> usize {
     let mut at = here;
     let mut count = 0;
     for item in items {
-        if !item.region.eq_ignore_ascii_case(at) {
+        // (as `app::scenes::whereabouts` compares them)
+        if item.region.to_lowercase() != at.to_lowercase() {
             count += 1;
             at = &item.region;
         }
