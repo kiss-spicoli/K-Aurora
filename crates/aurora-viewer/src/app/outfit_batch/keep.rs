@@ -268,14 +268,27 @@ impl App {
         reason.is_some()
     }
 
+    /// The outfit's layers noted; false when that failed, which ends the
+    /// run.
+    pub(super) fn outfit_keep_noted(&mut self, outfit: Uuid) -> bool {
+        let noted = self.standin_note_layers(outfit);
+        if let Err(e) = &noted {
+            log::warn!("keep now: layers not noted: {e}");
+            self.outfit_keep_stop(window::Stopped::NotWritten);
+        }
+        noted.is_ok()
+    }
+
     /// The outfit is on: its pieces written, then counted in the store.
     pub(super) fn outfit_keep_write(&mut self, outfit: Uuid, since: Instant, asked: bool, missing: usize, now: Instant) -> Option<State> {
-        let done = |app: &mut Self| State::Done {
-            missing: app.standin_keep_now_missing(outfit).unwrap_or(missing),
+        let done = |app: &mut Self| {
+            app.outfit_keep_noted(outfit).then(|| State::Done {
+                missing: app.standin_keep_now_missing(outfit).unwrap_or(missing),
+            })
         };
         let failed = if asked {
             match self.standin_keep_now_answer()? {
-                Ok(()) => return Some(done(self)),
+                Ok(()) => return done(self),
                 Err(e) => e,
             }
         } else {
@@ -288,7 +301,8 @@ impl App {
                     });
                 }
                 // (never all here: what an earlier look kept is what there is)
-                Ok(false) => return (now.saturating_duration_since(since) >= LOAD_LIMIT).then(|| done(self)),
+                Ok(false) if now.saturating_duration_since(since) >= LOAD_LIMIT => return done(self),
+                Ok(false) => return None,
                 Err(e) => e,
             }
         };

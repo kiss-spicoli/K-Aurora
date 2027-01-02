@@ -21,6 +21,7 @@ use crate::world::mirror::Piece;
 const FOLDER: &str = "standin-pieces";
 /// A piece's file. The number is the format's: one of another is not read.
 const EXTENSION: &str = "piece1";
+const NOTE_EXTENSION: &str = "layers1";
 /// There while the account keeps what it wears.
 const SWITCH: &str = "keep";
 /// There while a "Keep now" run writes, with the switch off too. It goes
@@ -50,6 +51,16 @@ pub fn set_on(account: &Path, on: bool) -> io::Result<()> {
             _ => Ok(()),
         }
     }
+}
+
+/// What an outfit puts on besides objects, by inventory ids: noted beside the
+/// pieces, so that "Forget kept pieces" removes it with them. No pictures.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Layers {
+    /// None: the outfit leaves the shape as it is.
+    pub shape: Option<Uuid>,
+    /// Skin and the other layers, in the order they lie.
+    pub layers: Vec<Uuid>,
 }
 
 pub struct PieceStore {
@@ -120,6 +131,36 @@ impl PieceStore {
         if let Some(all) = self.folder.parent() {
             let _ = std::fs::remove_file(all.join(ASKED));
         }
+    }
+
+    fn note_file(&self, outfit: Uuid) -> PathBuf {
+        self.folder.join(format!("{}.{NOTE_EXTENSION}", self.names.name(&outfit)))
+    }
+
+    /// Note the layers of `outfit`, sealed. Nothing without a kept key, and
+    /// nothing unless the switch or a "Keep now" run asks for it.
+    pub fn note_layers(&self, outfit: Uuid, layers: &Layers) -> io::Result<()> {
+        if !self.kept || !(self.switched_on() || self.asked()) {
+            return Ok(());
+        }
+        let plain = serde_json::to_vec(&(outfit, layers)).map_err(io::Error::other)?;
+        let file = self.note_file(outfit);
+        if self.open(&file).is_some_and(|there| there == plain) {
+            return Ok(());
+        }
+        // (not its parents: see `keep`)
+        match std::fs::create_dir(&self.folder) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
+            _ => {}
+        }
+        super::outfits::write_sealed(&file, &plain, &self.key)
+    }
+
+    /// The layers noted for `outfit`.
+    #[cfg(test)]
+    pub(super) fn layers(&self, outfit: Uuid) -> Option<Layers> {
+        let (of, layers): (Uuid, Layers) = serde_json::from_slice(&self.open(&self.note_file(outfit))?).ok()?;
+        (of == outfit).then_some(layers)
     }
 
     /// Remove the files of `items`: they are gone from the inventory.
@@ -551,6 +592,30 @@ mod tests {
         assert_eq!(store.read(item).expect("read").item(), Some(item));
         assert_eq!(store.stored([item, Uuid::from_u128(2)]), HashSet::from([item]));
         assert!(!store.keep(&worn).expect("same"), "not written again");
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn the_layers_of_an_outfit_are_noted_sealed_and_forgotten_with_the_pieces() {
+        let (account, store) = store(true);
+        let (outfit, shape) = (Uuid::from_u128(ITEM), Uuid::from_u128(2));
+        let noted = Layers {
+            shape: Some(shape),
+            layers: vec![Uuid::from_u128(4), Uuid::from_u128(3)],
+        };
+        store.note_layers(outfit, &noted).expect("written");
+        assert_eq!(store.layers(outfit), Some(noted.clone()));
+        let [file] = &files(&account)[..] else { panic!("one file") };
+        assert!(aurora_assets::sealed::is_sealed(&std::fs::read(file).expect("written")));
+        assert!(!file.to_string_lossy().contains(&outfit.to_string()));
+        forget(&account).expect("forgotten");
+        assert_eq!(store.layers(outfit), None);
+        // (neither the switch nor a run asks: nothing is written)
+        store.note_layers(outfit, &noted).expect("nothing");
+        assert!(files(&account).is_empty());
+        store.ask_begin().expect("a run");
+        store.note_layers(outfit, &noted).expect("written");
+        assert_eq!(files(&account).len(), 1);
         let _ = std::fs::remove_dir_all(account);
     }
 

@@ -172,6 +172,8 @@ pub(super) struct StandInSession {
     /// The outfits marked for "Keep now", in "Dress like..."; forgotten at
     /// a logout.
     marked: std::collections::HashSet<Uuid>,
+    /// The outfit and layers last noted by the switch.
+    noted: Option<(Uuid, pieces::Layers)>,
     /// The note a "Keep now" run left, as last read; none before it is.
     pub(super) back: Option<keep_now::Note>,
     /// The stand-in whose question about missing pieces its window shows.
@@ -1889,6 +1891,7 @@ impl App {
     /// place to reconnect to) is its own and nothing of it is held back.
     pub(super) fn end_standin_session(&mut self) {
         self.standins.marked.clear();
+        self.standins.noted = None;
         self.standins.back = None;
         // (the note of a run stays, for the next login)
         self.outfit_keep_left();
@@ -2219,6 +2222,7 @@ impl App {
             log::warn!("pieces for stand-ins not kept: {e}");
             self.standin_say(aurora_i18n::tr!("standin-pieces-unsaved"));
         }
+        self.standin_note_worn_layers();
     }
 
     /// The account's switch; none before a login, or where nothing is kept.
@@ -2314,6 +2318,37 @@ impl App {
             .collect()
     }
 
+    /// The layers and shape of `outfit`, noted with the pieces.
+    pub(super) fn standin_note_layers(&mut self, outfit: Uuid) -> std::io::Result<()> {
+        match self.world.standin_outfit_layers(outfit) {
+            Some(layers) => self.standin_piece_store().note_layers(outfit, &layers),
+            None => Ok(()),
+        }
+    }
+
+    /// While the switch is on: the layers of the outfit worn, once it is
+    /// saved as that outfit and when they change.
+    fn standin_note_worn_layers(&mut self) {
+        let inv = &self.world.inventory;
+        let Some(outfit) = crate::world::appearance::base(inv).filter(|_| !crate::world::appearance::dirty(inv)) else {
+            return;
+        };
+        if self.standin_keep_state() != Some(true) {
+            return;
+        }
+        let Some(layers) = self.world.standin_outfit_layers(outfit) else {
+            return;
+        };
+        let noted = (outfit, layers);
+        if self.standins.noted.as_ref() == Some(&noted) {
+            return;
+        }
+        if let Err(e) = self.standin_piece_store().note_layers(noted.0, &noted.1) {
+            log::warn!("layers of an outfit not noted: {e}");
+        }
+        self.standins.noted = Some(noted);
+    }
+
     /// The run wears nothing more: what we wear is looked at by the switch
     /// again.
     pub(super) fn standin_keep_now_end(&mut self) {
@@ -2378,6 +2413,7 @@ impl App {
         let _ = self.standins.keeping.wait();
         let account = crate::settings::account_dir(&self.world.agent_id);
         let removed = pieces::forget(&account);
+        self.standins.noted = None;
         self.standins.keeping.reset();
         self.world.standin_pieces_forgotten();
         // (a list half made knows pieces now gone)

@@ -680,6 +680,44 @@ impl World {
         contents.read.then_some(contents.objects)
     }
 
+    /// The shape and layers `outfit` puts on, the layers in the order they
+    /// lie (a link's description, as the outfit editor writes it); none while
+    /// that is not all known.
+    pub fn standin_outfit_layers(&self, outfit: Uuid) -> Option<Layers> {
+        const WEARABLES: [i32; 2] = [AT_CLOTHING, AT_BODYPART];
+        let inv = &self.inventory;
+        let folder = inv.folders.get(&outfit)?;
+        if folder.state != FetchState::Fetched {
+            return None;
+        }
+        let mut noted = Layers::default();
+        let mut layers = Vec::new();
+        for link in folder.items.iter().filter_map(|id| inv.items.get(id)).filter(|it| it.parent == outfit) {
+            let target = match link.asset_type {
+                24 => link.asset_id,
+                t if WEARABLES.contains(&t) => link.id,
+                _ => continue,
+            };
+            match inv.items.get(&target) {
+                Some(item) if WEARABLES.contains(&item.asset_type) => {
+                    let kind = item.flags & 0xff;
+                    if item.asset_type == AT_BODYPART && kind == 0 {
+                        noted.shape = Some(target);
+                    } else {
+                        layers.push((kind, link.desc.as_str(), target));
+                    }
+                }
+                Some(_) => {}
+                None if link.inv_type == IT_WEARABLE && !target.is_nil() && self.original_coming(target) => return None,
+                None => {}
+            }
+        }
+        layers.sort_unstable();
+        layers.dedup_by_key(|(_, _, item)| *item);
+        noted.layers = layers.into_iter().map(|(_, _, item)| item).collect();
+        Some(noted)
+    }
+
     fn outfit_contents(&self, folder: &Folder, points: &std::collections::HashMap<Uuid, u8>) -> Contents {
         let inv = &self.inventory;
         let mut contents = Contents {
@@ -1051,6 +1089,26 @@ mod tests {
         let store = PieceStore::new(pieces::folder(&account, "agni"), key, true);
         pieces::set_on(&account, true).expect("switched on");
         (account, store)
+    }
+
+    #[test]
+    fn an_outfits_layers_are_in_the_order_they_lie_and_the_shape_apart() {
+        let mut w = crate::world::standins::tests::world();
+        let me = me_outfit(&mut w, FetchState::Fetched);
+        // (shirt over shirt by the description, whatever the order in the folder)
+        for (item, asset_type, kind, desc) in [(700, 5, 4, "@0401"), (701, 13, 0, ""), (702, 5, 4, "@0400"), (703, 13, 1, "")] {
+            link_piece(&mut w, me, item, kind);
+            w.inventory.items.get_mut(&Uuid::from_u128(item)).expect("item").asset_type = asset_type;
+            let link = w.inventory.items.get_mut(&Uuid::from_u128(item + 1000)).expect("link");
+            link.asset_type = 24;
+            link.desc = desc.into();
+        }
+        let ids = |ids: &[u128]| ids.iter().copied().map(Uuid::from_u128).collect::<Vec<_>>();
+        let noted = w.standin_outfit_layers(me).expect("read");
+        assert_eq!(noted.shape, Some(Uuid::from_u128(701)));
+        assert_eq!(noted.layers, ids(&[703, 702, 700]));
+        w.inventory.folders.get_mut(&me).expect("me").state = FetchState::Unknown;
+        assert_eq!(w.standin_outfit_layers(me), None);
     }
 
     fn keep_worn(w: &World, store: &PieceStore) {

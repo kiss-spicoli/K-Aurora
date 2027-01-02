@@ -789,7 +789,7 @@ impl App {
                     None
                 } else if keeping && self.standin_keep_now_missing(outfit) == Some(0) {
                     // (the store is the run's progress: nothing to wear)
-                    Some(State::Done { missing: 0 })
+                    self.outfit_keep_noted(outfit).then_some(State::Done { missing: 0 })
                 } else {
                     Some(State::Loading {
                         since: now,
