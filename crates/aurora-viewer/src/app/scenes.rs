@@ -120,16 +120,23 @@ fn give_up_landed(waiting: &mut Option<Journey>) {
     waiting.take_if(|journey| journey.landed.is_some());
 }
 
-/// A view that waits is given up, and the window no longer says that it waits.
-/// Another teleport gives up any (`landed_only` false); Escape, "Reset camera"
-/// and walking only one whose teleport has landed (`landed_only`). Moving the
-/// camera by hand gives up none: people look around after landing.
+/// A view that waits is given up, and the window says so, or the view would
+/// seem to be lost. Another teleport gives up any (`landed_only` false);
+/// Escape, "Reset camera" and walking only one whose teleport has landed
+/// (`landed_only`). Moving the camera by hand gives up none: people look
+/// around after landing.
 pub(super) fn give_up_wait(waiting: &mut Option<Journey>, notice: &mut Option<String>, landed_only: bool) {
     if waiting.take_if(|journey| !landed_only || journey.landed.is_some()).is_some() {
-        *notice = None;
-        // else a view that never came would look like a fault
+        *notice = Some(tr!("scenes-view-called-off").to_string());
         log::info!("scenes: the waiting view is given up");
     }
+}
+
+/// The view a new "Teleport" brings from now on. It replaces the one that
+/// waited: what starting its teleport said of that one is no longer news.
+fn start_wait(waiting: &mut Option<Journey>, notice: &mut Option<String>, scene: Scene) {
+    *notice = None;
+    *waiting = Some(Journey::new(scene));
 }
 
 /// Walking or turning: what takes the camera back to the avatar
@@ -516,7 +523,7 @@ impl App {
         let scene = self.scene_saved(file)?;
         self.scene_teleport(&scene)?;
         // (after it: starting a teleport gives up the view of the last one)
-        self.scene_journey = Some(Journey::new(scene));
+        start_wait(&mut self.scene_journey, &mut self.scenes_ui.refusal, scene);
         log::info!("scenes: teleport asked");
         Ok(())
     }
@@ -1846,12 +1853,16 @@ mod tests {
         Some("said".to_owned())
     }
 
+    fn called_off() -> Option<String> {
+        Some(tr!("scenes-view-called-off").to_string())
+    }
+
     #[test]
-    fn another_teleport_gives_up_any_waiting_view_and_its_notice() {
+    fn another_teleport_gives_up_any_waiting_view_and_says_so() {
         let (mut journey, mut notice) = (waiting(false), said());
         give_up_wait(&mut journey, &mut notice, false);
         assert!(journey.is_none());
-        assert_eq!(notice, None);
+        assert_eq!(notice, called_off());
         // nothing waits: what the window says is of something else
         let mut notice = said();
         give_up_wait(&mut None, &mut notice, false);
@@ -1859,10 +1870,23 @@ mod tests {
     }
 
     #[test]
-    fn escape_and_walking_give_up_a_landed_view_and_its_notice() {
+    fn escape_and_walking_give_up_a_landed_view_and_say_so() {
         let (mut journey, mut notice) = (waiting(true), said());
         give_up_wait(&mut journey, &mut notice, true);
         assert!(journey.is_none());
+        assert_eq!(notice, called_off());
+        // a further step: nothing waits, and nothing more is said
+        let mut notice = said();
+        give_up_wait(&mut journey, &mut notice, true);
+        assert_eq!(notice, said());
+    }
+
+    #[test]
+    fn a_new_teleports_view_replaces_the_last_without_a_word() {
+        // what `begin_teleport` said of the view the press replaces
+        let (mut journey, mut notice) = (None, called_off());
+        start_wait(&mut journey, &mut notice, scenes::tests::scene("Second"));
+        assert!(journey.is_some_and(|journey| journey.scene == scenes::tests::scene("Second")));
         assert_eq!(notice, None);
     }
 

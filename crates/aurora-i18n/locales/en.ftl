@@ -19111,6 +19111,7 @@ scenes-teleport-refused = The teleport to { $region } was refused. The camera st
 scenes-teleport-failed = "{ $name }" was not restored: the teleport to { $region } failed or was cancelled.
 scenes-teleport-elsewhere = "{ $name }" was not restored: the teleport did not end in { $region }.
 scenes-restore-waits = "{ $name }" is waiting for { $region } to come into view. The camera moves to it if that happens shortly.
+scenes-view-called-off = The view was called off because you moved, reset the camera or started another teleport.
 scenes-camera-region-unseen = The camera was over { $region } when this Scene was saved, and that region is not in view from here. The camera stays where it is.
 scenes-restore-held = A Scene cannot be restored while the camera is restricted.
 scenes-restore-headset = A Scene cannot be restored in the VR headset.
