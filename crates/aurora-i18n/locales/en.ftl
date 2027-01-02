@@ -19169,6 +19169,7 @@ reference-holds-off = Switch the Reference off
 reference-holds-keep = Keep it on
 reference-holds-lighting = The Calibration Reference is on: your sky stays as it is.
 reference-off-by-look = The Calibration Reference went off because the look “{ $name }” was loaded, with its own settings, weather and sea too. Your sky and time of day are untouched. Switch it on again in World > Environment > Looks…
+reference-off-by-look-sky = The Calibration Reference went off because the look “{ $name }” was loaded, with its own settings, weather and sea too. This look shows the Reference’s own sky and water; yours are kept, and come back when you choose another. Switch it on again in World > Environment > Looks…
 looks-saved = Saved looks
 looks-name-hint = Name of the look
 looks-save = Save

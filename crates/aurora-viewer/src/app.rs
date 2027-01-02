@@ -4917,7 +4917,7 @@ impl App {
         // the Calibration Reference ends with the session, the user's own
         // settings back (after the two holds above, which it has the last
         // word over)
-        crate::looks::set_reference(&mut self.settings, false);
+        reference_notice::end_reference(&mut self.settings, &mut self.snapshots.settings_changed);
         self.follow_reference();
         // the login screen and Preferences say "L$" again, not the last grid's money
         aurora_i18n::set_currency("");
@@ -21467,7 +21467,12 @@ impl App {
                 self.snapshots.settings_changed = true;
             }
             BarAction::SavedGraphicsPreset(name) => {
-                if crate::graphics_presets::saved::select(&mut self.settings, &name) {
+                // a saved profile holds the water's effects, which stay
+                // under the Calibration Reference
+                let sky = self.sky_before_windows();
+                let selected = crate::graphics_presets::saved::select(&mut self.settings, &name);
+                self.put_sky_back(sky);
+                if selected {
                     self.settings.save();
                     self.snapshots.settings_changed = true;
                 }
@@ -22926,15 +22931,13 @@ impl App {
         // the panels hold the time of day shown and write it back to the
         // settings later in the frame: a choice made here (or by a reset)
         // goes to them first, or it is undone at once (#742)
-        if self.settings.time_of_day != time_of_day {
-            // refused here, not at the next frame: a save between would
-            // write it
-            if self.world.eep.user_refused() {
-                self.settings.time_of_day = time_of_day;
-            } else {
-                self.panels.time_of_day = self.settings.time_of_day;
-            }
-        }
+        reference_notice::preferences_time(
+            &mut self.settings,
+            &mut self.world.eep,
+            &mut self.panels.time_of_day,
+            time_of_day,
+            res.settings_replaced,
+        );
         // Repeatable live-scale profiling without taking the native pointer.
         if self.demo
             && matches!(self.frame_count, 740 | 980)
@@ -23096,6 +23099,7 @@ impl App {
             res.font_changed |= self.restore_settings(ctx, restored);
         }
         a.settings_changed = res.changed || std::mem::take(&mut self.folders.settings_changed);
+        a.settings_replaced = res.settings_replaced;
         a.ui_scale_changed = res.ui_scale_changed;
         a.font_changed = res.font_changed;
         if res.refresh_devices {
@@ -23168,10 +23172,12 @@ impl App {
     fn draw_ui(&mut self, ui: &mut egui::Ui, projector: &ui::hud::Projector, renderer: &Renderer) -> UiActions {
         // under the Calibration Reference no window changes the sky or the
         // water: what one did is put back, however the pass ended
-        let sky = self.sky_before_windows();
-        let actions = self.draw_windows(ui, projector, renderer);
-        self.put_sky_back(sky);
-        actions
+        reference_notice::windows_pass(
+            self,
+            |app| (&mut app.settings, &mut app.world.eep, app.panels.time_of_day),
+            |app| app.draw_windows(ui, projector, renderer),
+            |actions| actions.settings_replaced,
+        )
     }
 
     fn draw_windows(&mut self, ui: &mut egui::Ui, projector: &ui::hud::Projector, renderer: &Renderer) -> UiActions {
@@ -27087,6 +27093,8 @@ struct UiActions {
     bar: BarAction,
     command_search: Option<ui::command_search::Action>,
     settings_changed: bool,
+    /// All the settings were put in place at once (`windows_pass`).
+    settings_replaced: bool,
     ui_scale_changed: bool,
     font_changed: bool,
     cancel_loading: bool,
@@ -27130,6 +27138,7 @@ impl UiActions {
         }
         first(&mut self.command_search, later.command_search);
         self.settings_changed |= later.settings_changed;
+        self.settings_replaced |= later.settings_replaced;
         self.ui_scale_changed |= later.ui_scale_changed;
         self.font_changed |= later.font_changed;
         self.cancel_loading |= later.cancel_loading;

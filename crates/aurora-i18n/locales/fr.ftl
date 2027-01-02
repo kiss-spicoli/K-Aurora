@@ -19179,6 +19179,7 @@ reference-holds-off = Désactiver la référence
 reference-holds-keep = La laisser active
 reference-holds-lighting = La référence d’étalonnage est active : votre ciel reste tel quel.
 reference-off-by-look = La référence d’étalonnage s’est désactivée parce que le rendu « { $name } » a été chargé, avec ses propres réglages, météo et mer comprises. Votre ciel et l’heure sont intacts. Réactivez-la dans Monde > Environnement > Rendus…
+reference-off-by-look-sky = La référence d’étalonnage s’est désactivée parce que le rendu « { $name } » a été chargé, avec ses propres réglages, météo et mer comprises. Ce rendu montre le ciel et l’eau de la référence ; les vôtres sont conservés et reviennent quand vous en choisissez un autre. Réactivez-la dans Monde > Environnement > Rendus…
 looks-saved = Rendus enregistrés
 looks-name-hint = Nom du rendu
 looks-save = Enregistrer

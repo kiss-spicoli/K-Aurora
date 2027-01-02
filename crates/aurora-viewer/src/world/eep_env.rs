@@ -608,12 +608,13 @@ impl EnvSelector {
 
     /// "Apply only to myself" of the day cycle editor (setEnvironment(
     /// ENV_LOCAL, day)): a local day without an asset.
-    pub fn apply_local_day(&mut self, day: DayCycle) {
+    pub fn apply_local_day(&mut self, day: DayCycle) -> bool {
         if self.rlva_locked || self.user_refused() {
-            return;
+            return false;
         }
         self.photo_yield(SettingsKind::Day);
         self.apply_settings(Uuid::nil(), &Settings::Day(day), None, None);
+        true
     }
 
     pub fn set_edit_water(&mut self, water: WaterFrame) {
@@ -642,13 +643,14 @@ impl EnvSelector {
     /// "Apply only to myself" of an editor (setEnvironment(ENV_LOCAL, sky or
     /// water)): a fixed half of the local environment, without an asset,
     /// with the rights of the editor's settings.
-    pub fn apply_local_sky(&mut self, sky: SkyFrame, rights: SourceRights) {
+    pub fn apply_local_sky(&mut self, sky: SkyFrame, rights: SourceRights) -> bool {
         if self.rlva_locked || self.user_refused() {
-            return;
+            return false;
         }
         // an edited sky without an asset: "Personal lighting" edits it next
         self.photo_yield(SettingsKind::Sky);
         self.apply_sky(LocalOrigin::Personal(rights), sky);
+        true
     }
 
     /// The sky a saved look kept (only full rights skies are stored), over a
@@ -688,12 +690,13 @@ impl EnvSelector {
         now
     }
 
-    pub fn apply_local_water(&mut self, water: WaterFrame, rights: SourceRights) {
+    pub fn apply_local_water(&mut self, water: WaterFrame, rights: SourceRights) -> bool {
         if self.rlva_locked || self.user_refused() {
-            return;
+            return false;
         }
         self.photo_yield(SettingsKind::Water);
         self.apply_water(LocalOrigin::Inherited(rights), water);
+        true
     }
 
     /// The rights of the sky or water `current` returns (what a snapshot
@@ -2778,11 +2781,13 @@ pub(super) mod tests {
             ("shared", &|e| e.user_clear_local()),
             ("pick", &|e| e.request_local(SKY, SettingsKind::Sky)),
             ("inventory", &|e| e.request_local_item(SKY, SettingsKind::Sky)),
-            ("editor sky", &|e| e.apply_local_sky(SkyFrame::default(), SourceRights::Flags(0))),
-            ("editor water", &|e| {
-                e.apply_local_water(WaterFrame::default(), SourceRights::Flags(0))
+            ("editor sky", &|e| {
+                done.set(e.apply_local_sky(SkyFrame::default(), SourceRights::Flags(0)))
             }),
-            ("editor day", &|e| e.apply_local_day(day())),
+            ("editor water", &|e| {
+                done.set(e.apply_local_water(WaterFrame::default(), SourceRights::Flags(0)))
+            }),
+            ("editor day", &|e| done.set(e.apply_local_day(day()))),
             ("look", &|e| done.set(e.apply_look_sky(SkyFrame::default()))),
             ("preset", &|e| e.set_time_of_day(4)),
             ("lighting opens", &|e| e.capture_personal()),

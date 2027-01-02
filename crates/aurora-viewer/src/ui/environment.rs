@@ -633,15 +633,9 @@ impl EnvironmentUi {
                 .show(ui, |ui| {
                     // first and outside the distances' choice: it acts on the
                     // whole view, whatever is chosen there
-                    light_balance(ui, p, &mut self.balance, self.classic_sky);
-                    // (the gains are part of the reference's look, as the
-                    // Looks window says of every one of them)
-                    if self.reference {
-                        ui.weak(aurora_i18n::tr!("looks-reference-hint"));
-                    }
-                    widgets::divider(ui, p);
-                    // the sky stays as it is under the Calibration Reference:
-                    // its controls are gray, with the reason beside them
+                    // under the Calibration Reference the sky stays as it is
+                    // and the gains are the Reference's: the controls are
+                    // gray, with the reason beside them
                     let held = self.reference;
                     if held {
                         ui.label(RichText::new(aurora_i18n::tr!("reference-holds-lighting")).size(12.0).color(p.ink));
@@ -650,6 +644,13 @@ impl EnvironmentUi {
                         }
                         widgets::divider(ui, p);
                     }
+                    ui.add_enabled_ui(!held, |ui| light_balance(ui, p, &mut self.balance, self.classic_sky));
+                    // (the gains are part of the reference's look, as the
+                    // Looks window says of every one of them)
+                    if held {
+                        ui.weak(aurora_i18n::tr!("looks-reference-hint"));
+                    }
+                    widgets::divider(ui, p);
                     crate::ui::distance_bands::section(
                         ui,
                         p,

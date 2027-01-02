@@ -118,6 +118,7 @@ pub(super) fn restore_modal(ctx: &egui::Context, p: &Palette, s: &mut Settings, 
         if parts.settings {
             parts.settings = pending.backup.restore_settings(s);
             if parts.settings {
+                r.settings_replaced = true;
                 for page in Page::ALL {
                     st.after_reset(page, s, r);
                 }

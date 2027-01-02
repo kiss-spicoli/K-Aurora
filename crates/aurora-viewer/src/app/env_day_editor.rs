@@ -208,8 +208,9 @@ impl App {
                 DayAction::Save => self.day_editor_save(None),
                 DayAction::SaveAs(name) => self.day_editor_save(Some(name)),
                 DayAction::ApplyLocal => {
-                    if let Some(day) = self.day_editor.rendered().cloned() {
-                        self.world.eep.apply_local_day(day);
+                    if let Some(day) = self.day_editor.rendered().cloned()
+                        && self.world.eep.apply_local_day(day)
+                    {
                         self.day_editor.message = Some((aurora_i18n::tr!("ui-env-editor-applied").into(), false));
                     }
                 }

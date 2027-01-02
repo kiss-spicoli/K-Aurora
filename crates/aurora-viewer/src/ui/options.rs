@@ -1044,6 +1044,9 @@ pub struct OptionsResult {
     pub restart_for_dlss: bool,
     pub setting_unavailable: bool,
     pub toggle_flycam: bool,
+    /// All the settings were put in place at once: a backup restored,
+    /// everything reset, or the undo of a reset.
+    pub settings_replaced: bool,
     /// What Command Search counted as used often is forgotten.
     pub clear_command_search: bool,
     pub reset_anti_spam: bool,
@@ -3597,6 +3600,7 @@ fn reset_modal(ctx: &egui::Context, p: &Palette, st: &mut OptionsUi, open: bool)
 fn reset_all(s: &mut Settings, st: &mut OptionsUi, r: &mut OptionsResult, now: f64) {
     let before = Box::new(s.clone());
     s.reset_keeping_account();
+    r.settings_replaced = true;
     for page in Page::ALL {
         st.after_reset(page, s, r);
     }
@@ -3693,6 +3697,7 @@ fn undo_bar(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, st: &mut OptionsUi
         {
             match undo.before {
                 Before::Settings(before) => {
+                    r.settings_replaced = true;
                     *s = *before;
                     for page in Page::ALL {
                         st.after_reset(page, s, r);

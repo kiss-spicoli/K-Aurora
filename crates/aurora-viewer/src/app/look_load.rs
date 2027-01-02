@@ -46,7 +46,12 @@ impl App {
                     self.world.notifications.push(
                         Kind::Info,
                         aurora_i18n::tr!("looks-reference"),
-                        aurora_i18n::tr!("reference-off-by-look", name = name),
+                        // a look saved under the Reference shows its sky on
+                        if self.settings.reference_sky {
+                            aurora_i18n::tr!("reference-off-by-look-sky", name = name)
+                        } else {
+                            aurora_i18n::tr!("reference-off-by-look", name = name)
+                        },
                         Data::None,
                     );
                 }

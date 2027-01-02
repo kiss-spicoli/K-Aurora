@@ -237,14 +237,14 @@ impl App {
                     // shown once the editor closes
                     if let Some(doc) = &self.env_editor.doc {
                         let rights = self.env_editor_source_rights();
-                        match env_editor::frames(doc) {
-                            (Some(sky), _) => {
-                                self.world.eep.apply_local_sky(sky, rights);
-                            }
+                        let applied = match env_editor::frames(doc) {
+                            (Some(sky), _) => self.world.eep.apply_local_sky(sky, rights),
                             (_, Some(water)) => self.world.eep.apply_local_water(water, rights),
-                            _ => {}
+                            _ => false,
+                        };
+                        if applied {
+                            self.env_editor.message = Some((aurora_i18n::tr!("ui-env-editor-applied").into(), false));
                         }
-                        self.env_editor.message = Some((aurora_i18n::tr!("ui-env-editor-applied").into(), false));
                     }
                 }
                 EditorAction::Closed => self.world.eep.clear_edit(),

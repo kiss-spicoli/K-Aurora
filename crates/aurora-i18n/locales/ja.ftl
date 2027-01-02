@@ -18820,6 +18820,7 @@ reference-holds-off = 校正基準をオフにする
 reference-holds-keep = オンのままにする
 reference-holds-lighting = 校正基準がオンです。空はそのままになります。
 reference-off-by-look = ルック「{ $name }」を読み込んだため、校正基準はオフになりました。天気と海もルックの設定になります。空と時刻はそのままです。再びオンにするには ワールド > 環境 > ルック… を開いてください。
+reference-off-by-look-sky = ルック「{ $name }」を読み込んだため、校正基準はオフになりました。天気と海もルックの設定になります。このルックは校正基準の空と水を表示します。ご自分の空と水は保たれ、別のものを選ぶと戻ります。再びオンにするには ワールド > 環境 > ルック… を開いてください。
 looks-saved = 保存したルック
 looks-name-hint = ルックの名前
 looks-save = 保存

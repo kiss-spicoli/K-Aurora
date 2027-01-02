@@ -43,7 +43,10 @@ macro_rules! sky_and_water {
             }
 
             /// Puts them back. True: something had been changed.
-            pub fn keep(self, s: &mut Settings) -> bool {
+            pub fn keep(mut self, s: &mut Settings) -> bool {
+                // the weather's quality is a graphics setting, not a sky: a
+                // graphics level sets it
+                self.weather.quality = s.weather.quality;
                 if self == Self::of(s) {
                     return false;
                 }
