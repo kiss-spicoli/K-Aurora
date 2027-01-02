@@ -3280,7 +3280,7 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
     // level above); the sharp environment is a mirror's lobe, which that
     // occlusion leaves alone
     gloss_sky *= specular_occlusion(frag, r, 1.0 - spec.a, 1.0);
-    // the looks' reflection gain, on the reflected surroundings
+    // Light balance's reflection gain, on the reflected surroundings
     let env_plain = env_sky;
     env_sky *= frame.sky_horizon.w;
     glare_sky *= frame.sky_horizon.w;

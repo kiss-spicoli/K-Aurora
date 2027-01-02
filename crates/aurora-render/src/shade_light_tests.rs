@@ -735,9 +735,9 @@ fn rule(v: vec4<f32>) -> f32 {
     // the luminance that went, over what the face takes of it
     let base = base_color(0u, vec2<f32>(0.0), 0.0).rgb;
     let color = base * select(1.0, 0.96, pbr && v.y > 0.5) * select(1.0, 0.9, v.y > 0.5 && v.y < 1.5);
-    // (a legacy face keeps of its own light what its environment leaves, and
-    // in a reflection, below a reflection gain of 1, that much more)
-    let own = select(1.0 - 0.4 * select(1.0, min(GAIN, 1.0), v.x > 0.5), 1.0, pbr);
+    // (a legacy face keeps of its own light what its environment leaves,
+    // and below a reflection gain of 1 that much more)
+    let own = select(1.0 - 0.4 * min(GAIN, 1.0), 1.0, pbr);
     return dot(whole, LUMA) * (1.0 - left.g) / (dot(color, LUMA) * own * min(v.w, 1e3));
 }";
     let faces: Vec<[f32; 3]> = [0.0, 1.0]

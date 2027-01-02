@@ -2008,15 +2008,11 @@ pub struct Settings {
     /// written in their place.
     #[serde(skip)]
     pub photo_held: Option<crate::snapshot::quality::Held>,
-    /// Sunlight on surfaces, times this (looks; 1: the sky's own).
+    /// "Personal lighting" > "Light balance": the gains of sunlight, ambient
+    /// light and the reflections of the surroundings over the sky that is
+    /// shown, 1 as the sky is (`light_balance.rs`). A look holds them too.
     pub sun_gain: f32,
-    /// Ambient light on surfaces (sky and reflection probes), times this
-    /// (looks; 1: the sky's own).
     pub ambient_gain: f32,
-    /// The looks' reflection gain: the light of the surroundings reflected by
-    /// shiny and metallic surfaces (the sky, the probes, the mirrors). 1 is
-    /// the reference; the ambient gain leaves it alone, it only scales the
-    /// diffuse ambient.
     pub reflection_gain: f32,
     /// The Calibration Reference's sky and water are drawn instead of the
     /// environment's (looks.rs).
@@ -4246,13 +4242,15 @@ impl Settings {
         {
             self.graphics_saved_active = None;
         }
-        for gain in [&mut self.sun_gain, &mut self.ambient_gain, &mut self.reflection_gain] {
-            let range = crate::looks::GAIN_RANGE;
-            *gain = if gain.is_finite() {
-                gain.clamp(*range.start(), *range.end())
-            } else {
-                1.0
-            };
+        {
+            use crate::light_balance::{FILL_SCALE, SUN_SCALE};
+            for (gain, scale) in [
+                (&mut self.sun_gain, SUN_SCALE),
+                (&mut self.ambient_gain, FILL_SCALE),
+                (&mut self.reflection_gain, FILL_SCALE),
+            ] {
+                *gain = if gain.is_finite() { scale.clamp(*gain) } else { 1.0 };
+            }
         }
         for profile in self.world_context_menus.profiles.values_mut() {
             profile.locked = true;
@@ -9132,6 +9130,40 @@ mod tests {
         assert_eq!(Settings::default().group_snooze_minutes, 15);
         let huge = read(serde_json::json!({ "group_snooze_minutes": u32::MAX }));
         assert_eq!(huge.group_snooze_minutes, GROUP_SNOOZE_MAX_MINUTES);
+    }
+
+    /// Gains as the build before saved them (its sliders ran from 0 to 3) are
+    /// read, drawn, saved and read again as they were; 1.01 is next to the
+    /// slider's catch at 1 and stays 1.01. A saved look holds them too.
+    #[test]
+    fn saved_light_balance_gains_survive_a_load_a_drawing_and_a_save() {
+        let path = scratch_settings_file();
+        std::fs::write(
+            &path,
+            r#"{"sun_gain": 2.5, "ambient_gain": 0.37, "reflection_gain": 1.01,
+                "looks": {"Mine": {"values": {"sun_gain": 2.75, "ambient_gain": 0.02, "reflection_gain": 3.0}}}}"#,
+        )
+        .expect("a made-up settings file");
+        let gains = |s: &Settings| [s.sun_gain, s.ambient_gain, s.reflection_gain];
+        let mut loaded = Settings::load_from(&path);
+        assert_eq!(gains(&loaded), [2.5, 0.37, 1.01]);
+        [loaded.sun_gain, loaded.ambient_gain, loaded.reflection_gain] =
+            crate::ui::environment::gains_after_the_lighting_window(gains(&loaded));
+        loaded.save_to(&path);
+        let mut again = Settings::load_from(&path);
+        assert_eq!(gains(&again), [2.5, 0.37, 1.01]);
+        crate::looks::apply(&mut again, "Mine");
+        assert_eq!(gains(&again), [2.75, 0.02, 3.0]);
+        crate::looks::save(&mut again, "Copy", None);
+        again.save_to(&path);
+        let mut last = Settings::load_from(&path);
+        assert_eq!(gains(&last), [2.75, 0.02, 3.0]);
+        for name in ["Mine", "Copy"] {
+            last.sun_gain = 1.0;
+            crate::looks::apply(&mut last, name);
+            assert_eq!(gains(&last), [2.75, 0.02, 3.0], "{name}");
+        }
+        let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
     }
 
     fn scratch_settings_file() -> PathBuf {

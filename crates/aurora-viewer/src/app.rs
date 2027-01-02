@@ -1624,9 +1624,8 @@ pub struct App {
     env_scan: bool,
     /// The local environment the last look load replaced, for its undo.
     look_env: Option<Box<crate::world::eep_env::LocalAside>>,
-    /// "Personal lighting" was open last frame (captures on opening).
-    /// Personal Lighting changed the night sky's place: saved once the
-    /// mouse button is up.
+    /// Personal Lighting changed a setting (the night sky's place, the light
+    /// balance, the distances): saved once the mouse button is up.
     lighting_unsaved: bool,
     /// Sky and water editors (LLFloaterFixedEnvironment).
     env_editor: ui::env_editor::EnvEditorUi,
@@ -15912,16 +15911,14 @@ impl App {
             );
         }
         // Light balance, held with the distances while @setenv holds the
-        // environment: the window that sets them is closed then
+        // environment (the window that sets them is closed then); none of it
+        // on the classic skies, whose light is drawn as the sky says
         let env_held = self.rlva_environment_windows_locked();
-        let [sun_gain, ambient_gain, reflection_gain] = crate::looks::drawn_gains(
+        let [sun_gain, ambient_gain, reflection_gain] = crate::light_balance::drawn_gains(
             [self.settings.sun_gain, self.settings.ambient_gain, self.settings.reflection_gain],
-            env_held,
+            env_held || env.sky.no_post,
         );
-        // the looks' sun gain, on the lit surfaces (not the classic skies)
-        if !env.sky.no_post {
-            env.sun_color *= sun_gain;
-        }
+        env.sun_color *= sun_gain;
         if let Some(sun) = self.demo.then(crate::demo::sun_override).flatten() {
             env.sun_dir = sun;
         }
@@ -16520,9 +16517,8 @@ impl App {
             sky_zenith: env.zenith,
             sky_horizon: env.horizon,
             ground_color: env.ground,
-            // (neither on the classic skies, as the sun gain)
-            ambient_gain: if env.sky.no_post { 1.0 } else { ambient_gain },
-            reflection_gain: if env.sky.no_post { 1.0 } else { reflection_gain },
+            ambient_gain,
+            reflection_gain,
             fog_color: env.fog_color,
             fog_density: env.fog_density,
             exposure: self.photo_exposure(),
