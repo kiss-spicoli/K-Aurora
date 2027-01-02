@@ -346,6 +346,16 @@ impl App {
         }
     }
 
+    /// For the demo: whether a run is wearing or putting back, and how many
+    /// of the chosen outfits are done.
+    pub(crate) fn outfit_keep_seen(&self) -> Option<(bool, usize, usize)> {
+        let b = self.outfit_batch.as_ref().filter(|b| b.keep.is_some())?;
+        let on = matches!(b.phase, Phase::Running { .. } | Phase::Restoring { .. });
+        let chosen = b.entries.iter().filter(|e| e.chosen);
+        let done = chosen.clone().filter(|e| matches!(e.state, State::Done { .. })).count();
+        Some((on, done, chosen.count()))
+    }
+
     /// Whether the batch under way takes pictures.
     pub(crate) fn outfit_portraits_on(&self) -> bool {
         self.outfit_batch.as_ref().is_some_and(|b| b.keep.is_none())

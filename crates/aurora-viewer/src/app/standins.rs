@@ -1945,6 +1945,7 @@ impl App {
                 Self::demo_mode().as_deref(),
                 None | Some("save" | "restore" | "locks" | "locks-restore" | "offset" | "offset-restore" | "dress" | "dress-restore")
                     | Some("wardrobe" | "wardrobe-restore")
+                    | Some("keepnow" | "keepnow-cut" | "keepnow-back")
             )
     }
 
@@ -2948,6 +2949,103 @@ impl App {
         }
     }
 
+    /// `AURORA_DEMO_STANDINS=keepnow`: we wear the made-up "Me" outfit, and
+    /// "Dress like..." opens. The marks, "Keep now", Start and Stop are
+    /// pressed from outside. `=keepnow-cut` ends the program in the middle of
+    /// the run, as a crash does; `=keepnow-back` is the start after it, where
+    /// "put back" is pressed.
+    fn standin_demo_keep_now(&mut self, way: &str) {
+        use crate::world::standins::dress::DEMO_RED;
+        const DONE: u8 = 9;
+        if self.standins.demo.step == DONE {
+            return;
+        }
+        let me = Uuid::from_u128(0x57a9_d001);
+        if self.frame_count == 300 {
+            self.world.demo_me_outfit();
+            self.world.demo_outfits();
+        }
+        if self.frame_count < 600 || !self.world.standins_loaded() {
+            return;
+        }
+        if self.standins.demo.since.is_none() {
+            self.standin_demo_clips();
+            if self.world.new_standin(false).is_ok() {
+                self.standins.demo.start = Some(self.frame_count);
+                self.standins.demo.since = Some(std::time::Instant::now());
+            }
+            return;
+        }
+        let number = self.world.standin_list().first().map_or(0, |s| s.0);
+        let base = crate::world::appearance::base(&self.world.inventory);
+        let noted = self.standin_note_file().there();
+        let off = self.standin_keep_state() == Some(false);
+        let waited = self.standins.demo.since.map_or(0.0, |s| s.elapsed().as_secs_f32());
+        let start = self.standins.demo.start.unwrap_or_default();
+        let seen = self.outfit_keep_seen();
+        let mut finish = false;
+        match self.standins.demo.step {
+            0 if way == "-back" && self.frame_count >= start + 400 => {
+                let untouched = noted && base != Some(me);
+                self.demo_check(untouched, "the note is there and nothing was put on by itself");
+                self.standins.demo.step = 2;
+            }
+            0 if way != "-back" && self.frame_count == start + 30 => {
+                self.apply_appearance_action(crate::world::appearance::Action::Wear(me, false));
+                self.standins.demo.step = 1;
+            }
+            1 if base == Some(me) && self.frame_count >= start + 200 => {
+                self.demo_check(off && !noted, "we wear Me, the switch is off and there is no note");
+                self.standin_read_me_outfits();
+                self.standin_menu_do(number, MenuAction::DressLike);
+                self.standins.demo.step = 2;
+            }
+            2 if way == "-back" => {
+                if !noted && base == Some(me) {
+                    self.demo_check(true, "put back: we wear Me again and the note is gone");
+                    finish = true;
+                }
+            }
+            2 => {
+                if let Some((true, done, _)) = seen {
+                    if !self.standins.demo.asked {
+                        self.standins.demo.asked = true;
+                        self.demo_check(noted && off, "the run began with a note, the switch still off");
+                    }
+                    if way == "-cut" && done > 0 && base != Some(me) {
+                        log::info!(
+                            "demo standins: PASS (cut after {done} outfits, {} failures)",
+                            self.standins.demo.failures
+                        );
+                        std::process::exit(0);
+                    }
+                } else if let Some((false, done, chosen)) = seen
+                    && self.standins.demo.asked
+                {
+                    log::info!("demo standins: the run ended with {done} of {chosen} outfits done");
+                    let back = base == Some(me) && !noted && off;
+                    self.demo_check(back, "Me is on again, the note gone and the switch off");
+                    let red = Uuid::from_u128(DEMO_RED);
+                    let kept = self.standin_piece_store().stored([red]).contains(&red);
+                    let worn = self.world.outfit_attachment_items().contains(&red);
+                    // (a run stopped early may not have reached it)
+                    self.demo_check((kept || done < chosen) && !worn, "the red hat is kept and off us");
+                    finish = true;
+                }
+            }
+            _ => {}
+        }
+        if !finish && waited > 600.0 {
+            log::info!("demo standins: not run (step {})", self.standins.demo.step);
+            self.standins.demo.step = DONE;
+        }
+        if finish {
+            self.standins.demo.step = DONE;
+            let verdict = if self.standins.demo.failures == 0 { "PASS" } else { "FAIL" };
+            log::info!("demo standins: {verdict} ({} failures)", self.standins.demo.failures);
+        }
+    }
+
     /// A looping motion that bends a finger, drops the jaw and moves a wrist
     /// out of its place: what Reset pose has to clear.
     fn standin_demo_grimace(&mut self) -> Uuid {
@@ -3251,6 +3349,10 @@ impl App {
         }
         if mode == "wardrobe" || mode == "wardrobe-restore" {
             self.standin_demo_wardrobe(mode == "wardrobe");
+            return;
+        }
+        if let Some(way) = mode.strip_prefix("keepnow") {
+            self.standin_demo_keep_now(way);
             return;
         }
         let frame = self.frame_count;
