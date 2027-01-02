@@ -30,6 +30,8 @@ pub fn demo_rez(item: &aurora_net::AttachRequest) -> Option<Vec<aurora_net::obje
 const DEMO_HUD: u128 = 0x57a9_f003;
 /// A piece the "Me" outfit gets later, worn by neither.
 const DEMO_OLD: u128 = 0x57a9_f004;
+/// The cuff of the demo that locks itself.
+pub const DEMO_CUFF: u128 = 0x57a9_e200;
 
 /// How many outfits of the list are asked for at one look.
 const ASK_OUTFITS: usize = 64;
@@ -326,6 +328,75 @@ impl World {
         self.demo_link(me, DEMO_HUD, "Demo HUD", 6, 31);
         self.demo_wear(DEMO_BLUE, "Demo blue band", 5, [0.1, 0.3, 0.95, 1.0]);
         self.demo_list_worn();
+    }
+
+    /// Demo only: two painted layers in "Me", in an order, so that a run has
+    /// an order of layers to put back.
+    pub fn demo_me_layers(&mut self) {
+        let me = Uuid::from_u128(0x57a9_d001);
+        for (n, name) in ["Demo freckle layer", "Demo eyeliner layer"].into_iter().enumerate() {
+            self.demo_link(me, 0x57a9_e100 + n as u128, name, 5, 14);
+            let link = self.inventory.folders.get(&me).and_then(|f| f.items.last().copied());
+            if let Some(link) = link.and_then(|id| self.inventory.items.get_mut(&id)) {
+                link.desc = format!("@14{n:02}");
+            }
+        }
+    }
+
+    /// Demo only: "Demo autumn suit" gets a cuff, which the demo locks once it
+    /// is on, and a link to a thing that is not in the inventory.
+    pub fn demo_keep_faults(&mut self) {
+        let suit = Uuid::from_u128(0x57a9_d102);
+        self.demo_link(suit, DEMO_CUFF, "Demo locked cuff", 6, 3);
+        let link = aurora_net::inventory::InvItem {
+            id: Uuid::from_u128(0x57a9_e2fe),
+            parent: suit,
+            asset_id: Uuid::from_u128(0x57a9_e2ff),
+            asset_type: 24,
+            inv_type: 6,
+            owner: self.agent_id,
+            ..Default::default()
+        };
+        if let Some(f) = self.inventory.folders.get_mut(&suit) {
+            f.items.push(link.id);
+            self.inventory.items.insert(link.id, link);
+        }
+    }
+
+    /// Demo only: what is on us, for the log: each attached object with its
+    /// item's name and its point, and each layer and body part of the Current
+    /// Outfit with its order.
+    pub fn demo_worn_lines(&self) -> Vec<String> {
+        let name = |id: &Uuid| self.inventory.items.get(id).map_or_else(|| id.to_string(), |i| i.name.clone());
+        let mut lines = Vec::new();
+        if let Some(own) = self.objects.index_of_uuid(&self.agent_id) {
+            for o in self.objects.subtree(own).into_iter().filter_map(|i| self.objects.get(i)) {
+                if let Some(item) = crate::world::objects::attachment_item_of(&o.name_values) {
+                    lines.push(format!("attachment '{}' at point {}", name(&item), o.attachment_point()));
+                }
+            }
+        }
+        let cof = appearance::cof(&self.inventory).and_then(|c| self.inventory.folders.get(&c));
+        for link in cof.into_iter().flat_map(|f| &f.items).filter_map(|id| self.inventory.items.get(id)) {
+            let target = self.inventory.items.get(&link.asset_id);
+            if let Some(it) = target.filter(|it| matches!(it.asset_type, 5 | 13)) {
+                let (kind, order) = (it.flags & 0xff, &link.desc);
+                lines.push(format!("wearable '{}' type {kind} order '{order}'", it.name));
+            }
+        }
+        lines.sort();
+        lines
+    }
+
+    /// Demo only: the object `item` is worn as.
+    pub fn demo_attachment_object(&self, item: Uuid) -> Option<Uuid> {
+        let own = self.objects.index_of_uuid(&self.agent_id)?;
+        self.objects
+            .subtree(own)
+            .into_iter()
+            .filter_map(|i| self.objects.get(i))
+            .find(|o| crate::world::objects::attachment_item_of(&o.name_values) == Some(item))
+            .map(|o| o.full_id)
     }
 
     /// Demo only: outfits of every kind the list of "Dress like..." shows,

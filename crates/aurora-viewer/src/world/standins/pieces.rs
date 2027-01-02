@@ -101,6 +101,12 @@ impl PieceStore {
         self.folder.join(format!("{}.{EXTENSION}", self.names.name(&item)))
     }
 
+    /// Demo only: a folder where the file of `item` would be, so that it
+    /// cannot be written.
+    pub fn demo_block(&self, item: Uuid) -> io::Result<()> {
+        std::fs::create_dir_all(self.file(item))
+    }
+
     /// Store a piece as we wear it now, over what was stored of its item.
     /// False when nothing was to be written: the same is there, or no key is
     /// kept.

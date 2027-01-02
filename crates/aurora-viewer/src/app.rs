@@ -4378,6 +4378,13 @@ impl App {
                 return;
             }
             if let NetCommand::UpdateOutfit { request, change } = &cmd {
+                if std::env::var_os("AURORA_DEMO_STANDINS").is_some()
+                    && let Some((_, links)) = &change.cof
+                {
+                    for l in links {
+                        log::info!("demo standins: sent: link '{}' order '{}'", l.name, l.desc);
+                    }
+                }
                 let result = crate::world::appearance::demo_mutate(&mut self.world.inventory, self.world.agent_id, change);
                 if result.is_ok()
                     && let Some(folder) = &change.create
@@ -4410,6 +4417,11 @@ impl App {
             // the demo backpack comes back with its prims; other outfit
             // objects are invisible placeholders
             if let NetCommand::RezAttachments(items) = &cmd {
+                if std::env::var_os("AURORA_DEMO_STANDINS").is_some() {
+                    for i in items {
+                        log::info!("demo standins: sent: attach '{}' point {} add {}", i.name, i.point, i.add);
+                    }
+                }
                 // the simulator refuses a coalesced object, with its own
                 // English alert (CantAttackMultipleObjOneSpot)
                 let (refused, items): (Vec<_>, Vec<_>) = items.iter().partition(|item| {

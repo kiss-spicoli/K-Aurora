@@ -241,6 +241,11 @@ struct Demo {
     opened: bool,
     asked: bool,
     stopped: bool,
+    /// Keep now: the mid-run log is written, the cuff is locked, and since
+    /// when the run is over.
+    logged: bool,
+    locked: bool,
+    over: Option<std::time::Instant>,
     /// Wardrobe: how far the scenario is.
     step: u8,
 }
@@ -1957,7 +1962,7 @@ impl App {
                 Self::demo_mode().as_deref(),
                 None | Some("save" | "restore" | "locks" | "locks-restore" | "offset" | "offset-restore" | "dress" | "dress-restore")
                     | Some("wardrobe" | "wardrobe-restore")
-                    | Some("keepnow" | "keepnow-cut" | "keepnow-back")
+                    | Some("keepnow" | "keepnow-cut" | "keepnow-back" | "keepnow-faults")
             )
     }
 
@@ -2969,7 +2974,9 @@ impl App {
     /// "Dress like..." opens. The marks, "Keep now", Start and Stop are
     /// pressed from outside. `=keepnow-cut` ends the program in the middle of
     /// the run, as a crash does; `=keepnow-back` is the start after it, where
-    /// "put back" is pressed.
+    /// "put back" is pressed, with "Demo autumn suit" on. `=keepnow-faults`
+    /// has a piece that cannot be written, one that is gone and one that gets
+    /// locked. What is on us is logged before, during and after.
     fn standin_demo_keep_now(&mut self, way: &str) {
         use crate::world::standins::dress::DEMO_RED;
         const DONE: u8 = 9;
@@ -2980,6 +2987,12 @@ impl App {
         if self.frame_count == 300 {
             self.world.demo_me_outfit();
             self.world.demo_outfits();
+            self.world.demo_me_layers();
+            if way == "-faults" {
+                self.world.demo_keep_faults();
+                self.settings.rlva_enabled = true;
+                self.rlva_sync_settings();
+            }
         }
         if self.frame_count < 600 || !self.world.standins_loaded() {
             return;
@@ -3004,7 +3017,9 @@ impl App {
             0 if way == "-back" && self.frame_count >= start + 400 => {
                 let untouched = noted && base != Some(me);
                 self.demo_check(untouched, "the note is there and nothing was put on by itself");
-                self.standins.demo.step = 2;
+                let suit = Uuid::from_u128(0x57a9_d102);
+                self.apply_appearance_action(crate::world::appearance::Action::Wear(suit, false));
+                self.standins.demo.step = 3;
             }
             0 if way != "-back" && self.frame_count == start + 30 => {
                 self.apply_appearance_action(crate::world::appearance::Action::Wear(me, false));
@@ -3019,21 +3034,39 @@ impl App {
             }
             1 if base == Some(me) && self.frame_count >= start + 200 && !crate::world::appearance::dirty(&self.world.inventory) => {
                 self.demo_check(off && !noted, "we wear Me, the switch is off and there is no note");
+                self.standin_demo_log_worn("before Start");
+                if way == "-faults"
+                    && let Err(e) = self.standin_piece_store().demo_block(Uuid::from_u128(DEMO_RED))
+                {
+                    log::info!("demo standins: the red hat's file could not be blocked: {e}");
+                }
                 self.standin_read_me_outfits();
                 self.standin_menu_do(number, MenuAction::DressLike);
                 self.standins.demo.step = 2;
             }
+            3 if self.frame_count >= start + 700 && base != Some(me) => {
+                self.standin_demo_log_worn("before put back");
+                self.standins.demo.step = 2;
+            }
             2 if way == "-back" => {
-                if !noted && base == Some(me) {
+                if !noted && base == Some(me) && self.standin_demo_settled() {
+                    self.standin_demo_log_worn("after put back");
                     self.demo_check(true, "put back: we wear Me again and the note is gone");
                     finish = true;
                 }
             }
             2 => {
+                if way == "-faults" {
+                    self.standin_demo_lock_cuff();
+                }
                 if let Some((true, done, _)) = seen {
                     if !self.standins.demo.asked {
                         self.standins.demo.asked = true;
                         self.demo_check(noted && off, "the run began with a note, the switch still off");
+                    }
+                    if done > 0 && base != Some(me) && !self.standins.demo.logged {
+                        self.standins.demo.logged = true;
+                        self.standin_demo_log_worn("during the run");
                     }
                     if way == "-cut" && done > 0 && base != Some(me) {
                         log::info!(
@@ -3044,15 +3077,23 @@ impl App {
                     }
                 } else if let Some((false, done, chosen)) = seen
                     && self.standins.demo.asked
+                    && self.standin_demo_settled()
                 {
+                    self.standin_demo_log_worn("after the run");
                     log::info!("demo standins: the run ended with {done} of {chosen} outfits done");
                     let back = base == Some(me) && !noted && off;
                     self.demo_check(back, "Me is on again, the note gone and the switch off");
                     let red = Uuid::from_u128(DEMO_RED);
                     let kept = self.standin_piece_store().stored([red]).contains(&red);
                     let worn = self.world.outfit_attachment_items().contains(&red);
-                    // (a run stopped early may not have reached it)
-                    self.demo_check((kept || done < chosen) && !worn, "the red hat is kept and off us");
+                    if way == "-faults" {
+                        let cuff = Uuid::from_u128(crate::world::standins::dress::DEMO_CUFF);
+                        let left = self.world.outfit_attachment_items().contains(&cuff);
+                        self.demo_check(!kept && !worn && left, "the red hat is not kept and off us, the cuff stays on");
+                    } else {
+                        // (a run stopped early may not have reached it)
+                        self.demo_check((kept || done < chosen) && !worn, "the red hat is kept and off us");
+                    }
                     finish = true;
                 }
             }
@@ -3067,6 +3108,47 @@ impl App {
             let verdict = if self.standins.demo.failures == 0 { "PASS" } else { "FAIL" };
             log::info!("demo standins: {verdict} ({} failures)", self.standins.demo.failures);
         }
+    }
+
+    /// Ten seconds since the first call: what was sent has arrived.
+    fn standin_demo_settled(&mut self) -> bool {
+        self.standins
+            .demo
+            .over
+            .get_or_insert_with(std::time::Instant::now)
+            .elapsed()
+            .as_secs()
+            >= 10
+    }
+
+    fn standin_demo_log_worn(&self, when: &str) {
+        for line in self.world.demo_worn_lines() {
+            log::info!("demo standins: worn {when}: {line}");
+        }
+    }
+
+    /// The cuff of `=keepnow-faults`, once on us, locks itself.
+    fn standin_demo_lock_cuff(&mut self) {
+        let cuff = Uuid::from_u128(crate::world::standins::dress::DEMO_CUFF);
+        let Some(object) = self.world.demo_attachment_object(cuff) else {
+            return;
+        };
+        if self.standins.demo.locked || self.world.rlva_attachment_item(object) != Some(cuff) {
+            return;
+        }
+        self.standins.demo.locked = true;
+        let said = aurora_net::ChatMessage {
+            from_name: "Demo locked cuff".to_owned(),
+            source_id: object,
+            owner_id: self.world.agent_id,
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            region: None,
+            position: Vec3::ZERO,
+            message: "@detach=n".to_owned(),
+        };
+        let taken = self.world.rlva.receive_with(&said, None);
+        log::info!("demo standins: the cuff asked to be locked, taken: {taken}");
     }
 
     /// A looping motion that bends a finger, drops the jaw and moves a wrist
