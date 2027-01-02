@@ -1368,6 +1368,7 @@ impl App {
                     crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("standin_dress_scroll")
                         .max_height(most)
+                        .min_scrolled_height(most)
                         .show(ui, |ui| {
                             ui.label(aurora_i18n::tr!("standin-dress-like-title", name = name.as_str()));
                             match &me {
