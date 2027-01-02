@@ -10632,6 +10632,11 @@ impl App {
         self.object_menu_demo_steps();
         self.object_export_demo_steps();
         self.release_keys_demo_steps();
+        // AURORA_DEMO_LINEUP: the line-up's camera
+        if self.frame_count == 400 && crate::demo::lineup() {
+            let (eye, focus) = crate::demo::lineup_view();
+            self.camera.set_view(eye, focus, &mut self.world.agent, &self.settings.camera);
+        }
         if self.frame_count == 400
             && let Ok(mode) = std::env::var("AURORA_DEMO_BEACONS")
         {
