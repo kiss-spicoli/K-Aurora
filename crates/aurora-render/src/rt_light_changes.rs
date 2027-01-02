@@ -63,9 +63,28 @@ pub(crate) struct SkyLight {
     /// What the hits take of the sky's ambient (rt_shadows.rs
     /// `traced_ambient`, as the shader reads it).
     pub share: f32,
+    /// The reflection gain, which the hits take on what their faces mirror.
+    pub mirror: f32,
 }
 
 impl SkyLight {
+    /// From the frame's rows: `sky` is zenith, horizon and ground, the
+    /// horizon's w the reflection gain and the ground's the ambient gain,
+    /// which is taken into the three colours so that its jump is seen too.
+    pub fn of_frame(sun: Option<Vec3>, sun_color: [f32; 4], sky: [[f32; 4]; 3], share: f32) -> Self {
+        let rgb = |c: [f32; 4]| Vec3::new(c[0], c[1], c[2]);
+        let [zenith, horizon, ground] = sky;
+        SkyLight {
+            sun,
+            sun_color: rgb(sun_color),
+            zenith: rgb(zenith) * ground[3],
+            horizon: rgb(horizon) * ground[3],
+            ground: rgb(ground) * ground[3],
+            share,
+            mirror: horizon[3],
+        }
+    }
+
     fn sunlight(&self) -> f32 {
         match self.sun {
             Some(_) => self.sun_color.dot(LUMINANCE).max(0.0),
@@ -151,8 +170,9 @@ fn mattering(light: f32, reach: f32, falloff: f32, sky: f32) -> f32 {
 }
 
 /// Whether the sun's or the sky's light is a quarter from what the history
-/// holds, the sun elsewhere, or the hits' share of the ambient a quarter
-/// of it away (another sky's probe ambiance).
+/// holds, the sun elsewhere, the hits' share of the ambient a quarter of it
+/// away (another sky's probe ambiance), or the reflection gain a quarter
+/// from it.
 fn sky_changed(then: &SkyLight, now: &SkyLight) -> bool {
     let turned = match (then.sun, now.sun) {
         (Some(a), Some(b)) => a.angle_between(b) > SUN_TURN,
@@ -162,6 +182,7 @@ fn sky_changed(then: &SkyLight, now: &SkyLight) -> bool {
         || changed(then.sunlight(), now.sunlight())
         || changed(then.skylight(), now.skylight())
         || (now.share - then.share).abs() > CHANGE
+        || changed(then.mirror, now.mirror)
 }
 
 /// `then` a frame's share nearer `now`, as the history takes a frame.
@@ -176,6 +197,7 @@ fn followed(then: &SkyLight, now: &SkyLight, follow: f32) -> SkyLight {
         horizon: then.horizon.lerp(now.horizon, follow),
         ground: then.ground.lerp(now.ground, follow),
         share: then.share + (now.share - then.share) * follow,
+        mirror: then.mirror + (now.mirror - then.mirror) * follow,
     }
 }
 
@@ -360,6 +382,7 @@ mod tests {
             horizon: Vec3::ZERO,
             ground: Vec3::ZERO,
             share: 1.0,
+            mirror: 1.0,
         }
     }
 
@@ -371,6 +394,7 @@ mod tests {
             horizon: Vec3::splat(0.4),
             ground: Vec3::splat(0.2),
             share: 1.0,
+            mirror: 1.0,
         }
     }
 
@@ -563,6 +587,25 @@ mod tests {
             };
             assert_eq!(step(&mut c, &[], sky), Changed::default());
         }
+    }
+
+    #[test]
+    fn the_frames_rows_hand_over_both_gains() {
+        let row = [0.5, 0.5, 0.5, 0.0];
+        // the reflection gain in the horizon's w, the ambient gain in the ground's
+        let sky = [row, [0.5, 0.5, 0.5, 3.0], [0.5, 0.5, 0.5, 2.0]];
+        let got = SkyLight::of_frame(None, row, sky, 1.0);
+        assert_eq!(got.mirror, 3.0);
+        assert_eq!(got.zenith, Vec3::ONE);
+        assert_eq!(got.horizon, Vec3::ONE);
+        assert_eq!(got.ground, Vec3::ONE);
+        assert_eq!(got.sun_color, Vec3::splat(0.5));
+    }
+
+    #[test]
+    fn a_jump_of_the_reflection_gain_is_a_change_everywhere() {
+        let mut c = started(&[], noon());
+        assert!(step(&mut c, &[], SkyLight { mirror: 3.0, ..noon() }).everywhere);
     }
 
     #[test]

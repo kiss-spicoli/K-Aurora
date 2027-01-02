@@ -33,12 +33,15 @@
 //! block counts those before it, and a light's place is that count and the
 //! projectors below it in its block.
 //!
+//! The other views have the uniform's 64 alone; a flat avatar's picture
+//! takes those at its avatar (`for_picture`).
+//!
 //! The longer list, the 64 lights the other views keep and the frame
 //! without projectors that skips their walk come from #3246 (RheaMercury);
 //! the walk one word at a time from #7086 (PumpkinSpicePanda).
 
 use crate::light_tiles::{LightSets, Reach, SLICES, TILES, reach, view_forward};
-use crate::types::PointLight;
+use crate::types::{ImpostorCapture, PointLight};
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
 
@@ -98,6 +101,88 @@ pub(crate) fn read_by(sets: &mut LightSets, lights: &[PointLight]) -> usize {
     sets.grid[3] = most_on_a_fragment();
     sets.forward[3] = placed_first(lights) as f32;
     shown
+}
+
+/// Half the height of an avatar (m): a lamp this near lights some of it as if
+/// it stood at it.
+const BODY: f32 = 1.0;
+
+/// The distance attenuation of a lamp (`ll_light_atten` in common.wgsl): `d`
+/// is the distance over its radius.
+fn attenuation(d: f32, falloff: f32) -> f32 {
+    let f = falloff.max(0.0);
+    let x = 1.0 - ((d + f) / (1.0 + f)).clamp(0.0, 1.0);
+    x * x * 2.0
+}
+
+/// Whether a flat avatar's picture takes the lamps at its avatar when a frame
+/// has more than the uniform holds. AURORA_PICTURE_LAMPS=0 for a comparison:
+/// the frame's first 64, those nearest to the camera.
+pub(crate) fn pictures_take_their_own() -> bool {
+    static OWN: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *OWN.get_or_init(|| std::env::var("AURORA_PICTURE_LAMPS").map_or(true, |v| v.trim() != "0"))
+}
+
+/// The lamps of a flat avatar's picture, of a frame's `lights`, for an avatar
+/// drawn `at` and shows within `within` of there (m); `None` while the
+/// uniform holds them all. The frame's first 64 are those nearest to the
+/// camera, and an avatar drawn as a picture is far from it: it stood dark
+/// under a lamp past them. The studio lights come first, as everywhere, then
+/// the lamps that light the avatar most, in the frame's order; of both, only
+/// those that can reach it take a place. A light painting's lamps, eight of a
+/// frame at most, are studio lights too, but hold their places wherever they
+/// are: the frames of an exposure differ in them alone, and each must leave a
+/// picture the same room for the others (`PaintedFrame::of_sum`). Equal lamps
+/// go by a fixed order, not by their places in the frame's list, which the
+/// camera changes.
+fn for_picture(lights: &[PointLight], at: Vec3, within: f32) -> Option<Vec<PointLight>> {
+    const HELD: usize = crate::light_tiles::LIGHTS;
+    if lights.len() <= HELD {
+        return None;
+    }
+    let studio = |l: &PointLight| l.source_id >= 1 << 24;
+    // how far the lamp is, if it can light something of the avatar
+    let reaches = |l: &PointLight| {
+        let distance = l.position.distance(at);
+        // (a projector lights nothing behind its apex)
+        let behind = |p: &crate::types::Projector| p.direction.dot(at - p.origin) < -within;
+        (distance <= l.radius + within && !l.projector.as_ref().is_some_and(behind)).then_some(distance)
+    };
+    let painted = |l: &PointLight| l.source_id >= 1 << 25;
+    let first = lights.iter().filter(|l| studio(l) && (painted(l) || reaches(l).is_some()));
+    let mut taken: Vec<PointLight> = first.take(HELD).copied().collect();
+    let room = HELD - taken.len();
+    // of each lamp that can reach: how much of it does, how far it is, and
+    // its place in the list
+    let mut near: Vec<(f32, f32, usize)> = lights
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| !studio(l))
+        .filter_map(|(i, l)| {
+            let distance = reaches(l)?;
+            let d = (distance - BODY).max(0.0) / l.radius.max(1e-3);
+            Some((l.color.abs().max_element() * attenuation(d, l.falloff), distance, i))
+        })
+        .collect();
+    if near.len() > room {
+        let name = |i: usize| (lights[i].source_id, lights[i].position.to_array().map(f32::to_bits));
+        near.select_nth_unstable_by(room, |a, b| {
+            b.0.total_cmp(&a.0)
+                .then(a.1.total_cmp(&b.1))
+                .then_with(|| name(a.2).cmp(&name(b.2)))
+                .then(a.2.cmp(&b.2))
+        });
+        near.truncate(room);
+        near.sort_unstable_by_key(|n| n.2);
+    }
+    taken.extend(near.iter().map(|n| lights[n.2]));
+    Some(taken)
+}
+
+/// [`for_picture`] for the picture `capture`: the lamps where its avatar
+/// stands, not those where the picture is taken from.
+pub(crate) fn for_capture(lights: &[PointLight], capture: &ImpostorCapture) -> Option<Vec<PointLight>> {
+    for_picture(lights, capture.at, capture.reach())
 }
 
 /// Blocks of 32 lights.
@@ -229,6 +314,11 @@ impl LightList {
             wholes: Vec::new(),
             projectors: Vec::new(),
         }
+    }
+
+    /// Includes projectors beyond the frame uniform's two masks.
+    pub(crate) fn has_projectors(&self) -> bool {
+        !self.projectors.is_empty()
     }
 
     /// Write `lights` ([`MAX`] at most) for the frame, those of `merged` with
@@ -1100,7 +1190,13 @@ fn next_whole(walk: ptr<function, LightWalk>, most: u32) -> i32 { return -1; }
 ",
         );
         source += walk_struct(&common);
-        let constants = ["WALK_FIRST", "WALK_END_SHIFT", "WALK_PROJECTORS", "WALK_REACHED"];
+        let constants = [
+            "WALK_FIRST",
+            "WALK_END_SHIFT",
+            "WALK_PROJECTORS",
+            "WALK_REACHED",
+            "FOLD_BLEND_POINTS",
+        ];
         source += &shader_function(&common, "listed_word", &constants);
         source += "var<private> listed_point: vec3<f32>;\n";
         for name in [
@@ -1543,6 +1639,260 @@ fn rule(v: vec4<f32>) -> f32 {
                 std::hint::black_box(fill(&mut sets, &camera, std::hint::black_box(&list), true));
             }
             println!("{n} lights: {:.1} us", start.elapsed().as_secs_f64() * 1e6 / 200.0);
+        }
+    }
+
+    /// The reach of a flat avatar's picture (`ImpostorCapture::reach`).
+    const PICTURE: f32 = 3.11;
+
+    /// `n` lamps in a row, none within reach of an avatar at x = 100.
+    fn row(n: usize) -> Vec<PointLight> {
+        (0..n).map(|i| light(Vec3::new(i as f32 * 0.5, 0.0, 2.0), 5.0, false)).collect()
+    }
+
+    fn places(lights: &[PointLight]) -> Vec<[u32; 3]> {
+        lights.iter().map(|l| l.position.to_array().map(f32::to_bits)).collect()
+    }
+
+    #[test]
+    fn a_picture_takes_the_lamp_over_its_avatar_however_late_it_comes() {
+        let mut lights = row(64);
+        lights.push(light(Vec3::new(100.0, 0.0, 2.0), 5.0, false));
+        let taken = for_picture(&lights, Vec3::new(100.0, 0.0, 0.0), PICTURE).unwrap();
+        // the others cannot reach it
+        assert_eq!(places(&taken), places(&lights[64..]));
+    }
+
+    #[test]
+    fn with_64_lamps_or_fewer_a_picture_takes_the_frames_list() {
+        assert!(for_picture(&row(64), Vec3::ZERO, PICTURE).is_none());
+        assert!(for_picture(&[], Vec3::ZERO, PICTURE).is_none());
+    }
+
+    #[test]
+    fn the_studio_lights_come_first_then_the_lamps_that_light_the_avatar_most() {
+        let at = Vec3::new(100.0, 0.0, 0.0);
+        // 3 studio lights by the avatar
+        let mut lights: Vec<PointLight> = (0..3)
+            .map(|i| PointLight {
+                source_id: (1 << 24) + i,
+                ..light(at + Vec3::new(i as f32 - 1.0, 1.0, 2.0), 5.0, false)
+            })
+            .collect();
+        // 100 lamps over the avatar, every second one bright
+        lights.extend((0..100).map(|i| PointLight {
+            color: Vec3::splat(if i % 2 == 0 { 1.0 } else { 0.1 }),
+            ..light(at + Vec3::new(i as f32 * 0.001, 0.0, 2.0), 10.0, false)
+        }));
+        let taken = for_picture(&lights, at, PICTURE).unwrap();
+        assert_eq!(taken.len(), 64);
+        assert_eq!(places(&taken[..3]), places(&lights[..3]));
+        // the 50 bright ones and 11 dim ones, all in the frame's order
+        assert_eq!(taken[3..].iter().filter(|l| l.color.x == 1.0).count(), 50);
+        assert!(taken[3..].windows(2).all(|w| w[0].position.x < w[1].position.x));
+    }
+
+    /// Two studio spots that look down, one well under the avatar and one over
+    /// it, and a studio bulb far away: the avatar keeps its own lamps.
+    #[test]
+    fn a_studio_light_that_cannot_reach_the_avatar_takes_no_place() {
+        let at = Vec3::new(100.0, 0.0, 0.0);
+        let studio = |i: u32, l: PointLight| PointLight {
+            source_id: (1 << 24) + i,
+            ..l
+        };
+        let mut lights = vec![
+            studio(0, light(at - Vec3::new(0.0, 0.0, 4.0), 10.0, true)),
+            studio(1, light(at + Vec3::new(0.0, 0.0, 4.0), 10.0, true)),
+            studio(2, light(Vec3::new(0.0, 0.0, 2.0), 5.0, false)),
+        ];
+        lights.extend((0..64).map(|i| light(at + Vec3::new(i as f32 * 0.001, 0.0, 2.0), 10.0, false)));
+        let taken = for_picture(&lights, at, PICTURE).unwrap();
+        assert_eq!(taken.len(), 64);
+        // the spot over it, then all of its own lamps but the weakest one
+        assert_eq!(places(&taken[..1]), places(&lights[1..2]));
+        assert!(taken[1..].iter().all(|l| l.source_id < 1 << 24));
+    }
+
+    /// The frames of an exposure differ in the painting's lamps alone, dark ones
+    /// among them: none may leave a picture more or fewer of the others.
+    #[test]
+    fn a_paintings_lamps_hold_their_places_wherever_they_are() {
+        let at = Vec3::new(100.0, 0.0, 0.0);
+        let own: Vec<PointLight> = (0..100)
+            .map(|i| light(at + Vec3::new(i as f32 * 0.001, 0.0, 2.0), 10.0, false))
+            .collect();
+        let others = |painted: &[PointLight]| {
+            let taken = for_picture(&[painted, &own].concat(), at, PICTURE).unwrap();
+            places(&taken.into_iter().filter(|l| l.source_id < 1 << 24).collect::<Vec<_>>())
+        };
+        let eight = |l: PointLight| -> Vec<PointLight> {
+            (0..8)
+                .map(|k| PointLight {
+                    source_id: (1 << 25) + k,
+                    ..l
+                })
+                .collect()
+        };
+        let dark = eight(PointLight {
+            color: Vec3::ZERO,
+            ..light(Vec3::ZERO, 0.01, false)
+        });
+        let lit = eight(light(at + Vec3::new(0.0, 0.0, 2.0), 1.5, false));
+        assert_eq!(others(&dark).len(), 56);
+        assert_eq!(others(&dark), others(&lit));
+    }
+
+    #[test]
+    fn equal_lamps_are_taken_the_same_whatever_their_order_in_the_frame() {
+        let at = Vec3::new(100.0, 0.0, 0.0);
+        let mut lights: Vec<PointLight> = (0..100)
+            .map(|i| light(at + Vec3::new(0.0, 0.0, 2.0) + Vec3::new(i as f32, 0.0, 0.0) * 1e-6, 10.0, false))
+            .collect();
+        let sorted = |lights: &[PointLight]| {
+            let mut taken = places(&for_picture(lights, at, PICTURE).unwrap());
+            taken.sort_unstable();
+            taken
+        };
+        let first = sorted(&lights);
+        assert_eq!(first.len(), 64);
+        lights.reverse();
+        assert_eq!(sorted(&lights), first);
+        lights.rotate_left(37);
+        assert_eq!(sorted(&lights), first);
+    }
+
+    #[test]
+    fn a_lamp_that_cannot_reach_the_avatar_takes_no_place() {
+        let at = Vec3::new(100.0, 0.0, 0.0);
+        let mut lights = row(64);
+        // just within reach of the picture, and just past it
+        lights.push(light(at + Vec3::new(0.0, 0.0, 8.0), 5.0, false));
+        lights.push(light(at + Vec3::new(0.0, 0.0, 8.2), 5.0, false));
+        // projectors that look down (`light`): over the avatar, and well under it
+        lights.push(light(at + Vec3::new(0.0, 0.0, 4.0), 10.0, true));
+        lights.push(light(at - Vec3::new(0.0, 0.0, 4.0), 10.0, true));
+        let taken = for_picture(&lights, at, PICTURE).unwrap();
+        assert_eq!(places(&taken), places(&[lights[64], lights[66]]));
+    }
+
+    /// A walk through many more lamps than a picture holds, in steps of a
+    /// centimetre: lamps come into the chosen 64 and leave them at every few
+    /// steps, and the light they give the avatar must not jump for it, in any
+    /// of its colors. Through white lamps, and through the same ones each red,
+    /// green or blue: a channel jumps more there, as one lamp takes the place
+    /// of another of the same strength and another color.
+    #[test]
+    fn a_walk_through_many_lamps_does_not_jump_a_pictures_light() {
+        let mut seed = 5_u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as f32 / (1 << 24) as f32
+        };
+        let white: Vec<PointLight> = (0..1500)
+            .map(|i| PointLight {
+                source_id: i,
+                color: Vec3::splat(0.2 + rnd() * 0.8),
+                ..light(
+                    Vec3::new(rnd() * 40.0 - 15.0, rnd() * 30.0 - 15.0, rnd() * 6.0),
+                    4.0 + rnd() * 8.0,
+                    false,
+                )
+            })
+            .collect();
+        let colored: Vec<PointLight> = white
+            .iter()
+            .map(|&l| {
+                let mut tint = [0.1; 3];
+                tint[l.source_id as usize % 3] = 1.0;
+                PointLight {
+                    color: l.color * Vec3::from(tint),
+                    ..l
+                }
+            })
+            .collect();
+        // what some lamps give to a point
+        let on = |some: &[PointLight], p: Vec3| -> Vec3 {
+            let one = |l: &PointLight| l.color * attenuation(l.position.distance(p) / l.radius, l.falloff);
+            some.iter().map(one).sum()
+        };
+        for (what, lamps, most) in [("white", &white, 0.02), ("colored", &colored, 0.05)] {
+            // the avatar's middle, its head and its feet
+            for point in [Vec3::ZERO, Vec3::Z, -Vec3::Z] {
+                let mut last: Option<(Vec3, Vec3, Vec<u32>)> = None;
+                let (mut jump, mut smooth, mut share, mut changes) = (0.0_f32, 0.0_f32, 1.0_f32, 0);
+                for step in 0..=1000 {
+                    let at = Vec3::new(step as f32 * 0.01, 0.0, 1.0);
+                    let taken = for_picture(lamps, at, PICTURE).unwrap();
+                    let ids: Vec<u32> = taken.iter().map(|l| l.source_id).collect();
+                    let (chosen, all) = (on(&taken, at + point), on(lamps, at + point));
+                    if let Some((chosen_before, all_before, ids_before)) = &last {
+                        jump = jump.max(((chosen - *chosen_before).abs() / chosen).max_element());
+                        smooth = smooth.max(((all - *all_before).abs() / all).max_element());
+                        changes += usize::from(*ids_before != ids);
+                    }
+                    share = share.min((chosen / all).min_element());
+                    last = Some((chosen, all, ids));
+                }
+                println!(
+                    "{what}, point {:+}: largest step of the chosen {:.3} %, of all lamps {:.3} %; {changes} changes of the set; chosen hold at least {:.0} % of all",
+                    point.z,
+                    jump * 100.0,
+                    smooth * 100.0,
+                    share * 100.0
+                );
+                assert!(changes > 50, "{changes}");
+                assert!(jump < most, "{what}: {jump}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_picture_taken_from_far_off_takes_the_lamps_where_its_avatar_stands() {
+        let at = Vec3::new(100.0, 0.0, 0.0);
+        // 64 lamps about the picture's eye, and one over the avatar
+        let eye = at - Vec3::new(40.0, 0.0, 0.0);
+        let mut lights: Vec<PointLight> = (0..64)
+            .map(|i| light(eye + Vec3::new(i as f32 * 0.01, 0.0, 2.0), 5.0, false))
+            .collect();
+        lights.push(light(at + Vec3::new(0.0, 0.0, 2.0), 5.0, false));
+        let capture = ImpostorCapture {
+            tile: 0,
+            eye,
+            view: Mat4::IDENTITY,
+            half: 1.4,
+            depth: 4.8,
+            at,
+            opaque: Vec::new(),
+            blend: Vec::new(),
+        };
+        let taken = for_capture(&lights, &capture).unwrap();
+        assert_eq!(places(&taken), places(&lights[64..]));
+    }
+
+    /// `cargo test -p aurora-render --release -- --ignored --nocapture pictures_lamps`
+    #[test]
+    #[ignore = "a measurement"]
+    fn the_time_the_choice_of_a_pictures_lamps_takes() {
+        let eye = Vec3::new(120.0, 90.0, 25.0);
+        // spread around, then all of them within reach of the avatar
+        for (what, list) in [
+            ("spread", lights(4096, eye, 11)),
+            (
+                "all in reach",
+                (0..4096)
+                    .map(|i| light(eye + Vec3::splat(i as f32 * 1e-4), 20.0, i % 5 == 3))
+                    .collect(),
+            ),
+        ] {
+            let start = std::time::Instant::now();
+            for _ in 0..200 {
+                std::hint::black_box(for_picture(std::hint::black_box(&list), eye, PICTURE));
+            }
+            println!(
+                "4096 lamps, {what}: {:.1} us a picture",
+                start.elapsed().as_secs_f64() * 1e6 / 200.0
+            );
         }
     }
 }

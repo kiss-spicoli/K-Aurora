@@ -183,6 +183,9 @@ ordinary sampled-texture limit, avoiding the former 79-page ceiling on Metal.
   stops the follow; an optional teleport resumes following when blocked.
 - **Your own sky and water**, with EEP sky, water and day-cycle editors,
   personal previews and parcel or region environment settings.
+- **Light balance**: in Personal Lighting, gains for the sunlight, the
+  ambient light on surfaces and the reflections, kept with your settings and
+  never written into a sky; not under a classic sky.
 - **Smoother avatars**: movement of the people around you extrapolated and
   smoothed between two server updates.
 - **Mouselook that plays right**: hold the right button to zoom, and
@@ -562,7 +565,8 @@ simulator's physics.
   ([details](UPDATES.md)).
 - **Maps that read at a glance**: a mini-map that draws buildings as the ground
   they cover, and a globe for the world map.
-- **About Land in three pages**, and a main menu you can rearrange.
+- **About Land in three pages**, and a main menu you can rearrange. Click the
+  heading of one of its sub-menus to keep it open as a small window.
 - **Double-click to walk, run or teleport**, and content-rating controls for
   places and teleport offers.
 - **For the curious**: debug overlays, and a resource monitor that shows where
