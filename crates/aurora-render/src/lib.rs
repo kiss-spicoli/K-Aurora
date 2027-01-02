@@ -26,7 +26,17 @@ static ENV_WGSL: &str = include_str!("shaders/env.wgsl");
 /// The baked `env.wgsl`, from its one copy above.
 #[inline(never)]
 pub(crate) fn env_wgsl() -> &'static str {
-    ENV_WGSL
+    // Test build only, never for Aurora: AURORA_DEMO_SEA_BEFORE=1 in the demo
+    // puts the far sea's former fade (12e617601) back, for a look at both.
+    static SHOWN: std::sync::OnceLock<&'static str> = std::sync::OnceLock::new();
+    SHOWN.get_or_init(|| {
+        if std::env::var_os("AURORA_DEMO").is_none() || std::env::var_os("AURORA_DEMO_SEA_BEFORE").is_none() {
+            return ENV_WGSL;
+        }
+        let (now, before) = ("smoothstep(1.0, 4.0, out);", "smoothstep(256.0, 1024.0, along);");
+        assert_eq!(ENV_WGSL.matches(now).count(), 1, "the far sea's fade");
+        Box::leak(ENV_WGSL.replace(now, before).into_boxed_str())
+    })
 }
 
 pub mod adapter_choice;

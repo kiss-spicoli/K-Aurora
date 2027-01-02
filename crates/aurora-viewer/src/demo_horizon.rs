@@ -65,9 +65,26 @@ pub fn apply(settings: &mut crate::settings::Settings) {
     }
 }
 
+/// Test build only, never for Aurora: AURORA_DEMO_HORIZON_DOWN=1 looks straight
+/// down, from the free camera, and lets go of it after a few seconds.
+fn down() -> bool {
+    std::env::var_os("AURORA_DEMO_HORIZON_DOWN").is_some()
+}
+
+/// Whether the view straight down is still held (without a capture).
+pub fn holds() -> bool {
+    static SINCE: OnceLock<std::time::Instant> = OnceLock::new();
+    scenario().is_some() && down() && SINCE.get_or_init(std::time::Instant::now).elapsed().as_secs() < 8
+}
+
 /// Where the demo camera stands and looks.
 pub fn view() -> Option<(Vec3, Vec3)> {
     let s = scenario()?;
+    // Test build only: straight down over the region
+    if down() {
+        let eye = Vec3::new(128.0, 60.0, WATER + s.height);
+        return Some((eye, eye + Vec3::new(0.0, 0.017, -1.0) * s.height));
+    }
     let eye = Vec3::new(128.0, 1.0, WATER + s.height);
     Some((eye, eye + Vec3::new(0.0, -1000.0, 0.0)))
 }

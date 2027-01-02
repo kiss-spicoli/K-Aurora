@@ -30892,7 +30892,7 @@ impl App {
         if let Some((eye, target)) = crate::demo::far_terrain::view().or_else(crate::demo::horizon::view)
             && self.camera.initialized()
             && std::env::var_os("AURORA_DEMO_CAM").is_none()
-            && self.capture.as_ref().is_some_and(|(frames, _)| !frames.is_empty())
+            && (self.capture.as_ref().is_some_and(|(frames, _)| !frames.is_empty()) || crate::demo::horizon::holds())
         {
             self.camera.start_free(&mut self.world.agent, &self.settings.camera);
             if let Some(free) = self.camera.free_mut() {
