@@ -116,6 +116,7 @@ pub const AUTHORS: &[&str] = &[
     "Jose I. Echevarria",
     "Kadah Coba",
     "Katharine Berry",
+    "Kissmy Spicoli",
     "Kitty Barnett",
     "Latif Khalifa",
     "Liny Odell",
@@ -181,11 +182,14 @@ pub const AUTHORS: &[&str] = &[
 /// person listed under the other. Only the tests read it, to keep the card in
 /// step with NOTICE.md.
 #[cfg(test)]
-const OTHER_NAMES: &[&str] = &[
+pub const OTHER_NAMES: &[&str] = &[
     // the card's intro names the viewers they make
     "The Phoenix Firestorm Project",
     "Firestorm Viewer Project",
     "Alchemy Viewer Project",
+    // the viewers of Chanayane and of Kissmy Spicoli
+    "AyaneStorm",
+    "KStorm",
     // listed as LordGregGreg Back and Armin Weatherwax
     "Greg Hendrickson",
     "arminweatherwax",

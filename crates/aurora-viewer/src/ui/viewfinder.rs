@@ -20,17 +20,19 @@ mod dock;
 mod isolate;
 mod light;
 mod looks;
+pub mod open_shutter;
 pub mod placed_lights;
 mod presets;
 mod quick_menu;
 pub(super) mod side_panel;
+pub mod strobe_page;
 pub(super) use controls::segmented;
 pub(crate) use controls::top_room;
 pub use controls::{CamMode, Pad, roll_text};
 pub use dock::DockTool;
-pub(crate) use dock::{DOCK_ROOM, DOCK_SIDE, dock_face, dock_frame, windows_room};
+pub(crate) use dock::{DOCK_SIDE, dock_face, dock_frame, windows_room};
 use dock::{SHUTTER_SIDE, columns_on, dock_left, histogram_place};
-pub use isolate::{Isolate, IsolateRow};
+pub use isolate::{Isolate, IsolateRow, RowKind};
 pub use presets::{Preset, PresetForm, anchor_icon};
 #[cfg(test)]
 mod message_tests;
@@ -63,6 +65,11 @@ pub struct Viewfinder {
     pub studio: bool,
     /// The camera presets panel (`presets`) and its saving form.
     pub presets: bool,
+    /// The light painting's panel, whether it was there at the last frame, and
+    /// a setting of its light not saved yet.
+    pub open_shutter: bool,
+    open_shutter_seen: bool,
+    brush_moved: bool,
     pub preset_form: PresetForm,
     pub dial: Dial,
     /// The shutter half-pressed (Enter or the button held).
@@ -216,8 +223,6 @@ pub struct Frame<'a> {
     pub preset_object: Option<String>,
     /// The poser's window shows over the viewfinder.
     pub posing: bool,
-    /// The My Lights window is open.
-    pub my_lights: bool,
     /// The dock's Inventory and Edit buttons.
     pub inventory: DockTool,
     pub edit: DockTool,
@@ -226,6 +231,8 @@ pub struct Frame<'a> {
     /// What the light panel's studio lights are placed with; None where
     /// there are none (the Avatar Studio, which has its own).
     pub placed: Option<placed_lights::PlacedView>,
+    /// What the light painting's panel is told; None out of the world.
+    pub painting: Option<open_shutter::Here>,
     /// The texture the studio spot shown there projects.
     pub placed_texture: Option<placed_lights::ShownTexture>,
     /// The interface's pictures, by texture.
@@ -266,8 +273,6 @@ pub enum Out {
     Preset(Preset),
     /// The poser's window opened or closed (#1389).
     Poser,
-    /// The My Lights window opened or closed.
-    MyLights,
     /// The inventory opened over the picture, or closed (#2349).
     Inventory,
     /// The Build tools opened over the picture, or closed.
@@ -820,7 +825,6 @@ impl Viewfinder {
             self.bottom_bar(ctx, p, &back, screen, s, panel, fov, f, ctl, &mut out);
             let tools = dock::Tools {
                 posing: f.posing,
-                my_lights: f.my_lights,
                 isolating: f.isolation.mode != crate::snapshot::isolate::Mode::Off,
                 inventory: f.inventory,
                 edit: f.edit,
@@ -905,9 +909,10 @@ impl Viewfinder {
         if self.light {
             self.light_panel(ctx, p, screen, panel, view, f, &mut out);
         }
+        self.open_shutter_panel(ctx, p, screen, (&mut s.brush, &mut s.strobe), panel, f, &mut out);
         if self.isolate {
             self.isolate_picking(ctx, p, frame, f, &mut out);
-            self.isolate_panel(ctx, p, screen, f, &mut out);
+            self.isolate_panel(ctx, p, screen, panel.exposed(), f, &mut out);
         }
         if self.presets {
             self.preset_picking(ctx, p, frame, f, &mut out);
