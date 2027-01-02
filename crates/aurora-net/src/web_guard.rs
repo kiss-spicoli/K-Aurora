@@ -77,7 +77,9 @@ const KNOWN: &[(&str, usize, &str)] = &[
     ("aurora-viewer/src/snapshot/profile.rs", 1, "photo_held_refusal, in app/snapshot.rs"),
     (
         "aurora-voice/src/session.rs",
-        5,
+        7,
+        // two of them send our network addresses after the region's answer
+        // (send_candidates, upstream #7673): part of setting the connection up
         "mic off and our own position while adopted; the connection is still set up and closed",
     ),
 ];
