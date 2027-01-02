@@ -23,8 +23,9 @@
 //! The Legacy Viewer keeps the 256 nearest lights within the draw distance
 //! (RenderLocalLightCount) and draws those in the camera's frustum. The main
 //! view here takes up to 4096 (`aurora_render::light_list`), the other views
-//! the first 64: the lights whose sphere reaches the frustum come first,
-//! nearest first, then the others while room is left. Nearest by distance alone, the worn
+//! the first 64, and a flat avatar's picture the 64 at its avatar. In the
+//! list the lights whose sphere reaches the frustum come first, nearest
+//! first, then the others while room is left. Nearest by distance alone, the worn
 //! lights of a crowd around and behind the camera filled the list and the
 //! lights in front of it went out as it turned (#1032).
 //!

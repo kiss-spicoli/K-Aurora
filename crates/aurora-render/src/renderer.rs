@@ -20451,6 +20451,11 @@ impl Backend {
             let mut cf = f.clone();
             cf.shadows = false;
             cf.proj = ortho_reverse_z(c.half.max(0.1), 0.05, c.depth.max(0.5));
+            // past 64 lamps, those at its own avatar, not those at the camera
+            let own = crate::light_list::pictures_take_their_own();
+            if own && let Some(lamps) = crate::light_list::for_capture(&f.lights, c) {
+                cf.lights = std::sync::Arc::new(lamps);
+            }
             let mut u = self.frame_uniforms(&cf, c.view, None, &cascades, &splits, &sky_air);
             u.misc = [0.0, 0.0, 0.0, 1.0];
             u.clip_plane = [0.0; 4];
@@ -30500,6 +30505,7 @@ fn check(@builtin(global_invocation_id) id: vec3<u32>) {
         assert_eq!(pictures.cards(&sprites)[1].tile, tile | IMPOSTOR_FULLBRIGHT);
         pictures.skip(&[ImpostorCapture {
             tile,
+            at: Vec3::ZERO,
             eye: Vec3::ZERO,
             view: Mat4::IDENTITY,
             half: 1.0,

@@ -18,7 +18,7 @@
 
 use aurora_render::{
     IMPOSTOR_CAPTURES, IMPOSTOR_FULLBRIGHT, IMPOSTOR_MAX_TILES, IMPOSTOR_PENDING, IMPOSTOR_TILE, IMPOSTOR_TILES, ImpostorCapture,
-    ImpostorSprite,
+    ImpostorSprite, PointLight,
 };
 use glam::Vec3;
 use std::collections::{HashMap, HashSet};
@@ -26,10 +26,13 @@ use std::time::Instant;
 
 use super::blend_order::{self, BlendEntry};
 use super::{CullView, ObjGpu, Scene};
+use crate::snapshot::placed_lights::FrameLight;
 
 /// Half size of the framed square around an avatar (m): body, hair, worn
 /// objects.
 const HALF: f32 = 1.4;
+/// Depth of the framed volume (m).
+const DEPTH: f32 = 2.0 * HALF + 2.0;
 /// View turned by more than this since the picture: take a new one.
 const MAX_ANGLE_COS: f32 = 0.9976; // 4°
 /// The avatar moved by more than this: take a new one.
@@ -37,6 +40,12 @@ const MAX_MOVE: f32 = 0.3;
 /// An impostor is posed again this long before its picture is due (s), so
 /// that the frame that takes it has a fresh pose.
 const POSE_LEAD: f32 = 0.05;
+/// A picture that a change of light made due is taken for that only once it is
+/// this old (s). A studio light that changes at every frame (it stays with our
+/// walking avatar, or a camera track plays it) would otherwise have the
+/// pictures it reaches taken anew at every frame. A change is not sure to be
+/// shown within this time: with many pictures to take, it waits for its turn.
+const LIGHT_WAIT: f32 = 0.25;
 
 /// How impostors are posed. The Legacy Viewer animates an impostor only on
 /// the frames that may refresh its picture (LLVOAvatar::computeNeedsUpdate,
@@ -196,6 +205,10 @@ struct State {
     /// The picture shows the silhouette (`Far::silhouette` when taken).
     silhouette: bool,
     seen: Instant,
+    /// In view at the last `plan`: its picture may be taken.
+    shown: bool,
+    /// Its picture holds light that is no more (`Impostors::lights_changed`).
+    due: bool,
 }
 
 #[derive(Default)]
@@ -205,9 +218,20 @@ pub struct Impostors {
     capacity: u32,
     /// Wearer of the object on which the camera is focused.
     pub(super) focus: Option<usize>,
+    /// "Only studio lights" and the studio lights, as the pictures on show
+    /// last knew them (`studio_lights`).
+    studio_only: bool,
+    studio: Vec<FrameLight>,
+    /// The due pictures that may be taken next (`line_up`).
+    next: Vec<usize>,
 }
 
 impl Scene {
+    /// See [`Impostors::studio_lights`].
+    pub fn studio_lights(&mut self, only: bool, lights: &[FrameLight]) {
+        self.impostors.studio_lights(only, lights);
+    }
+
     /// The same restrictions apply to granting a full slot and to
     /// selecting a resident by clicking their picture with the camera.
     pub(super) fn ready_for_focus(&self, idx: usize) -> bool {
@@ -346,11 +370,71 @@ impl Impostors {
         }
     }
 
+    /// Every picture on show holds light that is no more: they are all taken
+    /// anew, the oldest first, as many a frame as ever. Until its turn an
+    /// avatar keeps the picture it has.
+    pub(super) fn lights_changed(&mut self) {
+        self.take_anew(|_| true);
+    }
+
+    /// [`Impostors::lights_changed`] for the pictures `which` names by the
+    /// place their avatar had.
+    fn take_anew(&mut self, which: impl Fn(Vec3) -> bool) {
+        for s in self.states.values_mut() {
+            s.due |= s.taken.is_some_and(|(.., center)| which(center));
+        }
+        self.line_up();
+    }
+
+    /// The studio lights of this frame, and whether they alone shine ("Only
+    /// studio lights"). A picture from before a change would show a far avatar
+    /// lit by a lamp that is off, so it is not left to its period: a change of
+    /// the switch takes every picture anew, a change of a studio light those it
+    /// reaches or reached.
+    fn studio_lights(&mut self, only: bool, lights: &[FrameLight]) {
+        // (in any order: with more studio lights around than shine, the
+        // frame's list comes nearest to the camera first)
+        let switched = self.studio_only != only;
+        let changed: Vec<PointLight> = (self.studio.iter().filter(|l| !lights.contains(l)))
+            .chain(lights.iter().filter(|l| !self.studio.contains(l)))
+            .map(|l| l.light)
+            .collect();
+        if !switched && changed.is_empty() {
+            return;
+        }
+        self.studio_only = only;
+        self.studio.clear();
+        self.studio.extend_from_slice(lights);
+        if switched {
+            self.lights_changed();
+        } else {
+            // (the corner of the framed volume: as far as the picture shows)
+            let reach = Vec3::new(HALF, HALF, DEPTH * 0.5).length();
+            self.take_anew(|center| changed.iter().any(|l| l.position.distance(center) <= l.radius + reach));
+        }
+    }
+
+    /// Notes which due pictures may come next, for `pose_can_wait`: those
+    /// alone need a fresh pose, so that a light that moves at every frame does
+    /// not have the whole crowd posed at every frame.
+    fn line_up(&mut self) {
+        let mut due: Vec<(Instant, usize)> = self
+            .states
+            .iter()
+            .filter(|(_, s)| s.due && s.shown)
+            .filter_map(|(&idx, s)| s.taken.map(|(at, ..)| (at, idx)))
+            .collect();
+        due.sort_unstable();
+        self.next.clear();
+        self.next.extend(due.iter().take(IMPOSTOR_CAPTURES).map(|&(_, idx)| idx));
+    }
+
     /// Whether impostor `a` (as the last frame's lists saw it) can keep the
     /// pose it was given at `posed` in this frame: posed less than its
     /// picture period ago, and, in view, its picture still good (taken less
     /// than a period ago, from about the same direction, at the same place,
-    /// as what it is now). Otherwise this frame may take its picture.
+    /// as what it is now) and not next in line for a change of light.
+    /// Otherwise this frame may take its picture.
     pub fn pose_can_wait(&self, a: &Far, eye: Vec3, posed: Instant, now: Instant) -> bool {
         let wait = period(a.distance) - POSE_LEAD;
         if now.duration_since(posed).as_secs_f32() >= wait {
@@ -366,10 +450,12 @@ impl Impostors {
             return false;
         };
         let dir = (a.center - eye).normalize_or(Vec3::X);
+        let age = now.duration_since(at).as_secs_f32();
         s.silhouette == a.silhouette
+            && !(s.due && self.next.contains(&a.idx) && age >= LIGHT_WAIT - POSE_LEAD)
             && dir.dot(d) >= MAX_ANGLE_COS
             && a.center.distance(c) <= MAX_MOVE
-            && now.duration_since(at).as_secs_f32() < wait
+            && age < wait
     }
 
     /// `avatars`: the avatars to draw as impostors.
@@ -386,7 +472,8 @@ impl Impostors {
         let free = &mut self.free;
         self.states.retain(|idx, s| {
             let keep = visible.contains(idx) || now.duration_since(s.seen).as_secs_f32() < 5.0;
-            if !visible.contains(idx) {
+            s.shown = visible.contains(idx);
+            if !s.shown {
                 s.card = None;
             }
             if !keep {
@@ -395,6 +482,8 @@ impl Impostors {
             keep
         });
         let mut wanted: Vec<(f32, usize)> = Vec::new();
+        // the same, as if no light had changed
+        let mut plain: Vec<(f32, usize)> = Vec::new();
         let mut in_view: Vec<&Far> = avatars.iter().filter(|a| a.in_view).collect();
         in_view.sort_by(|a, b| a.distance.total_cmp(&b.distance).then(a.idx.cmp(&b.idx)));
         for a in &in_view {
@@ -429,6 +518,8 @@ impl Impostors {
                         card: None,
                         silhouette: a.silhouette,
                         seen: now,
+                        shown: true,
+                        due: false,
                     },
                 );
             }
@@ -437,32 +528,46 @@ impl Impostors {
             };
             s.seen = now;
             let dir = (center - eye).normalize_or(Vec3::X);
-            let stale = match s.taken {
-                None => f32::INFINITY,
-                // it went over the complexity limit, or back under it: its
-                // picture shows what it no longer is
-                Some(_) if s.silhouette != a.silhouette => f32::INFINITY,
-                Some((at, d, c)) => {
-                    let age = now.duration_since(at).as_secs_f32();
+            let age = s.taken.map(|(at, ..)| now.duration_since(at).as_secs_f32());
+            let stale = match (s.taken, age) {
+                // none yet; or it went over the complexity limit, or back
+                // under it: its picture shows what it no longer is
+                (Some((_, d, c)), Some(age)) if s.silhouette == a.silhouette => {
                     if dir.dot(d) < MAX_ANGLE_COS || center.distance(c) > MAX_MOVE {
-                        age + 10.0
-                    } else if age > period(distance) {
-                        age
+                        Some(age + 10.0)
                     } else {
-                        continue;
+                        (age > period(distance)).then_some(age)
                     }
                 }
+                _ => Some(f32::INFINITY),
             };
-            wanted.push((stale, idx));
+            plain.extend(stale.map(|stale| (stale, idx)));
+            // (the order `line_up` foresees: before any other picture there
+            // is, the oldest first)
+            let stale = match age {
+                Some(age) if s.due && age >= LIGHT_WAIT && s.silhouette == a.silhouette => Some(age + 1000.0),
+                _ => stale,
+            };
+            wanted.extend(stale.map(|stale| (stale, idx)));
         }
         // the stalest first
-        wanted.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
+        let stalest = |a: &(f32, usize), b: &(f32, usize)| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1));
+        wanted.sort_by(stalest);
+        plain.sort_by(stalest);
+        // One capture of a frame goes as if no light had changed: a light that
+        // changes at every frame (it stays with our avatar, or a camera track
+        // plays it) would otherwise leave every picture it does not reach as
+        // it was, for as long as that lasts.
+        let mut take: Vec<usize> = wanted.iter().take(IMPOSTOR_CAPTURES - 1).map(|w| w.1).collect();
+        if let Some(&(_, idx)) = plain.iter().chain(&wanted).find(|w| !take.contains(&w.1)) {
+            take.push(idx);
+        }
         let mut plan = Plan {
             capture: HashMap::new(),
             captures: Vec::new(),
             sprites: Vec::new(),
         };
-        for (_, idx) in wanted.into_iter().take(IMPOSTOR_CAPTURES) {
+        for idx in take {
             let Some(a) = avatars.iter().find(|a| a.idx == idx) else {
                 continue;
             };
@@ -477,13 +582,15 @@ impl Impostors {
             let eye_c = center - dir * (HALF + 1.0);
             s.taken = Some((now, dir, center));
             s.silhouette = a.silhouette;
+            s.due = false;
             plan.capture.insert(idx, plan.captures.len());
             plan.captures.push(ImpostorCapture {
                 tile: s.tile,
                 eye: eye_c,
                 view: glam::camera::rh::view::look_at_mat4(eye_c, center, up),
                 half: HALF,
-                depth: 2.0 * HALF + 2.0,
+                depth: DEPTH,
+                at: center,
                 opaque: Vec::new(),
                 blend: Vec::new(),
             });
@@ -519,6 +626,7 @@ impl Impostors {
                 up: (up * HALF).to_array(),
             });
         }
+        self.line_up();
         plan
     }
 }
@@ -1159,6 +1267,7 @@ pub(super) mod tests {
             view: glam::Mat4::IDENTITY,
             half: HALF,
             depth: 1.0,
+            at: Vec3::ZERO,
             opaque: Vec::new(),
             blend: Vec::new(),
         }
@@ -1655,5 +1764,231 @@ pub(super) mod tests {
         // a place no picture has is left out
         add_blend(&mut captures, vec![(2, blended(9, 1.0, None))]);
         assert_eq!(captures.iter().map(|c| c.blend.len()).sum::<usize>(), 7);
+    }
+
+    /// Five flat avatars, each with its picture, none due by age or view.
+    fn pictured() -> (Impostors, Vec<Far>, Instant) {
+        let mut impostors = Impostors::default();
+        let far: Vec<Far> = (1..=5)
+            .map(|idx| Far {
+                idx,
+                record: u32::MAX,
+                center: Vec3::new(idx as f32, 40.0, 0.0),
+                distance: 40.0,
+                in_view: true,
+                silhouette: false,
+            })
+            .collect();
+        let start = Instant::now();
+        for frame in 0..3 {
+            impostors.plan(&far, Vec3::ZERO, start + Duration::from_millis(frame));
+        }
+        (impostors, far, start + Duration::from_millis(300))
+    }
+
+    /// Every picture as if taken `age` before `now`.
+    fn aged(impostors: &mut Impostors, now: Instant, age: Duration) {
+        for s in impostors.states.values_mut() {
+            if let Some(taken) = &mut s.taken {
+                taken.0 = now - age;
+            }
+        }
+    }
+
+    /// Old enough for a change of light to take a picture anew, not so old
+    /// that it is due for its age.
+    const OLD_ENOUGH: Duration = Duration::from_millis(300);
+
+    /// The avatars whose picture `frames` frames from `now` on take, in turn.
+    fn retaken(impostors: &mut Impostors, far: &[Far], now: &mut Instant, frames: usize) -> Vec<usize> {
+        let mut all = Vec::new();
+        for _ in 0..frames {
+            *now += Duration::from_millis(1);
+            let plan = impostors.plan(far, Vec3::ZERO, *now);
+            let mut taken: Vec<(usize, usize)> = plan.capture.iter().map(|(&idx, &slot)| (slot, idx)).collect();
+            taken.sort_unstable();
+            all.extend(taken.into_iter().map(|(_, idx)| idx));
+            // (no card loses its picture while it waits)
+            assert!(plan.sprites.iter().all(|s| s.tile & IMPOSTOR_PENDING == 0));
+        }
+        all
+    }
+
+    fn studio_lamp(x: f32) -> FrameLight {
+        let light = PointLight {
+            position: Vec3::new(x, 40.0, 1.0),
+            radius: 5.0,
+            color: Vec3::ONE,
+            falloff: 0.5,
+            projector: None,
+            source_radius: 0.0,
+            source_id: 1 << 24,
+        };
+        FrameLight { light, texture: None }
+    }
+
+    #[test]
+    fn a_studio_light_takes_anew_only_the_pictures_it_reaches() {
+        let (mut impostors, far, mut now) = pictured();
+        // one within reach of the first three avatars, one far from all
+        let mut near = studio_lamp(-1.0);
+        near.light.radius = 1.5;
+        let mut away = studio_lamp(500.0);
+        away.light.source_id += 1;
+        impostors.studio_lights(false, &[away]);
+        assert_eq!(retaken(&mut impostors, &far, &mut now, 1), [0usize; 0]);
+        impostors.studio_lights(false, &[away, near]);
+        assert_eq!(retaken(&mut impostors, &far, &mut now, 3), [1, 2, 3], "switched on");
+        // the same lights in another order
+        impostors.studio_lights(false, &[near, away]);
+        assert_eq!(retaken(&mut impostors, &far, &mut now, 1), [0usize; 0]);
+        aged(&mut impostors, now, OLD_ENOUGH);
+        impostors.studio_lights(false, &[away]);
+        assert_eq!(retaken(&mut impostors, &far, &mut now, 3), [1, 2, 3], "switched off");
+        // "Only studio lights": every picture, by a studio light or not
+        aged(&mut impostors, now, OLD_ENOUGH);
+        impostors.studio_lights(true, &[away]);
+        let mut all = retaken(&mut impostors, &far, &mut now, 4);
+        all.sort_unstable();
+        assert_eq!(all, [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn the_studio_lights_switch_and_a_changed_studio_light_have_the_pictures_taken_anew() {
+        let (mut impostors, far, mut now) = pictured();
+        let lamp = [studio_lamp(0.0)];
+        // the first studio light: every picture, oldest first, two a frame
+        impostors.studio_lights(false, &lamp);
+        assert_eq!(retaken(&mut impostors, &far, &mut now, 4), [1, 2, 3, 4, 5]);
+        // the same again: nothing
+        impostors.studio_lights(false, &lamp);
+        assert_eq!(retaken(&mut impostors, &far, &mut now, 1), [0usize; 0]);
+        // "Only studio lights" pressed; the light moved; switched off; the
+        // switch released
+        let moved = [studio_lamp(0.5)];
+        for (only, lamps) in [(true, &lamp[..]), (true, &moved[..]), (true, &[][..]), (false, &[][..])] {
+            aged(&mut impostors, now, OLD_ENOUGH);
+            impostors.studio_lights(only, lamps);
+            let mut all = retaken(&mut impostors, &far, &mut now, 4);
+            all.sort_unstable();
+            assert_eq!(all, [1, 2, 3, 4, 5], "only studio lights: {only}, {} of them", lamps.len());
+        }
+    }
+
+    #[test]
+    fn a_light_that_changes_at_every_frame_takes_the_pictures_in_turn_and_poses_only_the_next() {
+        let (mut impostors, far, mut now) = pictured();
+        let mut all = Vec::new();
+        for frame in 0..5 {
+            impostors.studio_lights(false, &[studio_lamp(frame as f32)]);
+            all.extend(retaken(&mut impostors, &far, &mut now, 1));
+            now += Duration::from_millis(130);
+        }
+        // the oldest first: none is left waiting
+        assert_eq!(all, [1, 2, 3, 4, 5, 1, 2, 3, 4, 1]);
+        impostors.studio_lights(false, &[]);
+        now += Duration::from_millis(200);
+        let waits: Vec<usize> = far
+            .iter()
+            .filter(|a| impostors.pose_can_wait(a, Vec3::ZERO, now, now))
+            .map(|a| a.idx)
+            .collect();
+        assert_eq!(waits.len(), far.len() - IMPOSTOR_CAPTURES);
+        let next = retaken(&mut impostors, &far, &mut now, 1);
+        assert!(
+            next.iter().all(|idx| !waits.contains(idx)),
+            "posed before it is taken: {next:?}, {waits:?}"
+        );
+    }
+
+    #[test]
+    fn a_light_that_changes_at_every_frame_leaves_a_capture_for_the_other_pictures() {
+        let (mut impostors, far, mut now) = pictured();
+        let mut taken = [0usize; 5];
+        // 4 s of a light that follows someone about, in reach of three, in
+        // frames so long (as the turns of a large crowd are) that each of the
+        // three may be taken for it at every one
+        for frame in 0..14 {
+            let mut lamp = studio_lamp(-1.0 + (frame % 2) as f32 * 0.1);
+            lamp.light.radius = 1.5;
+            impostors.studio_lights(false, &[lamp]);
+            now += Duration::from_millis(300);
+            for &idx in impostors.plan(&far, Vec3::ZERO, now).capture.keys() {
+                taken[idx - 1] += 1;
+            }
+        }
+        // the two it does not reach keep their period, 0.82 s at 40 m
+        assert!(taken[3] >= 4 && taken[4] >= 4, "{taken:?}");
+        // and the light it changes still goes first for those it does
+        assert!(taken[..3].iter().all(|&n| n >= 5), "{taken:?}");
+    }
+
+    #[test]
+    fn a_change_of_light_waits_until_a_picture_is_a_quarter_of_a_second_old() {
+        let (mut impostors, far, mut now) = pictured();
+        aged(&mut impostors, now, Duration::from_millis(100));
+        impostors.studio_lights(false, &[studio_lamp(0.0)]);
+        let posed = |impostors: &Impostors, now| far.iter().filter(|a| !impostors.pose_can_wait(a, Vec3::ZERO, now, now)).count();
+        // 0.1 s old: they keep their pictures and their poses
+        assert_eq!(retaken(&mut impostors, &far, &mut now, 1), [0usize; 0]);
+        assert_eq!(posed(&impostors, now), 0);
+        // 0.22 s: the next two are posed, ahead of their turn
+        now += Duration::from_millis(120);
+        assert_eq!(posed(&impostors, now), IMPOSTOR_CAPTURES);
+        assert_eq!(retaken(&mut impostors, &far, &mut now, 1), [0usize; 0]);
+        // a quarter of a second: the change is taken
+        now += Duration::from_millis(30);
+        assert_eq!(retaken(&mut impostors, &far, &mut now, 3), [1, 2, 3, 4, 5]);
+    }
+
+    #[test]
+    fn a_light_that_changes_at_every_frame_takes_a_picture_four_times_a_second_at_most() {
+        let (mut impostors, far, mut now) = pictured();
+        let mut taken = [0usize; 5];
+        // 4 s of it at 20 frames a second, in reach of three
+        for frame in 0..80 {
+            let mut lamp = studio_lamp(-1.0 + (frame % 2) as f32 * 0.1);
+            lamp.light.radius = 1.5;
+            impostors.studio_lights(false, &[lamp]);
+            now += Duration::from_millis(50);
+            for &idx in impostors.plan(&far, Vec3::ZERO, now).capture.keys() {
+                taken[idx - 1] += 1;
+            }
+        }
+        assert!(taken[..3].iter().all(|&n| (13..=17).contains(&n)), "{taken:?}");
+        assert!(taken[3] >= 4 && taken[4] >= 4, "{taken:?}");
+    }
+
+    #[test]
+    fn a_picture_is_handed_the_place_of_its_own_avatar() {
+        let (mut impostors, far, mut now) = pictured();
+        let mut seen = 0;
+        for _ in 0..3 {
+            now += Duration::from_millis(900);
+            let plan = impostors.plan(&far, Vec3::new(0.0, -40.0, 10.0), now);
+            for (&idx, &slot) in &plan.capture {
+                assert_eq!(plan.captures[slot].at, far[idx - 1].center);
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 3 * IMPOSTOR_CAPTURES);
+    }
+
+    #[test]
+    fn a_picture_takes_the_lamps_where_the_body_is_drawn() {
+        // a couple drawn 6 m from their seats
+        let (mut scene, dancers) = seated_couple(Vec3::new(0.0, -6.0, 0.0));
+        scene.max_avatars = 1;
+        let view = turned_view(0.0);
+        let (_, cards) = drawn(&scene, &view);
+        let pair: Vec<Far> = cards.into_iter().filter(|c| c.idx <= 2).collect();
+        let plan = Impostors::default().plan(&pair, view.eye, Instant::now());
+        for (i, body) in [1, 2].into_iter().zip(dancers) {
+            let at = plan.captures[plan.capture[&i]].at;
+            assert!(
+                at.distance(body) <= crate::scene::BODY_SLACK + 1e-4,
+                "the picture of dancer {i} takes the lamps at {at}, not at {body}"
+            );
+        }
     }
 }
