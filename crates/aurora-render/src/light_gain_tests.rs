@@ -114,7 +114,7 @@ const READERS: &[(&str, &str, usize, usize, &str)] = &[
     ("rt_probes.wgsl", "mirrored_at", 2, 0, LOOKUP),
     ("rt_reflect.wgsl", "hit_light_at", 1, 0, BANDED),
     ("rt_reflect.wgsl", "mirroring_left", 1, 0, MIRRORED),
-    ("rt_reflect.wgsl", "hit_sent", 1, 7, APPLIES),
+    ("rt_reflect.wgsl", "hit_sent", 1, 8, APPLIES),
     ("rt_reflect.wgsl", "traced", 2, 0, MIRRORED),
     // (ssr.wgsl `fs_ssr_rt` composes it)
     ("rt_reflect.wgsl", "cs_reflect", 1, 0, MIRRORED),
