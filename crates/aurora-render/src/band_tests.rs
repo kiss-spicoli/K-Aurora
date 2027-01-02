@@ -363,6 +363,7 @@ fn the_brightest_sun_and_sky_light_a_surface() {
         mid_gain: v(1.0),
         far_gain: v(1.0),
         water_gain: v(1.0),
+        brightness: v(1.0),
         rays_gain: 1.0,
         avatars: 1.0,
         show: false,
@@ -405,6 +406,53 @@ fn without_distance_bands_the_metering_has_no_code_for_them() {
 }
 
 #[test]
+fn the_meter_takes_the_distances_gains_as_they_are_from_four_stops_down_upward() {
+    let v = glam::Vec3::splat;
+    let tint = glam::Vec3::new(1.0, 0.318547, 0.005182);
+    let colours = crate::BandLight {
+        sun_gain: [v(0.5), v(2.0), v(3.0)],
+        ambient_gain: [v(4.0), v(0.25), v(6.0)],
+        ambient_more: [v(0.1), v(0.2), v(0.3)],
+        sun_more: [v(0.4), v(0.5), v(0.6)],
+    };
+    let bits = |rows: [[f32; 4]; 4]| rows.map(|r| r.map(f32::to_bits));
+    let with = |stops: [f32; 3]| {
+        let brightness = glam::Vec3::from(stops.map(f32::exp2));
+        crate::DistanceBands {
+            inner: 10.0,
+            outer: 40.0,
+            near_gain: tint * brightness.x,
+            mid_gain: tint * brightness.y,
+            far_gain: tint * brightness.z,
+            water_gain: v(1.0),
+            brightness,
+            rays_gain: 1.0,
+            avatars: 1.0,
+            show: false,
+            light: Some(colours),
+        }
+    };
+    let rows = |b: &crate::DistanceBands| {
+        let [edges, mid, far, _, near] = b.uniform(false);
+        [edges, near, mid, far]
+    };
+    for stops in [[-4.0, -4.0, -4.0], [-4.0, 0.0, 2.0], [-2.5, -0.1, -3.9], [2.0, 2.0, 2.0]] {
+        let b = with(stops);
+        assert_eq!(bits(b.meter_gains(rows(&b))), bits(rows(&b)), "{stops:?}");
+    }
+    // under it: that distance's gain alone, up to 4 stops down, its tint kept
+    let b = with([-6.0, -4.0, -5.0]);
+    let (got, was) = (b.meter_gains(rows(&b)), rows(&b));
+    for (band, lift) in [(1, 4.0f32), (2, 1.0), (3, 2.0)] {
+        for c in 0..3 {
+            assert_eq!(got[band][c].to_bits(), (was[band][c] * lift).to_bits(), "{band} {c}");
+        }
+        assert_eq!(got[band][3].to_bits(), was[band][3].to_bits());
+    }
+    assert_eq!(got[0], was[0]);
+}
+
+#[test]
 fn a_flat_avatar_is_pictured_in_the_light_of_its_distance() {
     let v = glam::Vec3::splat;
     let mut bands = crate::DistanceBands {
@@ -414,6 +462,7 @@ fn a_flat_avatar_is_pictured_in_the_light_of_its_distance() {
         mid_gain: v(1.0),
         far_gain: v(1.0),
         water_gain: v(1.0),
+        brightness: v(1.0),
         rays_gain: 1.0,
         avatars: 0.25,
         show: false,
@@ -464,6 +513,7 @@ fn a_flat_avatars_picture_takes_the_light_of_its_distance_gpu() {
         mid_gain: v(1.0),
         far_gain: v(1.0),
         water_gain: v(1.0),
+        brightness: v(1.0),
         rays_gain: 1.0,
         avatars: 1.0,
         show: false,

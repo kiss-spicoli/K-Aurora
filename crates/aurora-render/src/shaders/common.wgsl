@@ -1304,6 +1304,7 @@ var<private> band_worn: bool = false;
 // past the ceiling.
 const BAND_FLOOR: f32 = 0.0195;
 const BAND_CEILING: f32 = 1.04;
+// (the third constant of the bound is the meter's: types.rs `METER_LEAST`)
 
 fn band_take(avatar: bool) {
     if (FOLD_NO_BANDS) { return; }

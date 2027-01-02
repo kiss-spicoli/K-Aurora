@@ -268,6 +268,7 @@ impl DistanceBands {
         let (inner, outer) = self.edges(draw_distance, found);
         let band = |b| gain(self.exposure_of(b), self.tint_of(b));
         let water = |b| gain(self.water_of(b), [1.0; 3]).x;
+        let untinted = |b| gain(self.exposure_of(b), [1.0; 3]).x;
         Some(FrameBands {
             inner,
             outer,
@@ -275,6 +276,7 @@ impl DistanceBands {
             mid_gain: band(MID),
             far_gain: band(FAR),
             water_gain: Vec3::new(water(NEAR), water(MID), water(FAR)),
+            brightness: Vec3::new(untinted(NEAR), untinted(MID), untinted(FAR)),
             rays_gain: within(self.rays_exposure, RAYS_RANGE).exp2(),
             avatars: self.avatars_strength(),
             show: self.show,

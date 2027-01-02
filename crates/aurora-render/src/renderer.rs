@@ -26217,7 +26217,7 @@ impl Backend {
                 glow: self.glow_drawn,
                 scale: post.exposure,
                 bands: {
-                    let mut own = traced_bands;
+                    let mut own = f.bands.map_or(traced_bands, |b| b.meter_gains(traced_bands));
                     own[2][3] = main.band_mid[3];
                     own
                 },

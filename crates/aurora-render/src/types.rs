@@ -2951,6 +2951,9 @@ pub struct DistanceBands {
     pub far_gain: Vec3,
     /// The water's own brightness in Near, Mid and Far, over the whole water.
     pub water_gain: Vec3,
+    /// Near, Mid and Far's Brightness alone, 2^stops, without the tint: what
+    /// the exposure's meter is held to `METER_LEAST` by.
+    pub brightness: Vec3,
     /// The sun's and the moon's rays' own brightness, linear (Aurora's own:
     /// KStorm has no rays). With the bands on, the rays are drawn from the
     /// sky's light without Far's gain, times this (sun_shafts.rs).
@@ -3035,6 +3038,25 @@ impl DistanceBands {
             rows[0][3] = 1.0;
         }
         rows
+    }
+
+    /// The exposure's meter never takes out more than this of a distance's
+    /// Brightness (4 stops): beyond it the automatic exposure takes back some
+    /// of the darkening. A held avatar is lighter than its distance's gain
+    /// says, and divided by a deeper one it had two resting exposures.
+    pub(crate) const METER_LEAST: f32 = 1.0 / 16.0;
+
+    /// The bands as the meter takes them out (`exposure.wgsl`): edges, Near,
+    /// Mid, Far, as `bands`, each gain raised by what its Brightness lies
+    /// under `METER_LEAST`. From -4 stops upward it is `bands` to the bit.
+    pub(crate) fn meter_gains(&self, mut bands: [[f32; 4]; 4]) -> [[f32; 4]; 4] {
+        for (row, brightness) in bands[1..].iter_mut().zip(self.brightness.to_array()) {
+            let lift = (Self::METER_LEAST / brightness).max(1.0);
+            for gain in &mut row[..3] {
+                *gain *= lift;
+            }
+        }
+        bands
     }
 
     /// The row of `light_uniform` whose `w` is the exposure an avatar's floor

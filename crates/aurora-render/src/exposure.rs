@@ -695,9 +695,10 @@ mod tests {
         };
         let (lo, hi) = range(true, 2.0);
         let band = (DARK_LOW, DARK_STOPS);
-        // `shown`: what the avatar's pixel holds at this exposure
-        let goal = |share: f32, ground: f32, gain: f32, shown: f32| {
-            let lit = (shown / gain).min((shown).max(LIT));
+        // `shown`: what the avatar's pixel holds at this exposure; `meter`: what
+        // the meter divides it by; `ground`: as the meter has it
+        let goal = |share: f32, ground: f32, meter: f32, shown: f32| {
+            let lit = (shown / meter).min(shown.max(LIT));
             let cells = [(share, lit), (1.0 - share, ground)];
             let average: f32 = cells.iter().map(|(n, l)| n * l * DIFFUSE_SCALE).sum();
             let level = cells
@@ -723,32 +724,39 @@ mod tests {
             exposure
         };
         let mut far_off: Vec<String> = Vec::new();
-        let mut at_six = (0.0f32, 0.0f32);
-        for stops in [-6.0f32, -4.0, -2.0, 1.0, 2.0] {
+        // the furthest from no bound under -4, with everything on avatars, and
+        // the same case with nothing on them
+        let mut deep = (0.0f32, 0.0f32);
+        for stops in [-6.0f32, -5.0, -4.0, -2.0, 1.0, 2.0] {
             let gain = stops.exp2();
-            for share in [0.6f32, 0.3] {
+            let meter = gain * (crate::DistanceBands::METER_LEAST / gain).max(1.0);
+            for share in [0.6f32, 0.3, 0.05] {
                 for light in [0.02f32, 0.12, 0.5] {
                     for ground in [0.002f32, 0.15] {
                         for dt in [1.0f32 / 60.0, 0.5] {
-                            let bound = |e: f32| goal(share, ground, gain, held(gain, light, e));
-                            let low = settle(lo, dt, &bound);
-                            let high = settle(hi, dt, &bound);
-                            if (low / high - 1.0).abs() >= 0.01 {
-                                far_off.push(format!("two ends: {stops} {share} {light} {ground} dt {dt}: {low} / {high}"));
-                            }
-                            let without = goal(share, ground, gain, gain * light);
-                            let shift = (low / without).log2();
-                            let none = (goal(share, ground, gain, light) / without).log2();
-                            let case =
-                                format!("{stops} stops, share {share}, light {light}, ground {ground}: {shift:+.2} (none: {none:+.2})");
-                            if stops > -6.0 && shift.abs() > 0.5 {
-                                far_off.push(case);
-                            } else if stops <= -6.0 {
-                                if shift.abs() > none.abs() + 0.01 {
-                                    far_off.push(case.clone());
-                                }
-                                if shift.abs() > at_six.0.abs() {
-                                    at_six = (shift, none);
+                            // all three distances darkened, or the avatar's alone
+                            for ground_gain in [gain, 1.0] {
+                                let ground = if ground_gain == gain { ground * gain / meter } else { ground };
+                                for on in [0.0f32, 0.5, 1.0] {
+                                    let applied = gain.powf(on);
+                                    let bound = |e: f32| goal(share, ground, meter, held(applied, light, e));
+                                    let low = settle(lo, dt, &bound);
+                                    let high = settle(hi, dt, &bound);
+                                    let case = format!(
+                                        "{stops} stops, share {share}, light {light}, ground {ground}, on {on}, ground's gain {ground_gain}"
+                                    );
+                                    if (low / high - 1.0).abs() >= 0.01 {
+                                        far_off.push(format!("two ends: {case}: {low} / {high}"));
+                                    }
+                                    if on == 1.0 && ground_gain == gain {
+                                        let without = goal(share, ground, meter, gain * light);
+                                        let shift = (low / without).log2();
+                                        if stops >= -4.0 && shift.abs() > 0.5 {
+                                            far_off.push(format!("{case}: {shift:+.2} from no bound"));
+                                        } else if stops < -4.0 && shift.abs() > deep.0.abs() {
+                                            deep = (shift, (goal(share, ground, meter, light) / without).log2());
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -757,8 +765,8 @@ mod tests {
             }
         }
         println!(
-            "at -6 stops, furthest from no bound: {:+.2} stops (none of the band: {:+.2})",
-            at_six.0, at_six.1
+            "under -4 stops, furthest from no bound: {:+.2} stops (none of the band there: {:+.2})",
+            deep.0, deep.1
         );
         assert!(far_off.is_empty(), "{far_off:#?}");
     }
