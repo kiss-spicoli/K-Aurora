@@ -2994,7 +2994,14 @@ impl App {
                 self.apply_appearance_action(crate::world::appearance::Action::Wear(me, false));
                 self.standins.demo.step = 1;
             }
-            1 if base == Some(me) && self.frame_count >= start + 200 => {
+            // (the made-up avatar's body parts are not in "Me": saved, as Start
+            // asks)
+            1 if base == Some(me) && self.frame_count == start + 150 => {
+                if crate::world::appearance::dirty(&self.world.inventory) {
+                    self.apply_appearance_action(crate::world::appearance::Action::Save(None));
+                }
+            }
+            1 if base == Some(me) && self.frame_count >= start + 200 && !crate::world::appearance::dirty(&self.world.inventory) => {
                 self.demo_check(off && !noted, "we wear Me, the switch is off and there is no note");
                 self.standin_read_me_outfits();
                 self.standin_menu_do(number, MenuAction::DressLike);
