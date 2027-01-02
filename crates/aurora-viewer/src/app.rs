@@ -10632,11 +10632,6 @@ impl App {
         self.object_menu_demo_steps();
         self.object_export_demo_steps();
         self.release_keys_demo_steps();
-        // AURORA_DEMO_LINEUP: the line-up's camera
-        if self.frame_count == 400 && crate::demo::lineup() {
-            let (eye, focus) = crate::demo::lineup_view();
-            self.camera.set_view(eye, focus, &mut self.world.agent, &self.settings.camera);
-        }
         if self.frame_count == 400
             && let Ok(mode) = std::env::var("AURORA_DEMO_BEACONS")
         {
@@ -16148,11 +16143,6 @@ impl App {
         } else {
             Vec::new()
         };
-        // (tests only, with the bounds of the sample pictures: the avatars a
-        // studio light reaches are drawn in full)
-        if aurora_render::DistanceBands::demo_avatar_bound().is_some() {
-            self.scene.demo_studio_lit = placed.iter().map(|l| l.light).collect();
-        }
         let (shadow_maps, painted_maps) = self.projector_maps(gfx.renderer.max_texture_dimension());
         // the light painting's part of the frame: its lamps after the studio
         // lights, and never in a reflection

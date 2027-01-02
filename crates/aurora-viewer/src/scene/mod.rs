@@ -1081,16 +1081,6 @@ fn note_face_usage(usage: &mut Vec<(Uuid, f32, bool, FaceOwner)>, f: &FaceDraw, 
     }
 }
 
-/// Tests only (kiss-spicoli/K-Aurora#57): whether the studio light reaches
-/// `at`: within its reach and, a spot's, inside its picture's frustum.
-fn demo_lit_by(light: &aurora_render::PointLight, at: Vec3) -> bool {
-    at.distance(light.position) < light.radius
-        && light.projector.as_ref().is_none_or(|p| {
-            let q = p.matrix * at.extend(1.0);
-            q.z >= 0.0 && q.w > 0.0 && (0.0..=q.w).contains(&q.x) && (0.0..=q.w).contains(&q.y)
-        })
-}
-
 /// GPU face table entry of a face of object `idx`.
 fn cull_face(f: &FaceDraw, idx: usize, first: bool) -> CullFace {
     CullFace {
@@ -1639,10 +1629,6 @@ pub struct Scene {
     /// otherwise.
     pub avatar_keep_full: std::collections::HashSet<usize>,
     pub avatar_keep_full_within: usize,
-    /// Tests only (kiss-spicoli/K-Aurora#57): the studio lights whose avatars
-    /// are drawn in full, and which were in full last, for the log.
-    pub demo_studio_lit: Vec<aurora_render::PointLight>,
-    demo_full_said: Vec<(usize, bool)>,
     /// The distance within which `stats.avatars_within` counts the avatars
     /// (m, 0 for none).
     pub avatar_count_radius: f32,
@@ -3008,8 +2994,6 @@ impl Scene {
             max_avatars: 16,
             avatar_keep_full: Default::default(),
             avatar_keep_full_within: 0,
-            demo_studio_lit: Vec::new(),
-            demo_full_said: Vec::new(),
             avatar_count_radius: 0.0,
             reflections: true,
             fov_y: 1.0,
@@ -7841,25 +7825,6 @@ impl Scene {
         self.replay_full_avatars(&mut avatar_ok);
         for &index in self.portals.planes.keys() {
             avatar_ok[index] = true;
-        }
-        // (tests only: a flat picture keeps a light's brightness, not its
-        // colour; one a studio light reaches is drawn in full)
-        for &(_, i) in &avatars {
-            let at = self.gpu[i].body_place();
-            if self.demo_studio_lit.iter().any(|l| demo_lit_by(l, at)) {
-                avatar_ok[i] = true;
-            }
-        }
-        if crate::demo::lineup() {
-            let said: Vec<(usize, bool)> = avatars.iter().map(|&(_, i)| (i, avatar_ok[i])).collect();
-            if said != self.demo_full_said {
-                let line: Vec<String> = avatars
-                    .iter()
-                    .map(|&(d, i)| format!("{d:.1} {}", if avatar_ok[i] { "full" } else { "flat" }))
-                    .collect();
-                log::info!("line-up: avatars by distance: {}", line.join(", "));
-                self.demo_full_said = said;
-            }
         }
         let imp_avatars = self.carded_avatars(&avatars, &avatar_ok, view);
         let mut avatar_far = vec![false; self.gpu.len()];
