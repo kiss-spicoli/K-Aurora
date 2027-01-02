@@ -1046,10 +1046,12 @@ pub(super) fn gain_slider(ui: &mut egui::Ui, p: &Palette, label: &str, gain: &mu
             use egui::accesskit::{Action, ActionData};
             input
                 .accesskit_action_requests(track.id, Action::SetValue)
-                .find_map(|request| match request.data {
+                .filter_map(|request| match request.data {
                     Some(ActionData::NumericValue(value)) => Some(value as f32),
                     _ => None,
                 })
+                // the last of a frame's requests, as egui's own slider
+                .last()
         });
         if let Some(asked) = asked {
             *gain = scale.clamp(hundredths(asked));
@@ -1090,6 +1092,8 @@ pub(super) fn gain_slider(ui: &mut egui::Ui, p: &Palette, label: &str, gain: &mu
             node.set_max_numeric_value(f64::from(scale.top));
             node.set_numeric_value_step(0.01);
         });
+        // the number has the same name as its handle
+        ui.ctx().accesskit_node_builder(number.id, |node| node.set_label(label));
         let mut response = track | number;
         if refused {
             // egui has marked the request it took, which is put back above
@@ -2148,16 +2152,26 @@ mod tests {
             assert_eq!(gain, expected, "{action:?}");
             assert_eq!(heard(&mut frames, &mut gain).1, Some(f64::from(expected)));
         }
+        // of two requests in one frame the last one holds
+        let two = [3.0, 4.0].map(|value| request(Action::SetValue, Some(ActionData::NumericValue(value))));
+        gain_frame(&mut frames, &mut gain, two.to_vec());
+        assert_eq!(gain, 4.0);
+        gain_frame(
+            &mut frames,
+            &mut gain,
+            vec![request(Action::SetValue, Some(ActionData::NumericValue(0.5)))],
+        );
         // The number beside the handle can be asked too. Neither takes a value
         // that is no number, and gray ones take nothing.
         let (_, platform) = frames.run_with_output(Vec::new(), |ui| {
             draw_gain(ui, &mut gain);
         });
         let nodes = platform.accesskit_update.expect("a tree").nodes;
-        let (number, _) = nodes
+        let (number, node) = nodes
             .iter()
             .find(|(_, node)| node.role() == egui::accesskit::Role::SpinButton)
             .expect("the number");
+        assert_eq!(node.label(), Some("gain"));
         let set = |value| (Action::SetValue, Some(ActionData::NumericValue(value)));
         for target in [handle.accesskit_id(), *number] {
             for (gray, (action, data)) in [
