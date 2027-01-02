@@ -258,6 +258,7 @@ pub mod rlva_selftest;
 pub mod script_debug;
 pub mod script_dialog_limit;
 pub mod search;
+pub mod sent_copies;
 pub mod session_echo;
 pub mod sim_console;
 pub mod social;
@@ -6420,6 +6421,7 @@ impl World {
             }
             return;
         }
+        self.own_session_copy(&im);
         if self.im_blocked(&im) {
             return;
         }
