@@ -2268,7 +2268,7 @@ pub fn seed_duplicate_response(inv: &mut Inventory, agent: Uuid) {
     }
 }
 
-pub(super) fn demo_replace(inv: &mut Inventory, agent: Uuid, id: Uuid, links: &[OutfitLink]) {
+pub(crate) fn demo_replace(inv: &mut Inventory, agent: Uuid, id: Uuid, links: &[OutfitLink]) {
     let items: Vec<_> = links
         .iter()
         .map(|l| InvItem {

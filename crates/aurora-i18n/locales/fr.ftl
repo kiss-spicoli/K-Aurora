@@ -19205,12 +19205,24 @@ standin-keep-now-stopped-teleport = Arrêté : vous avez été téléporté.
 standin-keep-now-stopped-adopted = Arrêté : une doublure a été adoptée.
 standin-keep-now-stopped-write = Arrêté : un objet n’a pas pu être écrit.
 standin-keep-now-stopped-forgotten = Arrêté : les objets conservés ont été oubliés.
-standin-keep-now-time = Cela prend au moins { $minutes } min, et bien plus quand les tenues se chargent lentement.
+standin-keep-now-time = Environ 10 à 20 secondes par tenue, soit environ { $from } à { $to } minutes.
+standin-keep-now-time-one = Environ 10 à 20 secondes par tenue, soit environ { $to ->
+        [one] { $to } minute.
+       *[other] { $to } minutes.
+    }
+standin-keep-now-time-hours = Environ 10 à 20 secondes par tenue, soit environ { $from } à { $to } heures.
+standin-keep-now-time-left = Encore environ { $minutes } min.
+standin-keep-now-time-left-hours = Encore environ { $hours } h.
 standin-keep-now-back-reading = Votre inventaire est encore en cours de lecture. Le bouton fonctionnera ensuite.
 standin-keep-now-stopped-stuck = Arrêté : quelque chose que vous portez maintenant ne peut pas être retiré.
 standin-keep-now-left = Toujours porté, car verrouillé : { $names }. Retirez-le quand le verrou sera levé.
 standin-keep-now-unwritable = Impossible à écrire, ignoré : { $names }
 standin-keep-now-not-kept = { $outfit } : non conservé : { $names }
+standin-keep-now-piece-gone = un élément qui n’est plus dans votre inventaire
+standin-keep-now-layers = ses couches de vêtements
+standin-keep-now-nothing = rien n’en a été conservé
+standin-keep-now-lock-from = Arrêté : { $names } verrouille ce que vous portez.
+standin-keep-now-stopped-disk = Arrêté : le disque est plein.
 standin-dress-shut = Sa tenue enregistrée ne s’ouvre pas pour le moment : elle ne peut pas être modifiée en partie.
 standin-dress-reading = Vos propres tenues sont encore en cours de lecture. Réessayez dans un instant.
 standin-dress-no-me = Impossible de savoir quelle tenue est la vôtre : vous n’en portez aucune en entier dont le nom commence par « { $word } ». Portez-en une, puis réessayez.

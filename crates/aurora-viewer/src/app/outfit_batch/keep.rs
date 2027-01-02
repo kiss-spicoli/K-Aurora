@@ -5,10 +5,11 @@
 use super::*;
 use crate::theme::Palette;
 use crate::ui::widgets;
-use crate::world::inventory::Inventory;
-use crate::world::rlva::WearLocks;
+use crate::world::World;
+use crate::world::appearance::complete_for_wear;
+use crate::world::rlva::{RulesThen, WearLocks};
 use crate::world::standins::keep_now::{Note, Start};
-use std::collections::HashMap;
+use crate::world::standins::pieces::PieceStore;
 use std::sync::Arc;
 
 /// What a run has beside the batch.
@@ -26,12 +27,91 @@ pub(super) struct Run {
     pub(super) missing: Vec<(String, Vec<String>)>,
     /// Names of what the run put on and cannot take off again.
     pub(super) left: Vec<String>,
+    /// Names of what brought a lock of its own, which ended the run.
+    pub(super) locking: Vec<String>,
+    /// The RLVa rules as the run began.
+    rules: RulesThen,
+    /// Pieces that could not be written in this run.
+    unwritable: HashSet<Uuid>,
+    /// How long the run has been going, its pauses left out.
+    going: Duration,
+    ticked: Option<Instant>,
+    /// Outfits that were worn and are done with.
+    pub(super) worn_done: usize,
 }
 
-/// Why `outfit` cannot be put on again yet, as the wear itself would say it:
-/// none once it can.
-fn put_back_refused(inv: &Inventory, outfit: Uuid, worn: &HashMap<Uuid, u8>) -> Option<String> {
-    model::plan(inv, model::Action::Wear(outfit, false), worn).err()
+impl Run {
+    fn tick(&mut self, now: Instant, paused: bool) {
+        if let Some(before) = self.ticked.replace(now)
+            && !paused
+        {
+            self.going += now.saturating_duration_since(before);
+        }
+    }
+
+    /// How long `to_wear` outfits take at the pace so far: none before the
+    /// first three.
+    pub(super) fn time_left(&self, to_wear: usize) -> Option<Duration> {
+        const FIRST: usize = 3;
+        (self.worn_done >= FIRST && to_wear > 0).then(|| self.going.mul_f64(to_wear as f64 / self.worn_done as f64))
+    }
+}
+
+/// Whether the outfit we wore can be put on again.
+#[derive(Debug, PartialEq, Eq)]
+enum PutBack {
+    Ready,
+    /// The inventory it needs is still being read.
+    Reading,
+    /// The wear itself would be refused, and this is why.
+    Refused(String),
+}
+
+/// As the wear itself would have it, with the account's own attachment limit.
+fn put_back_state(world: &World, outfit: Uuid) -> PutBack {
+    let inv = &world.inventory;
+    let wear = model::Action::Wear(outfit, false);
+    match model::plan_limited(inv, wear, &world.outfit_attachment_points(), world.attachment_limit()) {
+        Ok(_) => PutBack::Ready,
+        Err(why) => {
+            let read = model::cof(inv).is_some_and(|cof| complete_for_wear(inv, cof)) && complete_for_wear(inv, outfit);
+            if read { PutBack::Refused(why) } else { PutBack::Reading }
+        }
+    }
+}
+
+/// The offer after a run that did not put our outfit back. Returned: whether
+/// "Put back" and "Leave it" were pressed.
+fn put_back_window(ctx: &egui::Context, p: &Palette, text: &str, put_back: Option<&PutBack>) -> (bool, bool) {
+    let (mut put, mut leave) = (false, false);
+    egui::Area::new(egui::Id::unique("standin_keep_back"))
+        .order(egui::Order::Foreground)
+        .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 80.0))
+        .show(ctx, |ui| {
+            widgets::overlay(ui, p, egui::Margin::same(14), |ui| {
+                ui.set_width(360.0);
+                ui.label(aurora_i18n::tr!("standin-keep-now-back-title"));
+                ui.label(text);
+                match put_back {
+                    Some(PutBack::Reading) => {
+                        ui.label(aurora_i18n::tr!("standin-keep-now-back-reading"));
+                    }
+                    Some(PutBack::Refused(why)) => {
+                        ui.label(why.as_str());
+                    }
+                    Some(PutBack::Ready) | None => {}
+                }
+                ui.horizontal(|ui| {
+                    if let Some(state) = put_back {
+                        ui.add_enabled_ui(*state == PutBack::Ready, |ui| {
+                            put = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-keep-now-back-put")).clicked();
+                        });
+                    }
+                    leave = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-keep-now-back-leave")).clicked();
+                });
+            });
+        });
+    (put, leave)
 }
 
 /// Whether the outfit just kept is done with and another is still to wear.
@@ -44,6 +124,55 @@ fn left_on(worn: &HashSet<Uuid>, locked: impl Fn(Uuid) -> bool, began: &HashSet<
     let mut left: Vec<Uuid> = worn.iter().copied().filter(|item| locked(*item) && !began.contains(item)).collect();
     left.sort_unstable();
     left
+}
+
+/// Whether the run ends before going on, and what brought a lock of its own:
+/// such a lock ends the run only between two outfits, as a stuck thing does.
+fn stop_for(world: &World, run: &Run, between: bool) -> (Option<window::Stopped>, Vec<Uuid>) {
+    let locks = world.rlva_wear_locks();
+    let tighter = locks.tighter_than(&run.locks);
+    let own = if tighter {
+        world.rlva_locks_brought(&run.rules, &run.worn)
+    } else {
+        None
+    };
+    let locked = tighter && own.is_none();
+    let own = own.unwrap_or_default();
+    let stuck = between && (!own.is_empty() || !locks.stuck_since(&run.locks).is_empty());
+    let reason = stop_reason(locked, world.teleporting, world.adopted_standin().is_some(), stuck);
+    (reason, own)
+}
+
+/// How an outfit of `total` attachments ends when `missing` of them are not
+/// kept.
+fn kept_state(total: usize, missing: usize) -> State {
+    if total > 0 && missing >= total {
+        let reason = aurora_i18n::tr!("standin-keep-now-nothing");
+        State::Failed(reason.to_string())
+    } else {
+        State::Done { missing }
+    }
+}
+
+/// What a write fault that is not one piece's does to the run: none when the
+/// run can go on.
+fn note_fault(store: &PieceStore, e: &std::io::Error) -> Option<window::Stopped> {
+    if e.kind() == std::io::ErrorKind::StorageFull {
+        return Some(window::Stopped::DiskFull);
+    }
+    match store.takes_files(0) {
+        Ok(()) => None,
+        Err(none) => Some(written(&none)),
+    }
+}
+
+/// Why a run that could not write ends.
+fn written(e: &std::io::Error) -> window::Stopped {
+    if e.kind() == std::io::ErrorKind::StorageFull {
+        window::Stopped::DiskFull
+    } else {
+        window::Stopped::NotWritten
+    }
 }
 
 /// What ends a run by itself. `stuck`: something cannot come off that the
@@ -151,36 +280,11 @@ impl App {
         };
         // (a wear of an outfit not all read is refused: asked for, and the
         // button gray with the reason until it is there)
-        let refused = start
-            .as_ref()
-            .and_then(|start| put_back_refused(&self.world.inventory, start.outfit, &self.world.outfit_attachment_points()));
-        let reading = refused.is_some();
-        if reading {
+        let put_back = start.as_ref().map(|start| put_back_state(&self.world, start.outfit));
+        if put_back == Some(PutBack::Reading) {
             self.outfit_keep_read(ctx);
         }
-        let (mut put, mut leave) = (false, false);
-        egui::Area::new(egui::Id::unique("standin_keep_back"))
-            .order(egui::Order::Foreground)
-            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 80.0))
-            .show(ctx, |ui| {
-                widgets::overlay(ui, p, egui::Margin::same(14), |ui| {
-                    ui.set_width(360.0);
-                    ui.label(aurora_i18n::tr!("standin-keep-now-back-title"));
-                    ui.label(text.as_str());
-                    if let Some(why) = &refused {
-                        ui.label(why.as_str());
-                        ui.label(aurora_i18n::tr!("standin-keep-now-back-reading"));
-                    }
-                    ui.horizontal(|ui| {
-                        if start.is_some() {
-                            ui.add_enabled_ui(!reading, |ui| {
-                                put = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-keep-now-back-put")).clicked();
-                            });
-                        }
-                        leave = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-keep-now-back-leave")).clicked();
-                    });
-                });
-            });
+        let (put, leave) = put_back_window(ctx, p, &text, put_back.as_ref());
         if leave {
             self.standin_keep_now_back();
         } else if put && let Some(start) = start {
@@ -292,6 +396,7 @@ impl App {
             return;
         }
         let locks = self.world.rlva_wear_locks();
+        let rules = self.world.rlva_rules_now();
         let worn = worn_shown(&self.world);
         let Some(b) = &mut self.outfit_batch else {
             return;
@@ -299,6 +404,7 @@ impl App {
         if let Some(run) = &mut b.keep {
             *run = Run {
                 locks,
+                rules,
                 worn,
                 ..Run::default()
             };
@@ -326,14 +432,39 @@ impl App {
         let Some(run) = self.outfit_batch.as_ref().and_then(|b| b.keep.as_ref()) else {
             return false;
         };
-        let locks = self.world.rlva_wear_locks();
-        let locked = locks.tighter_than(&run.locks);
-        let stuck = between && !locks.stuck_since(&run.locks).is_empty();
-        let reason = stop_reason(locked, self.world.teleporting, self.world.adopted_standin().is_some(), stuck);
+        let (reason, own) = stop_for(&self.world, run, between);
         if let Some(reason) = reason {
+            // (named now: it may come off again with the outfit we put back)
+            if reason == window::Stopped::Stuck && !own.is_empty() {
+                let names = self.outfit_keep_names(self.outfit_batch.as_ref().and_then(|b| b.start), &own);
+                let list = names.join(", ");
+                self.standin_say(aurora_i18n::tr!("standin-keep-now-lock-from", names = list.as_str()));
+                if let Some(run) = self.outfit_batch.as_mut().and_then(|b| b.keep.as_mut()) {
+                    run.locking = names;
+                }
+            }
             self.outfit_keep_stop(reason);
         }
         reason.is_some()
+    }
+
+    /// One more frame of a run.
+    pub(super) fn outfit_keep_tick(&mut self, now: Instant, paused: bool) {
+        if let Some(run) = self.outfit_batch.as_mut().and_then(|b| b.keep.as_mut()) {
+            run.tick(now, paused);
+        }
+    }
+
+    fn outfit_keep_unwritable(&self) -> HashSet<Uuid> {
+        let run = self.outfit_batch.as_ref().and_then(|b| b.keep.as_ref());
+        run.map(|run| run.unwritable.clone()).unwrap_or_default()
+    }
+
+    /// Whether everything of `outfit` is kept, so that it need not be worn.
+    pub(super) fn outfit_keep_has(&mut self, outfit: Uuid) -> bool {
+        let unwritable = self.outfit_keep_unwritable();
+        self.standin_keep_now_not_kept(outfit, &unwritable)
+            .is_some_and(|(_, left)| left.is_empty())
     }
 
     /// The outfit is kept as far as it could be: how many of its
@@ -342,25 +473,34 @@ impl App {
         if !self.outfit_keep_noted(outfit) {
             return None;
         }
-        let names = self.standin_keep_now_missing_names(outfit);
-        let missing = names.as_ref().map_or(missing, Vec::len);
-        if let Some(names) = names.filter(|names| !names.is_empty()) {
-            let folder = self.world.inventory.folders.get(&outfit);
-            let name = folder.map(|f| f.info.name.clone()).unwrap_or_default();
-            if let Some(run) = self.outfit_batch.as_mut().and_then(|b| b.keep.as_mut()) {
-                run.missing.push((name, names));
-            }
+        let unwritable = self.outfit_keep_unwritable();
+        let Some((total, left)) = self.standin_keep_now_not_kept(outfit, &unwritable) else {
+            return Some(State::Done { missing });
+        };
+        if !left.is_empty() {
+            let names = self.outfit_keep_names(Some(outfit), &left);
+            self.outfit_keep_note_missing(outfit, names);
         }
-        Some(State::Done { missing })
+        Some(kept_state(total, left.len()))
     }
 
-    /// The names of inventory items, in a fixed order.
-    fn outfit_keep_names(&self, items: &[Uuid]) -> Vec<String> {
-        let mut names: Vec<String> = items
-            .iter()
-            .filter_map(|id| self.world.inventory.items.get(id))
-            .map(|item| item.name.clone())
-            .collect();
+    /// For the end of the run: what of `outfit` is not kept.
+    fn outfit_keep_note_missing(&mut self, outfit: Uuid, names: Vec<String>) {
+        let folder = self.world.inventory.folders.get(&outfit);
+        let name = folder.map(|f| f.info.name.clone()).unwrap_or_default();
+        if let Some(run) = self.outfit_batch.as_mut().and_then(|b| b.keep.as_mut()) {
+            match run.missing.iter_mut().find(|(outfit, _)| *outfit == name) {
+                Some((_, there)) => there.extend(names),
+                None => run.missing.push((name, names)),
+            }
+        }
+    }
+
+    /// The names of things of the outfit `folder`, one each, in a fixed
+    /// order.
+    fn outfit_keep_names(&self, folder: Option<Uuid>, items: &[Uuid]) -> Vec<String> {
+        let folder = folder.unwrap_or_default();
+        let mut names: Vec<String> = items.iter().map(|item| self.world.standin_piece_label(folder, *item)).collect();
         names.sort();
         names
     }
@@ -381,10 +521,10 @@ impl App {
         }
         let locks = self.world.rlva_wear_locks();
         let left = left_on(&worn_shown(&self.world), |item| !locks.can_remove(item), &began);
-        let names = self.outfit_keep_names(&left);
-        if names.is_empty() {
+        if left.is_empty() {
             return;
         }
+        let names = self.outfit_keep_names(b.start, &left);
         log::info!("keep now: {} locked things stay on", names.len());
         let list = names.join(", ");
         self.standin_say(aurora_i18n::tr!("standin-keep-now-left", names = list.as_str()));
@@ -393,15 +533,20 @@ impl App {
         }
     }
 
-    /// The outfit's layers noted; false when that failed, which ends the
-    /// run.
+    /// The outfit's layers noted. False when that ended the run; a note
+    /// that alone cannot be written is named, and the run goes on.
     pub(super) fn outfit_keep_noted(&mut self, outfit: Uuid) -> bool {
-        let noted = self.standin_note_layers(outfit);
-        if let Err(e) = &noted {
-            log::warn!("keep now: layers not noted: {e}");
-            self.outfit_keep_stop(window::Stopped::NotWritten);
+        let Err(e) = self.standin_note_layers(outfit) else {
+            return true;
+        };
+        log::warn!("keep now: layers not noted: {e}");
+        if let Some(reason) = note_fault(&self.standin_piece_store(), &e) {
+            self.outfit_keep_stop(reason);
+            return false;
         }
-        noted.is_ok()
+        let layers = aurora_i18n::tr!("standin-keep-now-layers").to_string();
+        self.outfit_keep_note_missing(outfit, vec![layers]);
+        true
     }
 
     /// The outfit is on: its pieces written, then counted in the store.
@@ -410,7 +555,10 @@ impl App {
         let failed = if asked {
             match self.standin_keep_now_answer()? {
                 Ok(unwritable) => {
-                    let names = self.outfit_keep_names(&unwritable);
+                    if let Some(run) = self.outfit_batch.as_mut().and_then(|b| b.keep.as_mut()) {
+                        run.unwritable.extend(unwritable.iter().copied());
+                    }
+                    let names = self.outfit_keep_names(Some(outfit), &unwritable);
                     if !names.is_empty() {
                         let list = names.join(", ");
                         self.standin_say(aurora_i18n::tr!("standin-keep-now-unwritable", names = list.as_str()));
@@ -435,7 +583,7 @@ impl App {
             }
         };
         log::warn!("keep now: pieces not kept: {failed}");
-        self.outfit_keep_stop(window::Stopped::NotWritten);
+        self.outfit_keep_stop(written(&failed));
         None
     }
 
@@ -503,16 +651,173 @@ mod tests {
         assert_eq!(stop_reason(false, false, false, true), Some(window::Stopped::Stuck));
     }
 
-    #[test]
-    fn put_back_is_not_offered_before_the_outfit_can_be_worn() {
-        use crate::world::inventory::FetchState;
-        let mut inv = Inventory::default();
-        model::seed_demo(&mut inv, Uuid::from_u128(1));
+    /// A world whose saved outfit holds `attachments` things, and whose
+    /// account may wear 64.
+    fn world_with_outfit_of(attachments: u128) -> (World, Uuid) {
+        use aurora_net::inventory::InvItem;
+        let mut world = World::new(Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        world.second_life = true;
+        use aurora_llsd::{Llsd, Map};
+        let benefits = Map::from([("attachment_limit".to_owned(), Llsd::Integer(64))]);
+        let raw = Map::from([("account_level_benefits".to_owned(), Llsd::Map(benefits))]);
+        Arc::make_mut(world.login.as_mut().expect("demo login")).raw = Llsd::Map(raw);
+        let agent = world.agent_id;
+        model::seed_demo(&mut world.inventory, agent);
         let outfit = Uuid::from_u128(702);
-        let worn = HashMap::new();
-        assert_eq!(put_back_refused(&inv, outfit, &worn), None);
-        inv.folders.get_mut(&outfit).expect("outfit").state = FetchState::Unknown;
-        assert!(put_back_refused(&inv, outfit, &worn).is_some(), "not read yet");
+        let items: Vec<InvItem> = (0..attachments)
+            .map(|n| InvItem {
+                id: Uuid::from_u128(0x5000 + n),
+                parent: world.inventory.root,
+                name: format!("Piece {n}"),
+                asset_type: 6,
+                inv_type: 6,
+                ..Default::default()
+            })
+            .collect();
+        let links: Vec<_> = items
+            .iter()
+            .map(|item| aurora_net::outfits::OutfitLink {
+                target: item.id,
+                name: item.name.clone(),
+                desc: String::new(),
+                folder: false,
+                inv_type: 6,
+            })
+            .collect();
+        world.inventory.add_items(items);
+        model::demo_replace(&mut world.inventory, agent, outfit, &links);
+        (world, outfit)
+    }
+
+    #[test]
+    fn put_back_asks_with_the_accounts_own_limit_and_says_why_it_waits() {
+        use crate::world::inventory::FetchState;
+        let (mut world, outfit) = world_with_outfit_of(40);
+        assert_eq!(put_back_state(&world, outfit), PutBack::Ready, "40 of 64");
+        Arc::make_mut(world.login.as_mut().expect("login")).raw = Default::default();
+        assert!(
+            matches!(put_back_state(&world, outfit), PutBack::Refused(_)),
+            "40 of 38 is not reading"
+        );
+        world.inventory.folders.get_mut(&outfit).expect("outfit").state = FetchState::Unknown;
+        assert_eq!(put_back_state(&world, outfit), PutBack::Reading);
+    }
+
+    #[test]
+    fn put_back_says_it_is_reading_only_while_it_is() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let reading = aurora_i18n::tr!("standin-keep-now-back-reading");
+        let shown = |state: PutBack| {
+            let mut frames = Frames::new();
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                texts = frames.run(Vec::new(), &mut |ui: &mut egui::Ui| {
+                    put_back_window(ui.ctx(), &p, "text", Some(&state));
+                });
+            }
+            texts.into_iter().map(|t| t.source).collect::<Vec<_>>()
+        };
+        assert!(shown(PutBack::Reading).iter().any(|t| *t == reading));
+        let refused = shown(PutBack::Refused("the reason".into()));
+        assert!(refused.iter().any(|t| t == "the reason") && refused.iter().all(|t| *t != reading));
+        assert!(shown(PutBack::Ready).iter().all(|t| *t != reading));
+    }
+
+    #[test]
+    fn a_lock_the_worn_outfit_brought_ends_the_run_only_after_it_is_kept() {
+        let mut demo = crate::world::rlva::link_lock_tests::linked();
+        let say = |world: &mut World, source: Uuid, text: &str| {
+            let chat = aurora_net::ChatMessage {
+                from_name: "object".to_owned(),
+                source_id: source,
+                owner_id: Uuid::nil(),
+                source_type: aurora_net::ChatSourceType::Object,
+                chat_type: aurora_net::ChatType::OwnerSay,
+                region: None,
+                position: glam::Vec3::ZERO,
+                message: text.to_owned(),
+            };
+            assert!(world.rlva.receive(&chat), "{text}");
+        };
+        let run = |world: &World, worn: HashSet<Uuid>| Run {
+            locks: world.rlva_wear_locks(),
+            rules: world.rlva_rules_now(),
+            worn,
+            ..Run::default()
+        };
+        // the collar came with this outfit
+        let brought = run(&demo.world, HashSet::from([demo.body]));
+        say(&mut demo.world, demo.issuer, "@addattach:chest=n");
+        assert_eq!(stop_for(&demo.world, &brought, false), (None, vec![demo.collar]), "kept first");
+        assert_eq!(
+            stop_for(&demo.world, &brought, true),
+            (Some(window::Stopped::Stuck), vec![demo.collar])
+        );
+        // it was on at the start: a new lock, at once
+        let there = Run {
+            locks: brought.locks.clone(),
+            rules: brought.rules.clone(),
+            worn: HashSet::from([demo.body, demo.collar]),
+            ..Run::default()
+        };
+        assert_eq!(stop_for(&demo.world, &there, false).0, Some(window::Stopped::Lock));
+        // and an object that is nothing we wear
+        say(&mut demo.world, Uuid::from_u128(0xFEED), "@addoutfit:shirt=n");
+        assert_eq!(stop_for(&demo.world, &brought, false).0, Some(window::Stopped::Lock));
+    }
+
+    #[test]
+    fn a_thing_gone_from_the_inventory_is_still_said() {
+        let (world, outfit) = world_with_outfit_of(1);
+        let gone = world.standin_piece_label(outfit, Uuid::from_u128(0xDEAD));
+        assert_eq!(gone, aurora_i18n::tr!("standin-keep-now-piece-gone").to_string());
+        assert_eq!(world.standin_piece_label(outfit, Uuid::from_u128(0x5000)), "Piece 0");
+    }
+
+    #[test]
+    fn an_outfit_with_nothing_kept_is_not_one_of_the_kept() {
+        assert!(matches!(kept_state(3, 3), State::Failed(_)));
+        assert!(matches!(kept_state(3, 2), State::Done { missing: 2 }));
+        assert!(matches!(kept_state(0, 0), State::Done { missing: 0 }));
+    }
+
+    #[test]
+    fn a_layer_note_that_alone_fails_does_not_end_the_run() {
+        let account = std::env::temp_dir().join(format!("standin-note-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(account.join("pieces")).expect("folder");
+        let store = PieceStore::new(account.join("pieces"), aurora_assets::sealed::Key::from_bytes([1; 32]), true);
+        let shut = std::io::Error::other("this one");
+        assert_eq!(note_fault(&store, &shut), None);
+        assert_eq!(
+            note_fault(&store, &std::io::ErrorKind::StorageFull.into()),
+            Some(window::Stopped::DiskFull)
+        );
+        let none = PieceStore::new(
+            account.join("gone").join("pieces"),
+            aurora_assets::sealed::Key::from_bytes([1; 32]),
+            true,
+        );
+        assert_eq!(note_fault(&none, &shut), Some(window::Stopped::NotWritten));
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn the_pace_is_told_after_the_first_outfits_without_the_pauses() {
+        let start = Instant::now();
+        let mut run = Run::default();
+        run.tick(start, false);
+        run.tick(start + Duration::from_secs(60), false);
+        run.tick(start + Duration::from_secs(600), true);
+        run.worn_done = 2;
+        assert_eq!(run.time_left(10), None);
+        run.worn_done = 3;
+        assert_eq!(run.time_left(10), Some(Duration::from_secs(200)));
+        assert_eq!(run.time_left(0), None);
     }
 
     #[test]

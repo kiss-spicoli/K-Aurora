@@ -19189,12 +19189,24 @@ standin-keep-now-stopped-teleport = Stopped: you were teleported.
 standin-keep-now-stopped-adopted = Stopped: a stand-in was adopted.
 standin-keep-now-stopped-write = Stopped: a piece could not be written.
 standin-keep-now-stopped-forgotten = Stopped: the kept pieces were forgotten.
-standin-keep-now-time = This takes at least { $minutes } min, and much longer where outfits load slowly.
+standin-keep-now-time = About 10 to 20 seconds for each outfit, so about { $from } to { $to } minutes.
+standin-keep-now-time-one = About 10 to 20 seconds for each outfit, so about { $to ->
+        [one] 1 minute.
+       *[other] { $to } minutes.
+    }
+standin-keep-now-time-hours = About 10 to 20 seconds for each outfit, so about { $from } to { $to } hours.
+standin-keep-now-time-left = About { $minutes } min left.
+standin-keep-now-time-left-hours = About { $hours } h left.
 standin-keep-now-back-reading = Your inventory is still being read. The button works when it is there.
 standin-keep-now-stopped-stuck = Stopped: something you now wear cannot be taken off.
 standin-keep-now-left = Still on, because it is locked: { $names }. Take it off when the lock is gone.
 standin-keep-now-unwritable = Could not be written, and passed over: { $names }
 standin-keep-now-not-kept = { $outfit }: not kept: { $names }
+standin-keep-now-piece-gone = a piece that is no longer in your inventory
+standin-keep-now-layers = its clothing layers
+standin-keep-now-nothing = nothing of it is kept
+standin-keep-now-lock-from = Stopped: { $names } locks what you wear.
+standin-keep-now-stopped-disk = Stopped: the disk is full.
 standin-dress-shut = Its saved outfit cannot be opened now, so it cannot be changed in part.
 standin-dress-reading = Your own outfits are still being read. Try again in a moment.
 standin-dress-no-me = I cannot tell which outfit is you: you wear none whole whose name begins with “{ $word }”. Wear one, then try again.

@@ -1710,6 +1710,16 @@ mod tests {
     }
 
     #[test]
+    fn the_current_outfit_folder_is_not_searched_for_in_every_frame() {
+        let mut w = logged_in();
+        wait(&mut w, 1.0);
+        let looked = w.inventory.system_folder_builds();
+        assert_eq!(looked, 1, "the inventory's kept lookup");
+        wait(&mut w, WORN_SETTLE_UNTOLD);
+        assert_eq!(w.inventory.system_folder_builds(), looked);
+    }
+
+    #[test]
     fn other_parts_in_the_same_number_are_waited_for_anew() {
         let mut w = logged_in();
         wait(&mut w, WORN_SETTLE_UNTOLD);

@@ -71,12 +71,30 @@ pub struct PieceStore {
     /// Whether the key is there next time.
     kept: bool,
     names: Names,
+    /// For the tests: the longest file the disk still takes.
+    #[cfg(test)]
+    pub(super) room: Option<usize>,
 }
 
 impl PieceStore {
     pub fn new(folder: PathBuf, key: Key, kept: bool) -> Self {
         let names = key.names();
-        Self { folder, key, kept, names }
+        Self {
+            folder,
+            key,
+            kept,
+            names,
+            #[cfg(test)]
+            room: None,
+        }
+    }
+
+    fn write(&self, file: &Path, plain: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        if self.room.is_some_and(|room| plain.len() > room) {
+            return Err(io::ErrorKind::StorageFull.into());
+        }
+        super::outfits::write_sealed(file, plain, &self.key)
     }
 
     fn file(&self, item: Uuid) -> PathBuf {
@@ -104,7 +122,7 @@ impl PieceStore {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}
         }
-        super::outfits::write_sealed(&file, &plain, &self.key)?;
+        self.write(&file, &plain)?;
         Ok(true)
     }
 
@@ -113,13 +131,24 @@ impl PieceStore {
         self.folder.parent().is_some_and(|all| all.join(SWITCH).is_file())
     }
 
-    /// Whether the store takes a file at all, of more than a piece's size:
-    /// a piece that fails while it does is at fault itself.
-    fn takes_files(&self) -> bool {
+    /// Whether the store takes a file of `len` bytes, and no smaller than
+    /// 64 KB: what fails while it does is at fault itself.
+    pub fn takes_files(&self, len: usize) -> io::Result<()> {
         let probe = self.folder.join("probe");
-        let taken = super::outfits::write_sealed(&probe, &[0; 64 * 1024], &self.key).is_ok();
+        let taken = self.write(&probe, &vec![0; len.max(64 * 1024)]);
         let _ = std::fs::remove_file(&probe);
         taken
+    }
+
+    /// Of `items`, those with no file, and those `unwritable` in this run,
+    /// whose file is an older one.
+    pub fn not_kept(&self, items: &[Uuid], unwritable: &HashSet<Uuid>) -> Vec<Uuid> {
+        let stored = self.stored(items.iter().copied());
+        items
+            .iter()
+            .copied()
+            .filter(|item| !stored.contains(item) || unwritable.contains(item))
+            .collect()
     }
 
     /// A "Keep now" run begins: its pieces are written with the switch off
@@ -164,7 +193,7 @@ impl PieceStore {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}
         }
-        super::outfits::write_sealed(&file, &plain, &self.key)
+        self.write(&file, &plain)
     }
 
     /// The layers noted for `outfit`.
@@ -216,6 +245,8 @@ impl PieceStore {
                 .into_iter()
                 .flatten()
                 .flatten()
+                // (a folder under a piece's name is no piece)
+                .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
                 .map(|e| e.file_name())
                 .collect(),
         )
@@ -540,11 +571,23 @@ fn keep_all(store: &PieceStore, pieces: &[Piece], just_come: bool, asked: bool) 
             // (forgotten meanwhile, which is no fault)
             && wanted()
         {
+            let size = serde_json::to_vec(piece).map_or(0, |plain| plain.len());
             match piece.item() {
-                Some(item) if asked && store.takes_files() => {
-                    log::warn!("keep now: the piece of item {item} cannot be written: {e}");
-                    unwritable.push(item);
+                // (a full disk ends the run, which says so)
+                _ if asked && e.kind() == io::ErrorKind::StorageFull => {
+                    first = Err(e);
+                    break;
                 }
+                Some(item) if asked => match store.takes_files(size) {
+                    Ok(()) => {
+                        log::warn!("keep now: the piece of item {item} cannot be written: {e}");
+                        unwritable.push(item);
+                    }
+                    Err(none) => {
+                        first = Err(none);
+                        break;
+                    }
+                },
                 _ if first.is_ok() => first = Err(e),
                 _ => {}
             }
@@ -625,6 +668,37 @@ mod tests {
         assert_eq!(store.read(item).expect("read").item(), Some(item));
         assert_eq!(store.stored([item, Uuid::from_u128(2)]), HashSet::from([item]));
         assert!(!store.keep(&worn).expect("same"), "not written again");
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn a_full_disk_ends_a_run_and_is_not_one_piece_at_fault() {
+        let (account, mut store) = store(true);
+        store.ask_begin().expect("asked");
+        // (a piece of more than 64 KB, and a disk that still takes 64 KB)
+        let mut big = serde_json::to_value(piece(Uuid::from_u128(ITEM))).expect("plain");
+        let names = &mut big[0]["update"]["name_values"];
+        let padded = format!("{}\nPad STRING RW SV {}", names.as_str().expect("names"), "x".repeat(100_000));
+        *names = padded.into();
+        let big: Piece = serde_json::from_value(big).expect("a piece");
+        store.room = Some(80_000);
+        let full = keep_all(&store, std::slice::from_ref(&big), true, true).expect_err("full");
+        assert_eq!(full.kind(), io::ErrorKind::StorageFull);
+        store.room = None;
+        assert!(keep_all(&store, &[big], true, true).expect("room").is_empty());
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn a_passed_over_piece_with_an_older_file_is_not_kept() {
+        let (account, store) = store(true);
+        let (item, other) = (Uuid::from_u128(ITEM), Uuid::from_u128(2));
+        store.keep(&piece(item)).expect("written");
+        assert_eq!(store.not_kept(&[item, other], &HashSet::new()), vec![other]);
+        assert_eq!(store.not_kept(&[item, other], &HashSet::from([item])), vec![item, other]);
+        // (a folder in the piece's place is no piece)
+        std::fs::create_dir(store.file(other)).expect("folder");
+        assert_eq!(store.not_kept(&[other], &HashSet::new()), vec![other]);
         let _ = std::fs::remove_dir_all(account);
     }
 

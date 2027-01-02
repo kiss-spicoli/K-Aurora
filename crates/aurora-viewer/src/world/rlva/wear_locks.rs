@@ -217,7 +217,57 @@ impl WearLocks {
     }
 }
 
+/// The rules at one moment, by the object that set them.
+#[derive(Clone, Default)]
+pub struct RulesThen(std::collections::BTreeMap<Uuid, std::collections::BTreeSet<super::Rule>>);
+
+/// Whether a rule of this kind can close a wear or a take-off.
+fn locks_wear(behaviour: &str) -> bool {
+    [
+        "attach",
+        "detach",
+        "addattach",
+        "remattach",
+        "addoutfit",
+        "remoutfit",
+        "sharedwear",
+        "sharedunwear",
+        "unshared",
+    ]
+    .iter()
+    .any(|kind| behaviour.starts_with(kind))
+}
+
 impl World {
+    pub fn rlva_rules_now(&self) -> RulesThen {
+        RulesThen(self.rlva.rules.clone())
+    }
+
+    /// The items behind the wear locks set since `before`, when each of them
+    /// is something on us that `worn` (what was on then) has not: none when
+    /// a lock came from anywhere else, or none can be told.
+    pub fn rlva_locks_brought(&self, before: &RulesThen, worn: &HashSet<Uuid>) -> Option<Vec<Uuid>> {
+        let on = self.rlva_worn_attachment_points();
+        let mut items = Vec::new();
+        for (source, rules) in &self.rlva.rules {
+            let had = before.0.get(source);
+            if !rules
+                .iter()
+                .any(|rule| locks_wear(&rule.behaviour) && had.is_none_or(|had| !had.contains(rule)))
+            {
+                continue;
+            }
+            let item = self.rlva_attachment_item(*source)?;
+            if worn.contains(&item) || !on.iter().any(|(on, _)| *on == item) {
+                return None;
+            }
+            if !items.contains(&item) {
+                items.push(item);
+            }
+        }
+        (!items.is_empty()).then_some(items)
+    }
+
     pub fn rlva_wear_locks(&self) -> Arc<WearLocks> {
         if !self.rlva.inventory_locked() {
             return UNLOCKED.clone();

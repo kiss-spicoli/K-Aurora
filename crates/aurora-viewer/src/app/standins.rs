@@ -2303,27 +2303,16 @@ impl App {
         self.standins.keeping.answer()
     }
 
-    /// How many attachments of `outfit` are not kept; none while it is not
-    /// all read.
-    pub(super) fn standin_keep_now_missing(&mut self, outfit: Uuid) -> Option<usize> {
+    /// The attachments of `outfit` that are not kept, and how many it has;
+    /// none while it is not all read.
+    pub(super) fn standin_keep_now_not_kept(
+        &mut self,
+        outfit: Uuid,
+        unwritable: &std::collections::HashSet<Uuid>,
+    ) -> Option<(usize, Vec<Uuid>)> {
         let objects = self.world.standin_outfit_objects(outfit)?;
-        let stored = self.standin_piece_store().stored(objects.iter().copied());
-        Some(objects.iter().filter(|item| !stored.contains(item)).count())
-    }
-
-    /// The names of the attachments of `outfit` that are not kept; none
-    /// while it is not all read.
-    pub(super) fn standin_keep_now_missing_names(&mut self, outfit: Uuid) -> Option<Vec<String>> {
-        let objects = self.world.standin_outfit_objects(outfit)?;
-        let stored = self.standin_piece_store().stored(objects.iter().copied());
-        let items = &self.world.inventory.items;
-        Some(
-            objects
-                .iter()
-                .filter(|item| !stored.contains(item))
-                .map(|item| items.get(item).map(|it| it.name.clone()).unwrap_or_default())
-                .collect(),
-        )
+        let left = self.standin_piece_store().not_kept(&objects, unwritable);
+        Some((objects.len(), left))
     }
 
     /// Those of `outfits` whose attachments are all kept, the store listed
@@ -2410,7 +2399,7 @@ impl App {
     }
 
     /// The kept pieces of this account on this grid.
-    fn standin_piece_store(&mut self) -> pieces::PieceStore {
+    pub(super) fn standin_piece_store(&mut self) -> pieces::PieceStore {
         let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
         let account = crate::settings::account_dir(&self.world.agent_id);
         piece_store(&mut self.standins.seals, &account, &grid)

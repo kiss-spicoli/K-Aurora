@@ -160,6 +160,7 @@ pub enum Stopped {
     Forgotten,
     /// Something worn cannot be taken off.
     Stuck,
+    DiskFull,
 }
 
 pub struct View<'a> {
@@ -171,6 +172,10 @@ pub struct View<'a> {
     pub missing: &'a [(String, Vec<String>)],
     /// Names of what stays locked on.
     pub left: &'a [String],
+    /// Names of what brought a lock of its own, which ended the run.
+    pub locking: &'a [String],
+    /// How long the run still takes at its pace so far.
+    pub time_left: Option<std::time::Duration>,
     pub phase: Phase,
     pub rows: Vec<Row<'a>>,
     pub hd: HdTotal<'a>,
@@ -241,6 +246,7 @@ fn stopped_words(stopped: Stopped) -> String {
         Stopped::NotWritten => aurora_i18n::tr!("standin-keep-now-stopped-write"),
         Stopped::Forgotten => aurora_i18n::tr!("standin-keep-now-stopped-forgotten"),
         Stopped::Stuck => aurora_i18n::tr!("standin-keep-now-stopped-stuck"),
+        Stopped::DiskFull => aurora_i18n::tr!("standin-keep-now-stopped-disk"),
     }
     .to_string()
 }
@@ -290,6 +296,9 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
         Phase::Running { count, done, .. } => {
             let fraction = if count == 0 { 0.0 } else { done as f32 / count as f32 };
             widgets::progress(ui, p, "outfit_batch_progress", fraction, ui.available_width(), "", None);
+            if let Some(left) = view.time_left {
+                ui.add(egui::Label::new(RichText::new(time_left_words(left).as_str()).color(p.muted)).wrap());
+            }
         }
         Phase::Finished { done, skipped, restored } => {
             let summary = if view.keep {
@@ -301,7 +310,11 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
             if !restored {
                 portrait::note(ui, p, "alert-triangle-filled", aurora_i18n::tr!("ui-appearance-batch-not-restored"));
             }
-            if let Some(stopped) = view.stopped {
+            if !view.locking.is_empty() {
+                let names = view.locking.join(", ");
+                let from = aurora_i18n::tr!("standin-keep-now-lock-from", names = names.as_str());
+                portrait::note(ui, p, "alert-triangle-filled", &from);
+            } else if let Some(stopped) = view.stopped {
                 portrait::note(ui, p, "alert-triangle-filled", &stopped_words(stopped));
             }
             if !view.left.is_empty() {
@@ -325,15 +338,22 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
                 && view.keep
             {
                 ui.add(egui::Label::new(aurora_i18n::tr!("standin-keep-now-what")).wrap());
+                // (an outfit already kept is not worn again)
                 let count = view
                     .rows
                     .iter()
-                    .filter(|r| matches!(r.state, RowState::Choose { chosen: true, .. }))
+                    .filter(|r| {
+                        matches!(
+                            r.state,
+                            RowState::Choose {
+                                chosen: true,
+                                had_picture: false
+                            }
+                        )
+                    })
                     .count();
                 if count > 0 {
-                    // (5 seconds an outfit is the least it takes)
-                    let minutes = (count * 5).div_ceil(60);
-                    ui.add(egui::Label::new(aurora_i18n::tr!("standin-keep-now-time", minutes = minutes)).wrap());
+                    ui.add(egui::Label::new(time_words(count).as_str()).wrap());
                 }
                 selection_bar(ui, p, view, actions);
             } else if let Phase::Setup(_) = view.phase {
@@ -490,9 +510,35 @@ fn hd_result_ui(ui: &mut egui::Ui, p: &Palette, hd: &HdTotal) {
     }
 }
 
+/// Above this many minutes a time is told in hours.
+const HOURS_ABOVE: usize = 90;
+
+/// What a run of `count` outfits takes, before it has a pace of its own.
+fn time_words(count: usize) -> String {
+    let (from, to) = ((count * 10 / 60).max(1), (count * 20).div_ceil(60));
+    if to > HOURS_ABOVE {
+        let hours = |seconds: usize| ((seconds + 1800) / 3600).max(1);
+        aurora_i18n::tr!("standin-keep-now-time-hours", from = hours(count * 10), to = hours(count * 20)).to_string()
+    } else if from == to {
+        aurora_i18n::tr!("standin-keep-now-time-one", to = to).to_string()
+    } else {
+        aurora_i18n::tr!("standin-keep-now-time", from = from, to = to).to_string()
+    }
+}
+
+fn time_left_words(left: std::time::Duration) -> String {
+    let minutes = (left.as_secs() as usize).div_ceil(60).max(1);
+    if minutes > HOURS_ABOVE {
+        let hours = (minutes + 30) / 60;
+        aurora_i18n::tr!("standin-keep-now-time-left-hours", hours = hours).to_string()
+    } else {
+        aurora_i18n::tr!("standin-keep-now-time-left", minutes = minutes).to_string()
+    }
+}
+
+/// What a "Keep now" run could not keep, by outfit; scrolls where long.
 /// One outfit: its tick before the start, its picture, its name and its
 /// state, a mark on the right.
-/// What a "Keep now" run could not keep, by outfit; scrolls where long.
 fn missing_list(ui: &mut egui::Ui, p: &Palette, missing: &[(String, Vec<String>)]) {
     crate::ui::scroll_area::ScrollArea::vertical()
         .id_salt("keep_now_missing")
@@ -760,6 +806,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_time_of_a_run_is_told_for_what_is_still_to_wear() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let shown = |kept: usize, not_kept: usize| {
+            let row = |had_picture| Row {
+                name: "Outfit",
+                picture: None,
+                redo: false,
+                current: false,
+                state: RowState::Choose { chosen: true, had_picture },
+            };
+            let view = View {
+                keep: true,
+                stopped: None,
+                missing: &[],
+                left: &[],
+                locking: &[],
+                time_left: None,
+                phase: Phase::Setup(None),
+                rows: (0..kept).map(|_| row(true)).chain((0..not_kept).map(|_| row(false))).collect(),
+                hd: hd(),
+                folder: None,
+                at_default: true,
+            };
+            let mut frames = Frames::new();
+            let mut settings = PortraitSettings::default();
+            let mut texts = Vec::new();
+            for _ in 0..5 {
+                texts = frames.run(Vec::new(), &mut |ui: &mut egui::Ui| {
+                    window(ui.ctx(), &p, &mut settings, &view, &mut true);
+                });
+            }
+            texts.into_iter().map(|t| t.source).collect::<Vec<_>>()
+        };
+        let minutes = aurora_i18n::tr!("standin-keep-now-time", from = 10, to = 20).to_string();
+        assert!(shown(300, 60).contains(&minutes), "60 to wear, whatever is kept");
+        let hours = aurora_i18n::tr!("standin-keep-now-time-hours", from = 2, to = 4).to_string();
+        assert!(shown(0, 700).contains(&hours));
+    }
+
+    #[test]
     fn expanded_settings_scroll_to_the_last_checkbox_above_the_footer() {
         use crate::ui::widgets::elide_tests::Frames;
         let theme = crate::theme::Theme::default();
@@ -776,6 +864,8 @@ mod tests {
                 stopped: None,
                 missing: &[],
                 left: &[],
+                locking: &[],
+                time_left: None,
                 phase: Phase::Setup(None),
                 rows: rows(RowState::Choose {
                     chosen: true,
@@ -942,6 +1032,8 @@ mod tests {
                         stopped: None,
                         missing: &[],
                         left: &[],
+                        locking: &[],
+                        time_left: None,
                         phase,
                         rows,
                         hd: hd(),
@@ -1003,6 +1095,8 @@ mod tests {
                 stopped: None,
                 missing: &[],
                 left: &[],
+                locking: &[],
+                time_left: None,
                 phase: Phase::Setup(None),
                 rows,
                 hd: HdTotal::default(),
@@ -1078,6 +1172,8 @@ mod tests {
                     stopped: None,
                     missing: &[],
                     left: &[],
+                    locking: &[],
+                    time_left: None,
                     phase: Phase::Setup(None),
                     rows: rows(RowState::Choose {
                         chosen: true,

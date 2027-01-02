@@ -742,6 +742,12 @@ impl App {
         let Some(b) = &self.outfit_batch else {
             return;
         };
+        if b.keep.is_some() {
+            self.outfit_keep_tick(now, paused);
+        }
+        let Some(b) = &self.outfit_batch else {
+            return;
+        };
         if b.keep.is_some() && self.outfit_keep_stops(keep::between(&b.entries)) {
             return;
         }
@@ -787,7 +793,7 @@ impl App {
                     Some(State::Skipped(skip))
                 } else if paused {
                     None
-                } else if keeping && self.standin_keep_now_missing(outfit) == Some(0) {
+                } else if keeping && self.outfit_keep_has(outfit) {
                     // (the store is the run's progress: nothing to wear)
                     self.outfit_keep_noted(outfit).then_some(State::Done { missing: 0 })
                 } else {
@@ -1022,6 +1028,13 @@ impl App {
         if let Some(new) = new
             && let Some(b) = &mut self.outfit_batch
         {
+            // (an outfit that was worn counts for the run's pace)
+            if new.finished()
+                && !matches!(b.entries[i].state, State::Waiting)
+                && let Some(run) = &mut b.keep
+            {
+                run.worn_done += 1;
+            }
             b.entries[i].state = new;
         }
     }
@@ -1340,6 +1353,15 @@ impl App {
             stopped: b.keep.as_ref().and_then(|run| run.stopped),
             missing: b.keep.as_ref().map_or(&[][..], |run| &run.missing),
             left: b.keep.as_ref().map_or(&[][..], |run| &run.left),
+            locking: b.keep.as_ref().map_or(&[][..], |run| &run.locking),
+            time_left: b.keep.as_ref().and_then(|run| {
+                let to_wear = b
+                    .entries
+                    .iter()
+                    .filter(|e| e.chosen && !e.had_picture && !e.state.finished())
+                    .count();
+                run.time_left(to_wear)
+            }),
             phase,
             rows,
             hd,

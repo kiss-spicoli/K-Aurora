@@ -89,7 +89,7 @@ pub use boundary::{Boundary, command_name, refusal_shown, refused_reply};
 pub(crate) use inventory::shared_folder_exists;
 pub use inventory::{LAYERS, POINTS};
 use numeric::option_bool;
-pub use wear_locks::WearLocks;
+pub use wear_locks::{RulesThen, WearLocks};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Param {

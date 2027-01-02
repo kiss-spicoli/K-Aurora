@@ -259,10 +259,8 @@ pub fn current_outfit_objects(inv: &Inventory) -> Option<Vec<Uuid>> {
 
 /// The Current Outfit folder of the agent's inventory.
 fn find_cof(inv: &Inventory) -> Option<Uuid> {
-    inv.folders
-        .values()
-        .find(|f| f.info.type_default == FT_CURRENT_OUTFIT && !f.library)
-        .map(|f| f.info.id)
+    // (kept until the inventory changes: asked in every frame)
+    inv.system_folder(FT_CURRENT_OUTFIT)
 }
 
 /// RezMultipleAttachmentsFromInv for `item` where it was last worn, added

@@ -549,6 +549,13 @@ impl World {
         })
     }
 
+    /// What a "Keep now" run calls a thing of the outfit `folder`: never
+    /// nothing.
+    pub fn standin_piece_label(&self, folder: Uuid, item: Uuid) -> String {
+        self.standin_piece_name_in(folder, item)
+            .unwrap_or_else(|| aurora_i18n::tr!("standin-keep-now-piece-gone").to_string())
+    }
+
     /// Whether an item is in the inventory and not in the Trash: only then
     /// does a kept piece of it count.
     pub fn standin_has_item(&self, item: Uuid) -> bool {

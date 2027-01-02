@@ -35,6 +35,12 @@ struct Snapshot {
 }
 
 impl Inventory {
+    /// How often the folders have been looked through.
+    #[cfg(test)]
+    pub(crate) fn system_folder_builds(&self) -> usize {
+        self.system_folders.builds.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn system_folder(&self, kind: i32) -> Option<Uuid> {
         let root = self.folders.get(&self.root);
         let key = (self.root, self.generation, self.folders.len(), root.map(|f| f.children.len()));
