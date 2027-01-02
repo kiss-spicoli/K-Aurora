@@ -20355,8 +20355,9 @@ What the inventory must show with these scenarios:
   covers none of the fragments drawn there, and those that stay are added
   up in the order of the list. Water finds its probes the same way.
   - `list`: one walk of the whole list (32 probes by default) for the two
-    lookups, as before the sort, to compare. Reflections, probe faces and
-    impostor photos do not sample the probes.
+    lookups, as before the sort, to compare. Water reflections and the
+    sky-only default probe do not sample the probes; mirrors, lit probe faces
+    and the pictures of flat avatars do.
   - `0`: one walk per lookup, each going through the whole list twice, as
     at first.
   - `alt` (with `AURORA_PROFILE=1`): the whole list during one

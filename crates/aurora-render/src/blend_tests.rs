@@ -1681,6 +1681,39 @@ fn rule(v:vec4<f32>)->f32 {{
     }
 }
 
+/// The probes in a reflection pass: only where it asks for them, which the
+/// probe faces, the mirrors and the flat avatars' pictures do.
+#[test]
+fn a_reflection_pass_samples_the_probes_only_when_asked_gpu() {
+    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let source = format!(
+        "const PROBE_PATH:bool=true;
+var<private> given:vec4<f32>;
+fn probe_set_enabled()->u32 {{return u32(given.x);}}
+fn in_reflection_pass()->bool {{return given.y>0.5;}}
+fn frame_light_mode_z()->u32 {{return u32(given.z);}}
+{rule}
+fn rule(v:vec4<f32>)->f32 {{given=v; return select(0.0,1.0,probes_on());}}",
+        rule = shader_function(&common, "probes_on", &["PROBE_CAPTURE_LIT"]),
+    );
+    let lit = crate::probes::capture_lighting::LIT as f32;
+    // probes there, reflection pass, its bits; whether they are sampled
+    let cases = [
+        ([1.0, 0.0, 0.0, 0.0], 1.0),
+        ([1.0, 1.0, 0.0, 0.0], 0.0),
+        ([1.0, 1.0, lit, 0.0], 1.0),
+        ([0.0, 0.0, 0.0, 0.0], 0.0),
+        ([0.0, 1.0, lit, 0.0], 0.0),
+    ];
+    let inputs: Vec<[f32; 4]> = cases.iter().map(|case| case.0).collect();
+    let Some(values) = evaluate(&source, &inputs) else {
+        return;
+    };
+    for ((input, expected), value) in cases.iter().zip(&values) {
+        assert_eq!(value, expected, "{input:?}");
+    }
+}
+
 /// An impostor card in the mesh normals' target, through its production
 /// fragment and write mask: where its picture covers a pixel and nothing
 /// is nearer, the pixel has no motion of its own any more, and keeps its

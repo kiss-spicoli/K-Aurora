@@ -20416,6 +20416,10 @@ impl Backend {
             cf.proj = ortho_reverse_z(c.half.max(0.1), 0.05, c.depth.max(0.5));
             let mut u = self.frame_uniforms(&cf, c.view, None, &cascades, &splits, &sky_air);
             u.misc = [0.0, 0.0, 0.0, 1.0];
+            // lit by the probes as the avatar drawn in full is: without this
+            // bit a reflection pass takes none of their light, and the side
+            // turned from the sun is all but black (common.wgsl `probes_on`)
+            u.light_sets.mode[2] |= crate::probes::capture_lighting::LIT;
             u.clip_plane = [0.0; 4];
             // neither haze (a classic sky's grows with its distance
             // multiplier) nor fog over the few metres to the picture's

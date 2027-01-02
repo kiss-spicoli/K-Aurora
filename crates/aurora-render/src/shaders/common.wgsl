@@ -1261,8 +1261,8 @@ const PROBE_CAPTURE_AMBIANCE: u32 = 0x40000u;
 // probes::capture_lighting::DOME.
 const PROBE_CAPTURE_DOME: u32 = 0x80000u;
 
-// Probes are sampled in the main view and in the captures of the probes
-// themselves (planar reflections and the sky-only default probe see the sky).
+// Probes are sampled in the main view and by captures with PROBE_CAPTURE_LIT
+// (probe faces, mirrors, flat avatars' pictures); the others see the sky.
 fn probes_on() -> bool {
     return PROBE_PATH && probe_set_enabled() != 0u && (!in_reflection_pass() || (frame_light_mode_z() & PROBE_CAPTURE_LIT) != 0u);
 }
