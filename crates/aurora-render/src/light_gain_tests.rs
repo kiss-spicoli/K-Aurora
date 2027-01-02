@@ -41,6 +41,8 @@ const SLOTS: &[&str] = &["frame.ground_color.w", "frame.sky_horizon.w", "lit.sky
 const APPLIES: &str = "applies the gain";
 const LOOKUP: &str = "a lookup: who calls it applies the gain";
 const MIRRORED: &str = "the gain is on what the result is multiplied by, or composed with";
+// (Distance Bands has gains of its own, `band_gain` and the like: the lines
+// that name them count as lines that name a gain)
 // (such a sky has no post, and with no post the viewer draws every gain at 1:
 // aurora-viewer light_balance.rs `drawn_gains`)
 const CLASSIC: &str = "classic and linear skies alone reach it, where the gains are held at 1";
@@ -48,6 +50,7 @@ const WATER: &str = "water keeps its own sky and reflections";
 const FALLING: &str = "rain, snow, sand and debris follow the sunlight's gain alone";
 const AIR: &str = "the sky, and the haze and fog in the air, keep their own light";
 const NO_LIGHT: &str = "sends no light: a measure of the sky alone";
+const BANDED: &str = "the classic models' ambient at a distance (Distance Bands): held at 1 where they alone shade";
 
 /// Every function that reads such light or a gain: its shader, its name, the
 /// lines that read light, the lines that name a gain, and why that is right.
@@ -61,20 +64,21 @@ const READERS: &[(&str, &str, usize, usize, &str)] = &[
     ("common.wgsl", "water_fog_segment", 1, 0, WATER),
     ("common.wgsl", "fog_sky_light", 1, 0, AIR),
     ("common.wgsl", "fog_light", 1, 0, AIR),
-    ("common.wgsl", "shade_pbr", 6, 3, APPLIES),
+    ("common.wgsl", "shade_pbr", 6, 7, APPLIES),
     ("common.wgsl", "ll_atmos_core", 1, 0, CLASSIC),
     ("common.wgsl", "ll_classic_sun_ambient", 2, 0, CLASSIC),
     ("common.wgsl", "ll_classic_diffuse", 1, 0, CLASSIC),
-    ("common.wgsl", "ll_classic_pbr", 3, 0, CLASSIC),
+    ("common.wgsl", "ll_banded", 2, 1, BANDED),
+    ("common.wgsl", "ll_classic_pbr", 3, 1, CLASSIC),
     ("debris.wgsl", "fs_debris", 2, 0, FALLING),
     ("env.wgsl", "sky_full_at", 1, 0, AIR),
     ("env.wgsl", "sky_pixel", 1, 0, AIR),
     // (its other reading is the sky in the water on wet ground)
-    ("env.wgsl", "terrain_color", 2, 0, WATER),
-    ("env.wgsl", "terrain_pbr_shaded", 2, 0, CLASSIC),
+    ("env.wgsl", "terrain_color", 2, 5, WATER),
+    ("env.wgsl", "terrain_pbr_shaded", 2, 7, CLASSIC),
     ("env.wgsl", "water_meniscus", 1, 0, WATER),
     ("env.wgsl", "water_mirror", 1, 0, WATER),
-    ("env.wgsl", "water_pixel", 7, 0, WATER),
+    ("env.wgsl", "water_pixel", 7, 2, WATER),
     ("env.wgsl", "water_crash_lit", 3, 0, WATER),
     ("env.wgsl", "water_crash_sheet_lit", 2, 0, WATER),
     ("env.wgsl", "water_drip_lit", 3, 0, WATER),
@@ -88,16 +92,17 @@ const READERS: &[(&str, &str, usize, usize, &str)] = &[
     // (lying snow on an HDR sky is shaded by `shade_pbr`)
     ("env.wgsl", "snow_cover_unfogged", 1, 0, CLASSIC),
     ("env.wgsl", "rain_far_colour", 1, 0, AIR),
-    ("far_terrain.wgsl", "far_lit", 1, 0, CLASSIC),
-    ("fog.wgsl", "inject", 1, 0, AIR),
+    ("far_terrain.wgsl", "far_lit", 1, 4, CLASSIC),
+    ("fog.wgsl", "inject", 2, 0, AIR),
     ("gi_hit.wgsl", "gi_shade_hit", 2, 5, APPLIES),
     ("gi_hit.wgsl", "sky_sent", 1, 3, APPLIES),
     // (water on a wet avatar)
     ("object.wgsl", "avatar_wet_env", 2, 0, WATER),
-    ("object.wgsl", "legacy_light", 2, 5, APPLIES),
+    ("object.wgsl", "legacy_light", 2, 6, APPLIES),
     ("object.wgsl", "env_covers", 0, 1, APPLIES),
-    ("object.wgsl", "shade_material", 2, 0, CLASSIC),
+    ("object.wgsl", "shade_material", 2, 5, CLASSIC),
     ("object.wgsl", "fs_particle", 1, 1, APPLIES),
+    ("rt_gi.wgsl", "hit_light_at", 1, 0, BANDED),
     ("rt_gi.wgsl", "lamps_fresh", 1, 0, NO_LIGHT),
     ("rt_light.wgsl", "hemisphere", 2, 0, LOOKUP),
     ("rt_light.wgsl", "sky_along", 1, 0, LOOKUP),
@@ -107,8 +112,9 @@ const READERS: &[(&str, &str, usize, usize, &str)] = &[
     ("rt_probes.wgsl", "ambient_at", 1, 2, APPLIES),
     ("rt_probes.wgsl", "ambient_as_captured", 2, 0, LOOKUP),
     ("rt_probes.wgsl", "mirrored_at", 2, 0, LOOKUP),
+    ("rt_reflect.wgsl", "hit_light_at", 1, 0, BANDED),
     ("rt_reflect.wgsl", "mirroring_left", 1, 0, MIRRORED),
-    ("rt_reflect.wgsl", "hit_sent", 1, 6, APPLIES),
+    ("rt_reflect.wgsl", "hit_sent", 1, 7, APPLIES),
     ("rt_reflect.wgsl", "traced", 2, 0, MIRRORED),
     // (ssr.wgsl `fs_ssr_rt` composes it)
     ("rt_reflect.wgsl", "cs_reflect", 1, 0, MIRRORED),
