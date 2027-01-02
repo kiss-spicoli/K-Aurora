@@ -19167,6 +19167,14 @@ standin-keep-now-unmark = Clear marks
 standin-keep-now-what = Your outfits are worn one after another, so that each one’s attachments are kept for stand-ins. Others see you change. What you wear now is put back at the end.
 standin-keep-now-count = { $count } still to keep
 standin-keep-now-start = Keep now ({ $count })
+standin-keep-now-progress = Outfit { $index } of { $count }…
+standin-keep-now-paused = Paused: outfit { $index } of { $count }
+standin-keep-now-finished = Keeping done
+standin-keep-now-summary = { $done ->
+    [one] { $done } outfit kept
+   *[other] { $done } outfits kept
+    }, { $skipped } skipped.
+standin-keep-now-failed = Could not keep this outfit: { $reason }
 standin-keep-now-not-yet = not kept yet
 standin-keep-now-already = already kept
 standin-keep-now-keeping = keeping…

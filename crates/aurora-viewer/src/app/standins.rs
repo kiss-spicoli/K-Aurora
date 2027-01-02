@@ -1362,94 +1362,104 @@ impl App {
             .show(ctx, |ui| {
                 widgets::overlay(ui, p, egui::Margin::same(14), |ui| {
                     ui.set_width(320.0);
-                    ui.label(aurora_i18n::tr!("standin-dress-like-title", name = name.as_str()));
-                    match &me {
-                        Ok((_, outfit)) => {
-                            ui.label(dress_intro(outfit, picked_name.as_deref(), question.is_some()));
-                        }
-                        Err(r) => {
-                            ui.label(dress_words(*r, &outfit, &self.settings.standin_me_word));
-                        }
-                    }
-                    // (not before what it would keep is shown for the word typed)
-                    ui.add_enabled_ui(me.is_ok() && !typed_already, |ui| {
-                        if question.is_some() {
-                            for line in &lines {
-                                ui.label(line.as_str());
+                    // (taller than a small window once outfits are marked: the
+                    // whole of it scrolls, so Cancel stays within reach)
+                    let most = (ui.ctx().content_rect().height() - 60.0).max(200.0);
+                    crate::ui::scroll_area::ScrollArea::vertical()
+                        .id_salt("standin_dress_scroll")
+                        .max_height(most)
+                        .show(ui, |ui| {
+                            ui.label(aurora_i18n::tr!("standin-dress-like-title", name = name.as_str()));
+                            match &me {
+                                Ok((_, outfit)) => {
+                                    ui.label(dress_intro(outfit, picked_name.as_deref(), question.is_some()));
+                                }
+                                Err(r) => {
+                                    ui.label(dress_words(*r, &outfit, &self.settings.standin_me_word));
+                                }
                             }
-                            worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-go-on")).clicked();
-                            return;
-                        }
-                        worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-worn")).clicked();
-                        widgets::divider(ui, p);
-                        ui.label(aurora_i18n::tr!("standin-wardrobe-title"));
-                        let find = widgets::text_field(ui, true, &mut wardrobe.find, |b, _| {
-                            egui::TextEdit::singleline(b)
-                                .desired_width(f32::INFINITY)
-                                .hint_text(aurora_i18n::tr!("standin-wardrobe-find"))
-                        });
-                        if find.changed() {
-                            wardrobe.sift();
-                        }
-                        let (rows, shown) = (&wardrobe.rows, &wardrobe.shown);
-                        let height = outfit_row_height(ui);
-                        crate::ui::scroll_area::ScrollArea::vertical()
-                            .id_salt("standin_wardrobe")
-                            .max_height(4.0 * height)
-                            .show_rows(ui, height, shown.len(), |ui, range| {
-                                for row in shown[range].iter().map(|i| &rows[*i]) {
-                                    if outfit_row(ui, p, row, &note(row), height, &mut marked) {
-                                        picked = Some(row.id);
+                            // (not before what it would keep is shown for the word typed)
+                            ui.add_enabled_ui(me.is_ok() && !typed_already, |ui| {
+                                if question.is_some() {
+                                    for line in &lines {
+                                        ui.label(line.as_str());
                                     }
+                                    worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-go-on")).clicked();
+                                    return;
+                                }
+                                worn = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-worn")).clicked();
+                                widgets::divider(ui, p);
+                                ui.label(aurora_i18n::tr!("standin-wardrobe-title"));
+                                let find = widgets::text_field(ui, true, &mut wardrobe.find, |b, _| {
+                                    egui::TextEdit::singleline(b)
+                                        .desired_width(f32::INFINITY)
+                                        .hint_text(aurora_i18n::tr!("standin-wardrobe-find"))
+                                });
+                                if find.changed() {
+                                    wardrobe.sift();
+                                }
+                                let (rows, shown) = (&wardrobe.rows, &wardrobe.shown);
+                                let height = outfit_row_height(ui);
+                                crate::ui::scroll_area::ScrollArea::vertical()
+                                    .id_salt("standin_wardrobe")
+                                    .max_height(4.0 * height)
+                                    .show_rows(ui, height, shown.len(), |ui, range| {
+                                        for row in shown[range].iter().map(|i| &rows[*i]) {
+                                            if outfit_row(ui, p, row, &note(row), height, &mut marked) {
+                                                picked = Some(row.id);
+                                            }
+                                        }
+                                    });
+                                if shown.is_empty() {
+                                    ui.label(if wardrobe.listed {
+                                        aurora_i18n::tr!("standin-wardrobe-none")
+                                    } else {
+                                        aurora_i18n::tr!("standin-wardrobe-reading")
+                                    });
+                                }
+                                // (found by its folder's name too, so this marks a folder)
+                                ui.horizontal(|ui| {
+                                    if widgets::flat_button(ui, p, aurora_i18n::tr!("standin-keep-now-mark-found")).clicked() {
+                                        marked.extend(shown.iter().map(|i| &rows[*i]).filter(|r| can_be_kept(r)).map(|r| r.id));
+                                    }
+                                    if !marked.is_empty()
+                                        && widgets::flat_button(ui, p, aurora_i18n::tr!("standin-keep-now-unmark")).clicked()
+                                    {
+                                        marked.clear();
+                                    }
+                                });
+                                // (those the run gets: a list made anew may have lost some)
+                                let count = rows.iter().filter(|r| marked.contains(&r.id)).count();
+                                if count > 0 {
+                                    let open = aurora_i18n::tr!("standin-keep-now-open", count = count);
+                                    keep_now = widgets::flat_button(ui, p, &open).clicked();
+                                }
+                                if wardrobe.left_out > 0 {
+                                    let count = wardrobe.left_out;
+                                    ui.label(aurora_i18n::tr!(
+                                        "standin-wardrobe-left-out",
+                                        count = count,
+                                        word = word_now.as_str()
+                                    ));
                                 }
                             });
-                        if shown.is_empty() {
-                            ui.label(if wardrobe.listed {
-                                aurora_i18n::tr!("standin-wardrobe-none")
-                            } else {
-                                aurora_i18n::tr!("standin-wardrobe-reading")
-                            });
-                        }
-                        // (found by its folder's name too, so this marks a folder)
-                        ui.horizontal(|ui| {
-                            if widgets::flat_button(ui, p, aurora_i18n::tr!("standin-keep-now-mark-found")).clicked() {
-                                marked.extend(shown.iter().map(|i| &rows[*i]).filter(|r| can_be_kept(r)).map(|r| r.id));
+                            if question.is_some() {
+                                cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-stop")).clicked();
                             }
-                            if !marked.is_empty() && widgets::flat_button(ui, p, aurora_i18n::tr!("standin-keep-now-unmark")).clicked() {
-                                marked.clear();
+                            widgets::divider(ui, p);
+                            ui.label(aurora_i18n::tr!("standin-dress-me-word"));
+                            let field = widgets::text_field(ui, true, &mut word, |b, _| {
+                                egui::TextEdit::singleline(b).desired_width(f32::INFINITY).char_limit(32)
+                            });
+                            entered = field.lost_focus();
+                            widgets::divider(ui, p);
+                            widgets::checkbox(ui, p, &mut keep, aurora_i18n::tr!("standin-pieces-keep"));
+                            ui.label(aurora_i18n::tr!("standin-pieces-keep-note"));
+                            forget = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-pieces-forget")).clicked();
+                            if question.is_none() {
+                                cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();
                             }
                         });
-                        // (those the run gets: a list made anew may have lost some)
-                        let count = rows.iter().filter(|r| marked.contains(&r.id)).count();
-                        if count > 0 {
-                            let open = aurora_i18n::tr!("standin-keep-now-open", count = count);
-                            keep_now = widgets::flat_button(ui, p, &open).clicked();
-                        }
-                        if wardrobe.left_out > 0 {
-                            let count = wardrobe.left_out;
-                            ui.label(aurora_i18n::tr!(
-                                "standin-wardrobe-left-out",
-                                count = count,
-                                word = word_now.as_str()
-                            ));
-                        }
-                    });
-                    if question.is_some() {
-                        cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-stop")).clicked();
-                    }
-                    widgets::divider(ui, p);
-                    ui.label(aurora_i18n::tr!("standin-dress-me-word"));
-                    let field = widgets::text_field(ui, true, &mut word, |b, _| {
-                        egui::TextEdit::singleline(b).desired_width(f32::INFINITY).char_limit(32)
-                    });
-                    entered = field.lost_focus();
-                    widgets::divider(ui, p);
-                    widgets::checkbox(ui, p, &mut keep, aurora_i18n::tr!("standin-pieces-keep"));
-                    ui.label(aurora_i18n::tr!("standin-pieces-keep-note"));
-                    forget = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-pieces-forget")).clicked();
-                    if question.is_none() {
-                        cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();
-                    }
                 });
             });
         let chosen: Vec<Uuid> = wardrobe.rows.iter().map(|r| r.id).filter(|id| marked.contains(id)).collect();

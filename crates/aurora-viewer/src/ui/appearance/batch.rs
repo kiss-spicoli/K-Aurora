@@ -263,7 +263,11 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
             None => aurora_i18n::tr!("ui-appearance-batch-choose").to_string(),
         },
         Phase::Running { index, count, paused, .. } => {
-            let key = if paused {
+            let key = if view.keep && paused {
+                aurora_i18n::tr!("standin-keep-now-paused", index = index, count = count)
+            } else if view.keep {
+                aurora_i18n::tr!("standin-keep-now-progress", index = index, count = count)
+            } else if paused {
                 aurora_i18n::tr!("ui-appearance-batch-paused", index = index, count = count)
             } else {
                 aurora_i18n::tr!("ui-appearance-batch-progress", index = index, count = count)
@@ -271,6 +275,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
             key.to_string()
         }
         Phase::Restoring => aurora_i18n::tr!("ui-appearance-batch-restoring").to_string(),
+        Phase::Finished { .. } if view.keep => aurora_i18n::tr!("standin-keep-now-finished").to_string(),
         Phase::Finished { .. } => aurora_i18n::tr!("ui-appearance-batch-finished").to_string(),
     };
     ui.add(egui::Label::new(RichText::new(headline).size(18.0).family(fonts::semibold(ui.ctx())).color(p.ink)).truncate());
@@ -280,7 +285,11 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
             widgets::progress(ui, p, "outfit_batch_progress", fraction, ui.available_width(), "", None);
         }
         Phase::Finished { done, skipped, restored } => {
-            let summary = aurora_i18n::tr!("ui-appearance-batch-summary", done = done, skipped = skipped);
+            let summary = if view.keep {
+                aurora_i18n::tr!("standin-keep-now-summary", done = done, skipped = skipped)
+            } else {
+                aurora_i18n::tr!("ui-appearance-batch-summary", done = done, skipped = skipped)
+            };
             portrait::note(ui, p, "circle-check-filled", &summary);
             if !restored {
                 portrait::note(ui, p, "alert-triangle-filled", aurora_i18n::tr!("ui-appearance-batch-not-restored"));
@@ -580,7 +589,11 @@ fn state_text(p: &Palette, state: RowState, keep: bool) -> (String, egui::Color3
             (text, p.warn, Mark::Icon("alert-triangle-filled"))
         }
         RowState::Failed(reason) => (
-            aurora_i18n::tr!("ui-appearance-batch-failed", reason = reason).to_string(),
+            if keep {
+                aurora_i18n::tr!("standin-keep-now-failed", reason = reason).to_string()
+            } else {
+                aurora_i18n::tr!("ui-appearance-batch-failed", reason = reason).to_string()
+            },
             p.warn,
             Mark::Icon("alert-triangle-filled"),
         ),

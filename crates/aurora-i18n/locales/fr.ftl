@@ -19180,6 +19180,17 @@ standin-keep-now-unmark = Tout décocher
 standin-keep-now-what = Vos tenues sont portées l’une après l’autre, pour que les objets portés de chacune soient conservés pour les doublures. Les autres vous voient changer. Ce que vous portez maintenant est remis à la fin.
 standin-keep-now-count = { $count } encore à conserver
 standin-keep-now-start = Conserver maintenant ({ $count })
+standin-keep-now-progress = Tenue { $index } sur { $count }…
+standin-keep-now-paused = En pause — tenue { $index } sur { $count }
+standin-keep-now-finished = Conservation terminée
+standin-keep-now-summary = { $done ->
+    [one] { $done } tenue conservée
+   *[other] { $done } tenues conservées
+    }, { $skipped ->
+    [one] { $skipped } sautée
+   *[other] { $skipped } sautées
+    }.
+standin-keep-now-failed = Tenue non conservée : { $reason }
 standin-keep-now-not-yet = pas encore conservée
 standin-keep-now-already = déjà conservée
 standin-keep-now-keeping = conservation…
