@@ -124,7 +124,7 @@ pub(crate) fn pictures_take_their_own() -> bool {
 }
 
 /// The lamps of a flat avatar's picture, of a frame's `lights`, for an avatar
-/// that stands `at` and shows within `within` of there (m); `None` while the
+/// drawn `at` and shows within `within` of there (m); `None` while the
 /// uniform holds them all. The frame's first 64 are those nearest to the
 /// camera, and an avatar drawn as a picture is far from it: it stood dark
 /// under a lamp past them. The studio lights come first, as everywhere, then
@@ -314,6 +314,11 @@ impl LightList {
             wholes: Vec::new(),
             projectors: Vec::new(),
         }
+    }
+
+    /// Includes projectors beyond the frame uniform's two masks.
+    pub(crate) fn has_projectors(&self) -> bool {
+        !self.projectors.is_empty()
     }
 
     /// Write `lights` ([`MAX`] at most) for the frame, those of `merged` with
@@ -1185,7 +1190,13 @@ fn next_whole(walk: ptr<function, LightWalk>, most: u32) -> i32 { return -1; }
 ",
         );
         source += walk_struct(&common);
-        let constants = ["WALK_FIRST", "WALK_END_SHIFT", "WALK_PROJECTORS", "WALK_REACHED"];
+        let constants = [
+            "WALK_FIRST",
+            "WALK_END_SHIFT",
+            "WALK_PROJECTORS",
+            "WALK_REACHED",
+            "FOLD_BLEND_POINTS",
+        ];
         source += &shader_function(&common, "listed_word", &constants);
         source += "var<private> listed_point: vec3<f32>;\n";
         for name in [
