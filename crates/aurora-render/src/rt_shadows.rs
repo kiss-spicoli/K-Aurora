@@ -4594,6 +4594,8 @@ impl TraceLight<'_> {
             horizon: ambient(self.sky_horizon),
             ground: ambient(self.ground_color),
             share: self.traced_ambient,
+            // (`sky_horizon`'s w)
+            mirror: self.sky_horizon[3],
         }
     }
 }

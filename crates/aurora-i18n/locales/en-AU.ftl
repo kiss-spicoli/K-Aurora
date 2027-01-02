@@ -9,4 +9,3 @@
 ### Inherits en-GB, then en.
 
 language-name = English (AU)
-ui-environment-return-to-shared-environment-2-distances = Return to shared environment? Your sky changes go, the light balance goes back to 1, and everything set for the distances' light and colour (brightness, tint, water, rays, ambient and sun colour) goes too. Where the distances start stays.

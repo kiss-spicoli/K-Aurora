@@ -965,7 +965,7 @@ ui-options-prompts-friends-hint = Friend requests from anyone appear in the cent
 
 object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its colour when the texture is not saved.
 distance-bands-sun-color = Sun colour
-ui-environment-return-to-shared-environment-2-distances = Return to shared environment? Your sky changes go, the light balance goes back to 1, and everything set for the distances' light and colour (brightness, tint, water, rays, ambient and sun colour) goes too. Where the distances start stays.
+ui-environment-return-to-shared-environment-3-balance = Return to shared environment? Your sky changes go, the light balance goes back to 1, and everything set for the distances' light and colour (brightness, tint, water, rays, ambient and sun colour) goes too. Where the distances start stays.
 
 lighting-ambient-gain-help = Brightens or darkens the ambient light on surfaces, on top of the sky's Ambient colour. Water, puddles, ice, the water on wet ground, blowing sand, falling rain and snow, spray and debris keep the sky's. At 1 the sky is as it is.
 

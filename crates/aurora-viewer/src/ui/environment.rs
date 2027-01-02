@@ -865,7 +865,7 @@ fn foot_reset(
     if *asked {
         // (on lines of its own: it says all that goes)
         ui.label(
-            RichText::new(aurora_i18n::tr!("ui-environment-return-to-shared-environment-2-distances"))
+            RichText::new(aurora_i18n::tr!("ui-environment-return-to-shared-environment-3-balance"))
                 .size(12.0)
                 .color(p.ink),
         );
