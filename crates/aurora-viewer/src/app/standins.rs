@@ -1362,9 +1362,9 @@ impl App {
             .show(ctx, |ui| {
                 widgets::overlay(ui, p, egui::Margin::same(14), |ui| {
                     ui.set_width(320.0);
-                    // (taller than a small window once outfits are marked: the
-                    // whole of it scrolls, so Cancel stays within reach)
-                    let most = (ui.ctx().content_rect().height() - 60.0).max(200.0);
+                    // (taller than a small window once outfits are marked: what
+                    // is above the foot scrolls, and Cancel stays in sight)
+                    let most = (ui.ctx().content_rect().height() - 104.0).max(200.0);
                     crate::ui::scroll_area::ScrollArea::vertical()
                         .id_salt("standin_dress_scroll")
                         .max_height(most)
@@ -1444,9 +1444,6 @@ impl App {
                                     ));
                                 }
                             });
-                            if question.is_some() {
-                                cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("standin-dress-stop")).clicked();
-                            }
                             widgets::divider(ui, p);
                             ui.label(aurora_i18n::tr!("standin-dress-me-word"));
                             let field = widgets::text_field(ui, true, &mut word, |b, _| {
@@ -1457,10 +1454,14 @@ impl App {
                             widgets::checkbox(ui, p, &mut keep, aurora_i18n::tr!("standin-pieces-keep"));
                             ui.label(aurora_i18n::tr!("standin-pieces-keep-note"));
                             forget = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-pieces-forget")).clicked();
-                            if question.is_none() {
-                                cancel |= widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();
-                            }
                         });
+                    // (the foot, outside what scrolls)
+                    let foot = if question.is_some() {
+                        aurora_i18n::tr!("standin-dress-stop")
+                    } else {
+                        aurora_i18n::tr!("common-cancel")
+                    };
+                    cancel |= widgets::flat_button(ui, p, foot).clicked();
                 });
             });
         let chosen: Vec<Uuid> = wardrobe.rows.iter().map(|r| r.id).filter(|id| marked.contains(id)).collect();
