@@ -32,6 +32,7 @@ use crate::own_motion::{ANIM_FLY, ANIM_HOVER, ANIM_RUN, ANIM_STAND, ANIM_WALK};
 pub mod backup;
 pub mod dress;
 pub mod held;
+pub mod keep_now;
 pub mod outfits;
 pub mod pieces;
 pub mod store;

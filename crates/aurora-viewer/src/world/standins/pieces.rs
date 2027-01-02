@@ -23,6 +23,9 @@ const FOLDER: &str = "standin-pieces";
 const EXTENSION: &str = "piece1";
 /// There while the account keeps what it wears.
 const SWITCH: &str = "keep";
+/// There while a "Keep now" run writes, with the switch off too. It goes
+/// with all the rest at "Forget kept pieces".
+const ASKED: &str = "keeping-now";
 
 /// The folder of the pieces kept for an account on `grid`.
 pub fn folder(account: &Path, grid: &str) -> PathBuf {
@@ -95,6 +98,28 @@ impl PieceStore {
     /// The switch of this store's account.
     fn switched_on(&self) -> bool {
         self.folder.parent().is_some_and(|all| all.join(SWITCH).is_file())
+    }
+
+    /// A "Keep now" run begins: its pieces are written with the switch off
+    /// too.
+    pub fn ask_begin(&self) -> io::Result<()> {
+        let Some(all) = self.folder.parent() else {
+            return Err(io::Error::other("no folder for the pieces"));
+        };
+        std::fs::create_dir_all(all)?;
+        std::fs::write(all.join(ASKED), [])
+    }
+
+    /// Whether the run's pieces may still be written: not after a "Forget",
+    /// here or in another open viewer.
+    pub fn asked(&self) -> bool {
+        self.folder.parent().is_some_and(|all| all.join(ASKED).is_file())
+    }
+
+    pub fn ask_end(&self) {
+        if let Some(all) = self.folder.parent() {
+            let _ = std::fs::remove_file(all.join(ASKED));
+        }
     }
 
     /// Remove the files of `items`: they are gone from the inventory.
@@ -214,6 +239,12 @@ pub struct Keeping {
     /// Those whose pieces could not be removed, and how long ago that was.
     stuck: Vec<Uuid>,
     stuck_for: f32,
+    /// A "Keep now" run is on: what we wear is not looked at by itself.
+    held: bool,
+    /// The write under way is the run's.
+    asking: bool,
+    /// How the run's write ended, until it is taken.
+    answer: Option<io::Result<()>>,
 }
 
 impl Keeping {
@@ -232,7 +263,9 @@ impl Keeping {
                 return None;
             }
             let result = self.joined(writing);
-            if !std::mem::take(&mut self.stale) {
+            if std::mem::take(&mut self.asking) {
+                self.answer = Some(result);
+            } else if !std::mem::take(&mut self.stale) {
                 ended = Some(result);
             } else if let Err(e) = result {
                 log::warn!("pieces for stand-ins not kept, written before a new start: {e}");
@@ -260,7 +293,7 @@ impl Keeping {
             self.since = AGAIN;
         }
         let worn = world.outfit_attachment_items();
-        let pieces = if on && (worn != self.worn || self.since >= AGAIN) {
+        let pieces = if on && !self.held && (worn != self.worn || self.since >= AGAIN) {
             world.worn_pieces()
         } else {
             None
@@ -283,7 +316,7 @@ impl Keeping {
         let dropped = gone.clone();
         let thread = std::thread::Builder::new().name("standin-pieces".into()).spawn(move || {
             let left = store.drop_pieces(&dropped);
-            let kept = pieces.map_or(Ok(()), |pieces| keep_all(&store, &pieces, just_come));
+            let kept = pieces.map_or(Ok(()), |pieces| keep_all(&store, &pieces, just_come, false));
             (kept, left)
         });
         match thread {
@@ -301,6 +334,48 @@ impl Keeping {
         ended
     }
 
+    /// While `held`, what we wear is kept only when the run asks for it.
+    pub fn hold(&mut self, held: bool) {
+        self.held = held;
+        if held {
+            self.answer = None;
+        } else {
+            // (look at once)
+            self.worn.clear();
+            self.since = AGAIN;
+        }
+    }
+
+    /// Keep what we wear now for the run, whatever the switch says. False
+    /// while it cannot begin: a write is under way, or not all is there. A
+    /// stored copy of more parts stays, as after every change of clothes.
+    pub fn keep_now(&mut self, world: &World, store: PieceStore) -> io::Result<bool> {
+        if self.writing.is_some() {
+            return Ok(false);
+        }
+        if !store.kept {
+            return Err(io::Error::other("no key is kept"));
+        }
+        if !store.asked() {
+            return Err(io::Error::other("the kept pieces were forgotten"));
+        }
+        let Some(pieces) = world.worn_pieces() else {
+            return Ok(false);
+        };
+        self.answer = None;
+        let thread = std::thread::Builder::new()
+            .name("standin-pieces".into())
+            .spawn(move || (keep_all(&store, &pieces, true, true), Vec::new()))?;
+        (self.writing, self.stale, self.asking) = (Some(thread), false, true);
+        Ok(true)
+    }
+
+    /// How the run's write ended, once. Pieces are counted in the store: a
+    /// write that ended well says nothing of a piece that was not worn.
+    pub fn answer(&mut self) -> Option<io::Result<()>> {
+        self.answer.take()
+    }
+
     /// Look afresh at what we wear. A write under way is still there to be
     /// waited for before all pieces are removed.
     pub fn reset(&mut self) {
@@ -310,6 +385,9 @@ impl Keeping {
             gone: std::mem::take(&mut self.gone),
             stuck: std::mem::take(&mut self.stuck),
             stuck_for: self.stuck_for,
+            held: self.held,
+            asking: self.asking,
+            answer: self.answer.take(),
             ..Self::default()
         };
     }
@@ -317,6 +395,7 @@ impl Keeping {
     /// Another login: what is queued is of the one before, not of this one.
     pub fn forget_login(&mut self) {
         self.reset();
+        (self.held, self.answer) = (false, None);
         (self.gone, self.stuck, self.stuck_for) = (Vec::new(), Vec::new(), 0.0);
     }
 
@@ -346,6 +425,7 @@ impl Keeping {
     /// Wait for the write under way (before all pieces are removed).
     pub fn wait(&mut self) -> Option<io::Result<()>> {
         let writing = self.writing.take();
+        self.asking = false;
         writing.map(|writing| self.joined(writing))
     }
 
@@ -372,11 +452,13 @@ impl Keeping {
 /// Store each of `pieces`; one that cannot be written stops none of the
 /// others. With `just_come` a stored copy of more parts stays: what has only
 /// now come may not be all there.
-fn keep_all(store: &PieceStore, pieces: &[Piece], just_come: bool) -> io::Result<()> {
+/// `asked`: for a "Keep now" run, not under the switch.
+fn keep_all(store: &PieceStore, pieces: &[Piece], just_come: bool, asked: bool) -> io::Result<()> {
+    let wanted = || if asked { store.asked() } else { store.switched_on() };
     let mut first = Ok(());
     for piece in pieces {
         // (switched off here or by another open viewer: nothing more)
-        if !store.switched_on() {
+        if !wanted() {
             break;
         }
         let fuller = || {
@@ -389,7 +471,7 @@ fn keep_all(store: &PieceStore, pieces: &[Piece], just_come: bool) -> io::Result
         if let Err(e) = store.keep(piece)
             && first.is_ok()
             // (forgotten meanwhile, which is no fault)
-            && store.switched_on()
+            && wanted()
         {
             first = Err(e);
         }
@@ -573,7 +655,7 @@ mod tests {
         let (a, b) = (Uuid::from_u128(ITEM), Uuid::from_u128(3));
         // a folder stands where the first one's file would
         std::fs::create_dir_all(store.file(a).join("in the way")).expect("folder");
-        assert!(keep_all(&store, &[piece(a), piece(b)], false).is_err());
+        assert!(keep_all(&store, &[piece(a), piece(b)], false, false).is_err());
         assert!(store.read(b).is_some());
         let _ = std::fs::remove_dir_all(account);
     }
@@ -696,7 +778,7 @@ mod tests {
             keeping.tick(&mut w, elapsed, &account, make);
             assert!(keeping.wait().is_none());
         }
-        keep_all(&make(), &w.worn_pieces().expect("us"), false).expect("nothing to do");
+        keep_all(&make(), &w.worn_pieces().expect("us"), false, false).expect("nothing to do");
         assert!(!account.exists(), "not even a folder");
         // switched off again, with the folder of earlier pieces still there
         set_on(&account, true).expect("switched");
@@ -705,7 +787,7 @@ mod tests {
         keeping.tick(&mut w, AGAIN, &account, make);
         assert!(keeping.wait().is_none(), "no write is begun");
         // nor does one begun before it was switched off write anything
-        keep_all(&make(), &w.worn_pieces().expect("us"), false).expect("nothing to do");
+        keep_all(&make(), &w.worn_pieces().expect("us"), false, false).expect("nothing to do");
         assert!(files(&account).is_empty());
         let _ = std::fs::remove_dir_all(account);
     }
@@ -748,7 +830,7 @@ mod tests {
         for _ in 0..25 {
             let (account, store) = store(true);
             let pieces: Vec<Piece> = (1..=8).map(|n| piece(Uuid::from_u128(n))).collect();
-            let writing = std::thread::spawn(move || keep_all(&store, &pieces, false));
+            let writing = std::thread::spawn(move || keep_all(&store, &pieces, false, false));
             std::thread::sleep(std::time::Duration::from_millis(1));
             forget(&account).expect("forgotten");
             writing.join().expect("ended").expect("no fault is told");
@@ -772,12 +854,82 @@ mod tests {
         let (a, b) = (Uuid::from_u128(ITEM), Uuid::from_u128(3));
         store.keep(&piece(a)).expect("written");
         crate::world::standins::store::cut::after(Some(0));
-        let told = keep_all(&store, &[piece(a), piece(b)], false);
+        let told = keep_all(&store, &[piece(a), piece(b)], false, false);
         crate::world::standins::store::cut::after(None);
         assert_eq!(told.expect_err("told").kind(), io::ErrorKind::StorageFull);
         assert_eq!(store.read(a).and_then(|p| p.item()), Some(a));
         assert!(store.read(b).is_none());
         assert_eq!(files(&account).len(), 1);
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    /// Wait for the run's write and say how it ended.
+    fn asked_end(keeping: &mut Keeping, w: &mut World, account: &Path) -> io::Result<()> {
+        loop {
+            keeping.tick(w, 1.0, account, || make_for(account));
+            if let Some(answer) = keeping.answer() {
+                return answer;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn a_run_keeps_with_the_switch_off_and_leaves_it_off() {
+        let account = std::env::temp_dir().join(format!("standin-pieces-{}", Uuid::new_v4()));
+        let item = Uuid::from_u128(ITEM);
+        let mut w = world_wearing(item);
+        let mut keeping = Keeping::default();
+        keeping.hold(true);
+        make_for(&account).ask_begin().expect("begun");
+        assert!(keeping.keep_now(&w, make_for(&account)).expect("begins"));
+        asked_end(&mut keeping, &mut w, &account).expect("kept");
+        assert_eq!(make_for(&account).read(item).and_then(|p| p.item()), Some(item));
+        assert!(!is_on(&account), "the switch stays as it was");
+        make_for(&account).ask_end();
+        assert!(!make_for(&account).asked());
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn a_run_holds_the_looks_of_the_switch() {
+        let (account, _) = store(true);
+        let mut w = world_wearing(Uuid::from_u128(ITEM));
+        let mut keeping = Keeping::default();
+        keeping.hold(true);
+        keeping.tick(&mut w, AGAIN, &account, || make_for(&account));
+        assert!(keeping.wait().is_none() && files(&account).is_empty());
+        keeping.hold(false);
+        keeping.tick(&mut w, 1.0, &account, || make_for(&account));
+        assert!(keeping.wait().is_some());
+        assert_eq!(files(&account).len(), 1);
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn after_forget_a_run_writes_nothing() {
+        let (account, _) = store(true);
+        let w = world_wearing(Uuid::from_u128(ITEM));
+        let mut keeping = Keeping::default();
+        make_for(&account).ask_begin().expect("begun");
+        forget(&account).expect("forgotten");
+        assert!(keeping.keep_now(&w, make_for(&account)).is_err());
+        // (a write begun before the Forget finds it out itself)
+        keep_all(&make_for(&account), &[piece(Uuid::from_u128(ITEM))], true, true).expect("no fault");
+        assert!(!account.join(FOLDER).exists());
+        let _ = std::fs::remove_dir_all(account);
+    }
+
+    #[test]
+    fn a_run_is_told_of_a_write_that_failed() {
+        let (account, _) = store(true);
+        let mut w = world_wearing(Uuid::from_u128(ITEM));
+        make_for(&account).ask_begin().expect("begun");
+        // (a file where the grid's folder should be)
+        std::fs::write(folder(&account, "agni"), []).expect("file");
+        let mut keeping = Keeping::default();
+        assert!(keeping.keep_now(&w, make_for(&account)).expect("begins"));
+        assert!(asked_end(&mut keeping, &mut w, &account).is_err());
         let _ = std::fs::remove_dir_all(account);
     }
 
