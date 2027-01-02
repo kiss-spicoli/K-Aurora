@@ -31,7 +31,7 @@ struct Sealed {
 }
 
 /// What is on disk of an account on a grid.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Note {
     /// No run is open.
     None,

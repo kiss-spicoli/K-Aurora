@@ -27,6 +27,7 @@ use super::App;
 use crate::snapshot::portrait::{self, HdOffer, PortraitSettings};
 use crate::ui::appearance::batch as window;
 use crate::world::appearance as model;
+use crate::world::inventory::FetchState;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 use uuid::Uuid;

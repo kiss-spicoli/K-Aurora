@@ -3,8 +3,10 @@
 //! what we wore is put back. Aurora's own.
 
 use super::*;
+use crate::theme::Palette;
+use crate::ui::widgets;
 use crate::world::rlva::WearLocks;
-use crate::world::standins::keep_now::Start;
+use crate::world::standins::keep_now::{Note, Start};
 use std::sync::Arc;
 
 /// What a run has beside the batch.
@@ -31,7 +33,131 @@ fn stop_reason(locked: bool, teleporting: bool, adopted: bool) -> Option<window:
     }
 }
 
+/// A batch of the run's kind, before its start.
+fn keep_batch(entries: Vec<Entry>, settings: &PortraitSettings) -> Batch {
+    Batch {
+        keep: Some(Run::default()),
+        entries,
+        phase: Phase::Setup,
+        settings: PortraitSettings::opening(settings),
+        folder: None,
+        start: None,
+        start_parts: Vec::new(),
+        last_wear: None,
+        old_style_worn: None,
+        wear: OwnWear::default(),
+        rewore: None,
+        before: HashSet::new(),
+        framed: HashSet::new(),
+        checked: None,
+        open: true,
+        hd_confirm: None,
+        hd: None,
+    }
+}
+
+/// What is said about the note a run left behind.
+#[derive(Debug, PartialEq, Eq)]
+enum Offer<'a> {
+    Nothing,
+    /// What we wore is on: the note has done its work.
+    Done,
+    Ask(&'a Start),
+    /// The note does not open: it can only be pressed away.
+    Shut,
+}
+
+/// `busy`: a run is under way, whose note is rightly there, or we are on the
+/// way or adopted and could send nothing.
+fn offer<'a>(note: &'a Note, busy: bool, worn: impl FnOnce(&Start) -> bool) -> Offer<'a> {
+    match note {
+        _ if busy => Offer::Nothing,
+        Note::None => Offer::Nothing,
+        Note::Shut => Offer::Shut,
+        Note::Open(start) if worn(start) => Offer::Done,
+        Note::Open(start) => Offer::Ask(start),
+    }
+}
+
 impl App {
+    /// After a run that did not put our outfit back: what we wore, offered.
+    /// Nothing is put on without the press.
+    pub(crate) fn outfit_keep_back_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let inv = &self.world.inventory;
+        // (what we wear is not known before the Current Outfit is read)
+        if !model::cof(inv)
+            .and_then(|cof| inv.folders.get(&cof))
+            .is_some_and(|f| f.state == FetchState::Fetched)
+        {
+            return;
+        }
+        let Some(note) = self.standin_keep_now_note() else {
+            return;
+        };
+        let running = self
+            .outfit_batch
+            .as_ref()
+            .is_some_and(|b| matches!(b.phase, Phase::Running { .. } | Phase::Restoring { .. }));
+        let busy = running || self.world.teleporting || self.world.adopted_standin().is_some();
+        let inv = &self.world.inventory;
+        let worn = |start: &Start| model::base(inv) == Some(start.outfit) && (start.parts.is_empty() || body_parts(inv) == start.parts);
+        let (text, start) = match offer(&note, busy, worn) {
+            Offer::Nothing => return,
+            Offer::Done => {
+                self.standin_keep_now_back();
+                return;
+            }
+            Offer::Ask(start) => match inv.folders.get(&start.outfit) {
+                Some(folder) => {
+                    let outfit = folder.info.name.as_str();
+                    (
+                        aurora_i18n::tr!("standin-keep-now-back-ask", outfit = outfit).to_string(),
+                        Some(start.clone()),
+                    )
+                }
+                None => (aurora_i18n::tr!("standin-keep-now-back-gone").to_string(), None),
+            },
+            Offer::Shut => (aurora_i18n::tr!("standin-keep-now-back-shut").to_string(), None),
+        };
+        let (mut put, mut leave) = (false, false);
+        egui::Area::new(egui::Id::unique("standin_keep_back"))
+            .order(egui::Order::Foreground)
+            .anchor(egui::Align2::CENTER_TOP, egui::vec2(0.0, 80.0))
+            .show(ctx, |ui| {
+                widgets::overlay(ui, p, egui::Margin::same(14), |ui| {
+                    ui.set_width(360.0);
+                    ui.label(aurora_i18n::tr!("standin-keep-now-back-title"));
+                    ui.label(text.as_str());
+                    ui.horizontal(|ui| {
+                        if start.is_some() {
+                            put = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-keep-now-back-put")).clicked();
+                        }
+                        leave = widgets::flat_button(ui, p, aurora_i18n::tr!("standin-keep-now-back-leave")).clicked();
+                    });
+                });
+            });
+        if leave {
+            self.standin_keep_now_back();
+        } else if put && let Some(start) = start {
+            self.outfit_keep_put_back(start);
+        }
+    }
+
+    /// The runner's last step alone: what the note names is put on.
+    fn outfit_keep_put_back(&mut self, start: Start) {
+        self.outfit_batch = Some(Batch {
+            start: Some(start.outfit),
+            start_parts: start.parts,
+            phase: Phase::Restoring {
+                since: Instant::now(),
+                step: Restore::Outfit,
+            },
+            open: false,
+            ..keep_batch(Vec::new(), &self.settings.outfit_portrait)
+        });
+        log::info!("keep now: putting back what we wore");
+    }
+
     /// The run's window over the outfits marked.
     pub(crate) fn outfit_keep_open(&mut self, outfits: Vec<Uuid>) {
         if let Some(b) = &mut self.outfit_batch
@@ -62,25 +188,10 @@ impl App {
             })
             .collect();
         log::info!("keep now: opened over {} outfits", entries.len());
-        self.outfit_batch = Some(Batch {
-            keep: Some(Run::default()),
-            entries,
-            phase: Phase::Setup,
-            settings: PortraitSettings::opening(&self.settings.outfit_portrait),
-            folder: None,
-            start,
-            start_parts: Vec::new(),
-            last_wear: None,
-            old_style_worn: None,
-            wear: OwnWear::default(),
-            rewore: None,
-            before: HashSet::new(),
-            framed: HashSet::new(),
-            checked: None,
-            open: true,
-            hd_confirm: None,
-            hd: None,
-        });
+        self.outfit_batch = Some(keep_batch(entries, &self.settings.outfit_portrait));
+        if let Some(b) = &mut self.outfit_batch {
+            b.start = start;
+        }
         self.outfit_keep_look();
         crate::ui::widgets::open_floater(&self.egui_ctx, window::WINDOW, &mut true);
     }
@@ -237,6 +348,23 @@ mod tests {
         assert_eq!(stop_reason(true, true, true), Some(window::Stopped::Teleport));
         assert_eq!(stop_reason(true, false, true), Some(window::Stopped::Adopted));
         assert_eq!(stop_reason(true, false, false), Some(window::Stopped::Lock));
+    }
+
+    #[test]
+    fn the_note_of_a_run_is_offered_and_never_acted_on_by_itself() {
+        let start = Start {
+            outfit: Uuid::from_u128(1),
+            parts: Vec::new(),
+        };
+        let open = Note::Open(start.clone());
+        assert_eq!(offer(&open, false, |_| false), Offer::Ask(&start));
+        assert_eq!(offer(&open, false, |_| true), Offer::Done);
+        // (a run under way has its note on disk by right)
+        assert_eq!(offer(&open, true, |_| false), Offer::Nothing);
+        assert_eq!(offer(&open, true, |_| true), Offer::Nothing);
+        assert_eq!(offer(&Note::Shut, false, |_| true), Offer::Shut);
+        assert_eq!(offer(&Note::Shut, true, |_| true), Offer::Nothing);
+        assert_eq!(offer(&Note::None, false, |_| false), Offer::Nothing);
     }
 
     #[test]

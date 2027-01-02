@@ -172,6 +172,8 @@ pub(super) struct StandInSession {
     /// The outfits marked for "Keep now", in "Dress like..."; forgotten at
     /// a logout.
     marked: std::collections::HashSet<Uuid>,
+    /// The note a "Keep now" run left, as last read; none before it is.
+    pub(super) back: Option<keep_now::Note>,
     /// The stand-in whose question about missing pieces its window shows.
     dress_asking: Option<u32>,
     /// Keeping what we wear, piece by piece (boxed: the main thread's stack
@@ -1205,6 +1207,7 @@ impl App {
         self.standin_rename_window(ctx, p);
         self.standin_hover_window(ctx, p);
         self.standin_dress_window(ctx, p);
+        self.outfit_keep_back_window(ctx, p);
     }
 
     fn standin_read_me_outfits(&mut self) {
@@ -1414,8 +1417,9 @@ impl App {
                                 marked.clear();
                             }
                         });
-                        if !marked.is_empty() {
-                            let count = marked.len();
+                        // (those the run gets: a list made anew may have lost some)
+                        let count = rows.iter().filter(|r| marked.contains(&r.id)).count();
+                        if count > 0 {
                             let open = aurora_i18n::tr!("standin-keep-now-open", count = count);
                             keep_now = widgets::flat_button(ui, p, &open).clicked();
                         }
@@ -1885,6 +1889,7 @@ impl App {
     /// place to reconnect to) is its own and nothing of it is held back.
     pub(super) fn end_standin_session(&mut self) {
         self.standins.marked.clear();
+        self.standins.back = None;
         // (the note of a run stays, for the next login)
         self.outfit_keep_left();
         // (a piece being written is let finish, and what is gone is removed)
@@ -2262,6 +2267,7 @@ impl App {
         let seals = self.standins.seals.get_or_insert_with(store::Seals::installation).clone();
         let note = self.standin_note_file();
         note.write(start, &seals.key, seals.kept)?;
+        self.standins.back = None;
         if let Err(e) = self.standin_piece_store().ask_begin() {
             let _ = note.remove();
             return Err(e);
@@ -2315,8 +2321,26 @@ impl App {
         self.standin_piece_store().ask_end();
     }
 
-    /// What we wore is on again.
+    /// The note a run left behind, read once; none before it can be read:
+    /// without our key it would look shut.
+    pub(super) fn standin_keep_now_note(&mut self) -> Option<keep_now::Note> {
+        if self.standins.back.is_none() {
+            if self.standin_keep_state().is_none() || !self.world.standins_loaded() {
+                return None;
+            }
+            let seals = self.standins.seals.get_or_insert_with(store::Seals::installation).clone();
+            if !seals.kept {
+                return None;
+            }
+            let note = self.standin_note_file().read(&seals.key, seals.other.as_ref());
+            self.standins.back = Some(note);
+        }
+        self.standins.back.clone()
+    }
+
+    /// What we wore is on again, or the note is pressed away.
     pub(super) fn standin_keep_now_back(&mut self) {
+        self.standins.back = None;
         if let Err(e) = self.standin_note_file().remove() {
             log::warn!("the note of a \"Keep now\" run not removed: {e}");
         }
