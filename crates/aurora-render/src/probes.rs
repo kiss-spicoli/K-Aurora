@@ -1153,6 +1153,23 @@ mod tests {
         }
     }
 
+    /// A flat avatar's picture is a reflection pass to the shaders (`misc.w`
+    /// 1), which take the probes' light there only with PROBE_CAPTURE_LIT.
+    #[test]
+    fn a_flat_avatars_picture_is_lit_by_the_probes() {
+        let renderer = include_str!("renderer.rs").replace("\r\n", "\n");
+        let from = renderer
+            .find("// impostor pictures: lit like the scene")
+            .expect("the pictures' pass");
+        let pass = &renderer[from..];
+        let pass = &pass[..pass.find("write_buffer(&self.refl_buffers").expect("its uniforms' upload")];
+        assert!(pass.contains("u.misc = [0.0, 0.0, 0.0, 1.0];"), "{pass}");
+        assert!(
+            pass.contains("u.light_sets.mode[2] |= crate::probes::capture_lighting::LIT;"),
+            "{pass}"
+        );
+    }
+
     #[test]
     fn captures_are_lit_by_the_probes_only_where_they_light_the_scene() {
         use capture_lighting::{AMBIANCE, DOME, LIT, bits};
