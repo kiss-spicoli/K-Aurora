@@ -21,6 +21,8 @@
 //! then goes the auto portrait's way (`outfit_hd`), paid as it is sent, so
 //! an outfit skipped costs nothing.
 
+mod keep;
+
 use super::App;
 use crate::snapshot::portrait::{self, HdOffer, PortraitSettings};
 use crate::ui::appearance::batch as window;
@@ -79,6 +81,13 @@ enum State {
         missing: usize,
     },
     Saving {
+        missing: usize,
+    },
+    /// "Keep now": the outfit is worn, its pieces are being written.
+    Keeping {
+        since: Instant,
+        asked: bool,
+        /// Not worn, as the loading saw it.
         missing: usize,
     },
     Done {
@@ -147,6 +156,9 @@ enum Phase {
 }
 
 pub(super) struct Batch {
+    /// A "Keep now" run, not the portraits: `had_picture` then says that an
+    /// outfit's pieces are all kept.
+    keep: Option<keep::Run>,
     entries: Vec<Entry>,
     phase: Phase,
     settings: PortraitSettings,
@@ -578,6 +590,7 @@ impl App {
             entries.iter().filter(|e| e.chosen).count()
         );
         self.outfit_batch = Some(Batch {
+            keep: None,
             entries,
             phase: Phase::Setup,
             settings: PortraitSettings::opening(&self.settings.outfit_portrait),
@@ -687,6 +700,9 @@ impl App {
             step: Restore::Outfit,
         };
         log::info!("outfit batch: stopping, the starting outfit back");
+        if b.keep.is_some() {
+            self.standin_keep_now_end();
+        }
     }
 
     /// The outfit picture under way is saved, or refused with this `error`:
@@ -725,6 +741,13 @@ impl App {
         let Some(b) = &self.outfit_batch else {
             return;
         };
+        if b.keep.is_some() && self.outfit_keep_stops() {
+            return;
+        }
+        let Some(b) = &self.outfit_batch else {
+            return;
+        };
+        let keeping = b.keep.is_some();
         let Some(i) = next(&b.entries) else {
             log::info!("outfit batch: every outfit done");
             self.outfit_batch_stop();
@@ -763,6 +786,9 @@ impl App {
                     Some(State::Skipped(skip))
                 } else if paused {
                     None
+                } else if keeping && self.standin_keep_now_missing(outfit) == Some(0) {
+                    // (the store is the run's progress: nothing to wear)
+                    Some(State::Done { missing: 0 })
                 } else {
                     Some(State::Loading {
                         since: now,
@@ -851,6 +877,21 @@ impl App {
                         ready_since,
                         worn: signals.worn,
                         total: signals.total,
+                    }),
+                    // (no picture: the pieces are written as soon as it is on)
+                    Load::Shoot(missing) if keeping => {
+                        log::info!("keep now: {outfit} is on, {missing} items missing");
+                        Some(State::Keeping {
+                            since: now,
+                            asked: false,
+                            missing,
+                        })
+                    }
+                    // (kept as far as it came, when it is ours and nothing else is on)
+                    Load::TooLong if keeping && !signals.pending && signals.worn_base && !signals.extra => Some(State::Keeping {
+                        since: now,
+                        asked: false,
+                        missing: signals.total.saturating_sub(signals.worn),
                     }),
                     Load::Shoot(missing) => {
                         log::info!(
@@ -973,6 +1014,7 @@ impl App {
                     None
                 }
             }
+            State::Keeping { since, asked, missing } => self.outfit_keep_write(outfit, since, asked, missing, now),
             // (a picture saving: its end says how, `outfit_batch_picture_ended`)
             _ => None,
         };
@@ -1063,6 +1105,9 @@ impl App {
 
     fn outfit_batch_restore(&mut self, since: Instant, step: Restore) {
         let now = Instant::now();
+        if self.outfit_keep_waits_to_restore(now, step) {
+            return;
+        }
         let inv = &self.world.inventory;
         let Some(b) = &mut self.outfit_batch else {
             return;
@@ -1096,6 +1141,7 @@ impl App {
         let start = b.start;
         let parts = b.start_parts.clone();
         b.phase = phase;
+        let back_from_keep = b.keep.is_some() && phase == Phase::Finished { restored: true };
         match phase {
             Phase::Restoring {
                 step: Restore::OutfitSent, ..
@@ -1119,6 +1165,9 @@ impl App {
             }
             Phase::Finished { restored } => log::info!("outfit batch: finished, starting outfit back: {restored}"),
             _ => {}
+        }
+        if back_from_keep {
+            self.standin_keep_now_back();
         }
     }
 
@@ -1156,6 +1205,7 @@ impl App {
                 b.hd_confirm = None;
             }
             window::Action::SetAll(_) | window::Action::SelectMissing => {}
+            window::Action::Start if b.keep.is_some() => self.outfit_keep_start(),
             window::Action::Start => self.outfit_batch_start_paid(None),
             window::Action::ConfirmHd => {
                 let total = b.hd_confirm;
@@ -1175,7 +1225,7 @@ impl App {
                 Phase::Setup | Phase::Finished { .. } => {
                     // the choices made before the start kept, as the auto
                     // portrait keeps them
-                    if b.phase == Phase::Setup && !self.demo && self.settings.outfit_portrait != b.settings {
+                    if b.phase == Phase::Setup && b.keep.is_none() && !self.demo && self.settings.outfit_portrait != b.settings {
                         self.settings.outfit_portrait = b.settings;
                         self.settings.save();
                     }
@@ -1223,6 +1273,7 @@ impl App {
                     State::Framing { .. } => window::RowState::Framing,
                     State::Shooting { .. } => window::RowState::Shooting,
                     State::Saving { .. } => window::RowState::Saving,
+                    State::Keeping { .. } => window::RowState::Keeping,
                     State::Done { missing } => window::RowState::Done { missing: *missing },
                     State::NotDone => window::RowState::NotDone,
                     State::Skipped(skip) => window::RowState::Skipped(*skip),
@@ -1231,7 +1282,7 @@ impl App {
                 window::Row {
                     name: inv.folders.get(&e.outfit).map_or("", |f| f.info.name.as_str()),
                     picture: picture.or_else(|| self.ui_images.get(&image).filter(|_| !image.is_nil())),
-                    redo: !setup && e.had_picture,
+                    redo: b.keep.is_none() && !setup && e.had_picture,
                     current: current == Some(i),
                     state,
                 }
@@ -1240,7 +1291,10 @@ impl App {
         let chosen = b.entries.iter().filter(|e| e.chosen).count();
         let finished = b.entries.iter().filter(|e| e.chosen && e.state.finished()).count();
         let phase = match b.phase {
-            Phase::Setup => window::Phase::Setup(self.outfit_batch_blocked()),
+            Phase::Setup => window::Phase::Setup(match &b.keep {
+                Some(run) => run.blocked,
+                None => self.outfit_batch_blocked(),
+            }),
             Phase::Running { paused } => window::Phase::Running {
                 index: (finished + 1).min(chosen),
                 count: chosen,
@@ -1277,6 +1331,8 @@ impl App {
             .filter(|id| crate::world::outfit_folders::is_group(inv, *id))
             .map(|id| crate::world::outfit_folders::path(inv, id));
         Some(window::View {
+            keep: b.keep.is_some(),
+            stopped: b.keep.as_ref().and_then(|run| run.stopped),
             phase,
             rows,
             hd,
@@ -1287,6 +1343,7 @@ impl App {
 
     /// The batch portraits' window.
     pub(super) fn outfit_batch_window(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
+        self.outfit_keep_look();
         let Some(b) = &self.outfit_batch else {
             return;
         };

@@ -101,6 +101,20 @@ impl WearLocks {
         }
     }
 
+    /// Whether something is locked now that was not under `before`.
+    pub fn tighter_than(&self, before: &Self) -> bool {
+        fn more<T: Eq + std::hash::Hash>(now: &HashSet<T>, then: &HashSet<T>) -> bool {
+            !now.is_subset(then)
+        }
+        self.active
+            && (self.attach_closed && !before.attach_closed
+                || more(&self.fixed, &before.fixed)
+                || more(&self.closed_points, &before.closed_points)
+                || more(&self.closed_layers, &before.closed_layers)
+                || more(&self.folders.no_add, &before.folders.no_add)
+                || more(&self.folders.no_remove, &before.folders.no_remove))
+    }
+
     /// Whether the worn item `item` (an original, not a link) can be taken off.
     pub fn can_remove(&self, item: Uuid) -> bool {
         !self.active || !self.fixed.contains(&item)

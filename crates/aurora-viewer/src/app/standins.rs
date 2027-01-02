@@ -2,6 +2,7 @@
 //! command, the camera and the network hold that go with it, and the offline
 //! scenario `AURORA_DEMO_STANDINS`. Aurora's own.
 
+use crate::ui::appearance::batch;
 use crate::ui::inventory::InvAction;
 use glam::Vec3;
 use uuid::Uuid;
@@ -14,7 +15,7 @@ use crate::ui::{menu, widgets};
 use crate::world::standins::dress::{Asking, DressQuestion, ME_WORD, OutfitRow, RowsBuild};
 use crate::world::standins::store::{self, Loaded, Saved};
 use crate::world::standins::{Change, Refusal, STAND};
-use crate::world::standins::{backup, outfits, pieces};
+use crate::world::standins::{backup, keep_now, outfits, pieces};
 
 /// How far a stand-in steps up (m above its feet), and how far ahead it
 /// looks for the next tread.
@@ -168,6 +169,9 @@ pub(super) struct StandInSession {
     /// "Dress like...", when open: for whom, the word being typed, and when
     /// the "Me" outfits were last asked for.
     dress_like: Option<(u32, String, f64)>,
+    /// The outfits marked for "Keep now", in "Dress like..."; forgotten at
+    /// a logout.
+    marked: std::collections::HashSet<Uuid>,
     /// The stand-in whose question about missing pieces its window shows.
     dress_asking: Option<u32>,
     /// Keeping what we wear, piece by piece (boxed: the main thread's stack
@@ -298,7 +302,14 @@ fn outfit_row_height(ui: &egui::Ui) -> f32 {
 
 /// One outfit of the list: true when picked, which only a ready one can be.
 /// A gray one says why, in full on hover.
-fn outfit_row(ui: &mut egui::Ui, p: &Palette, row: &OutfitRow, note: &str, height: f32) -> bool {
+fn outfit_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    row: &OutfitRow,
+    note: &str,
+    height: f32,
+    marked: &mut std::collections::HashSet<Uuid>,
+) -> bool {
     let ready = matches!(row.row, pieces::Row::Ready { .. });
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), egui::Sense::click());
     let clickable = ready && ui.is_enabled();
@@ -310,7 +321,25 @@ fn outfit_row(ui: &mut egui::Ui, p: &Palette, row: &OutfitRow, note: &str, heigh
         "" => row.name.clone(),
         group => format!("{group} / {}", row.name),
     };
-    let (left, width) = (rect.left() + 6.0, rect.width() - 12.0);
+    // the mark for "Keep now", on those that have something to keep
+    let (left, width) = (rect.left() + 30.0, rect.width() - 36.0);
+    if can_be_kept(row) {
+        let square = egui::Rect::from_min_max(rect.left_top(), egui::pos2(rect.left() + 28.0, rect.bottom()));
+        let mut child = ui.new_child(
+            egui::UiBuilder::new()
+                .max_rect(square)
+                .layout(egui::Layout::left_to_right(egui::Align::Center))
+                .id_salt(("standin_mark", row.id)),
+        );
+        let mut on = marked.contains(&row.id);
+        if widgets::checkbox(&mut child, p, &mut on, "").changed() {
+            if on {
+                marked.insert(row.id);
+            } else {
+                marked.remove(&row.id);
+            }
+        }
+    }
     let name = egui::FontId::proportional(OUTFIT_NAME);
     let name_height = ui.fonts_mut(|f| f.row_height(&name));
     let name_at = egui::pos2(
@@ -338,6 +367,11 @@ fn outfit_row(ui: &mut egui::Ui, p: &Palette, row: &OutfitRow, note: &str, heigh
     }
     let resp = resp.on_hover_text(if note.is_empty() { title } else { format!("{title}\n{note}") });
     clickable && resp.clicked()
+}
+
+/// Whether "Keep now" can keep anything of the outfit.
+fn can_be_kept(row: &OutfitRow) -> bool {
+    matches!(row.row, pieces::Row::Missing(_) | pieces::Row::Ready { .. })
 }
 
 /// A refusal of "What you wear now", naming the outfit and the user's word.
@@ -1312,6 +1346,8 @@ impl App {
         });
         let typed_already = word != self.settings.standin_me_word;
         let mut entered = false;
+        let mut marked = std::mem::take(&mut self.standins.marked);
+        let mut keep_now = false;
         let was_on = self.standin_keep_state().unwrap_or_default();
         let mut keep = was_on;
         let mut forget = false;
@@ -1357,7 +1393,7 @@ impl App {
                             .max_height(4.0 * height)
                             .show_rows(ui, height, shown.len(), |ui, range| {
                                 for row in shown[range].iter().map(|i| &rows[*i]) {
-                                    if outfit_row(ui, p, row, &note(row), height) {
+                                    if outfit_row(ui, p, row, &note(row), height, &mut marked) {
                                         picked = Some(row.id);
                                     }
                                 }
@@ -1368,6 +1404,20 @@ impl App {
                             } else {
                                 aurora_i18n::tr!("standin-wardrobe-reading")
                             });
+                        }
+                        // (found by its folder's name too, so this marks a folder)
+                        ui.horizontal(|ui| {
+                            if widgets::flat_button(ui, p, aurora_i18n::tr!("standin-keep-now-mark-found")).clicked() {
+                                marked.extend(shown.iter().map(|i| &rows[*i]).filter(|r| can_be_kept(r)).map(|r| r.id));
+                            }
+                            if !marked.is_empty() && widgets::flat_button(ui, p, aurora_i18n::tr!("standin-keep-now-unmark")).clicked() {
+                                marked.clear();
+                            }
+                        });
+                        if !marked.is_empty() {
+                            let count = marked.len();
+                            let open = aurora_i18n::tr!("standin-keep-now-open", count = count);
+                            keep_now = widgets::flat_button(ui, p, &open).clicked();
                         }
                         if wardrobe.left_out > 0 {
                             let count = wardrobe.left_out;
@@ -1396,6 +1446,13 @@ impl App {
                     }
                 });
             });
+        let chosen: Vec<Uuid> = wardrobe.rows.iter().map(|r| r.id).filter(|id| marked.contains(id)).collect();
+        self.standins.marked = marked;
+        if keep_now {
+            // (the run's window takes this one's place)
+            self.outfit_keep_open(chosen);
+            return;
+        }
         // (the switch and "Forget" act at once, whatever is picked after)
         if keep != was_on {
             self.standin_set_keeping(keep);
@@ -1827,6 +1884,9 @@ impl App {
     /// so that the leaving itself (the bridge released, waiting rights, the
     /// place to reconnect to) is its own and nothing of it is held back.
     pub(super) fn end_standin_session(&mut self) {
+        self.standins.marked.clear();
+        // (the note of a run stays, for the next login)
+        self.outfit_keep_left();
         // (a piece being written is let finish, and what is gone is removed)
         self.standin_keep_end();
         let adopted = self.world.release_standin().is_some();
@@ -2175,6 +2235,93 @@ impl App {
         self.standins.keeping.reset();
     }
 
+    /// Where this account's "Keep now" notes what we wore.
+    fn standin_note_file(&self) -> keep_now::NoteFile {
+        let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
+        let account = crate::settings::account_dir(&self.world.agent_id);
+        keep_now::NoteFile::new(&account, self.world.agent_id, &grid)
+    }
+
+    /// Why no "Keep now" run can be begun, as far as the stand-ins go.
+    pub(super) fn standin_keep_now_blocked(&mut self) -> Option<batch::Blocked> {
+        let loaded = self.standin_keep_state().is_some() && self.world.standins_loaded();
+        if !loaded || !self.standins.seals.get_or_insert_with(store::Seals::installation).kept {
+            Some(batch::Blocked::NoKey)
+        } else if self.standin_note_file().there() {
+            Some(batch::Blocked::Unfinished)
+        } else if self.world.adopted_standin().is_some() {
+            Some(batch::Blocked::Adopted)
+        } else {
+            None
+        }
+    }
+
+    /// Before the first wear of a run: what we wear noted on disk, the
+    /// pieces asked for whatever the switch says, and no look of its own.
+    pub(super) fn standin_keep_now_begin(&mut self, start: &keep_now::Start) -> std::io::Result<()> {
+        let seals = self.standins.seals.get_or_insert_with(store::Seals::installation).clone();
+        let note = self.standin_note_file();
+        note.write(start, &seals.key, seals.kept)?;
+        if let Err(e) = self.standin_piece_store().ask_begin() {
+            let _ = note.remove();
+            return Err(e);
+        }
+        self.standins.keeping.hold(true);
+        Ok(())
+    }
+
+    /// See [`pieces::Keeping::keep_now`].
+    pub(super) fn standin_keep_now_write(&mut self) -> std::io::Result<bool> {
+        let store = self.standin_piece_store();
+        self.standins.keeping.keep_now(&self.world, store)
+    }
+
+    pub(super) fn standin_keep_now_answer(&mut self) -> Option<std::io::Result<()>> {
+        self.standins.keeping.answer()
+    }
+
+    /// How many attachments of `outfit` are not kept; none while it is not
+    /// all read.
+    pub(super) fn standin_keep_now_missing(&mut self, outfit: Uuid) -> Option<usize> {
+        let objects = self.world.standin_outfit_objects(outfit)?;
+        let stored = self.standin_piece_store().stored(objects.iter().copied());
+        Some(objects.iter().filter(|item| !stored.contains(item)).count())
+    }
+
+    /// Those of `outfits` whose attachments are all kept, the store listed
+    /// once for all of them.
+    pub(super) fn standin_keep_now_kept(&mut self, outfits: &[Uuid]) -> std::collections::HashSet<Uuid> {
+        if self.standin_keep_state().is_none() {
+            return Default::default();
+        }
+        let objects: Vec<(Uuid, Vec<Uuid>)> = outfits
+            .iter()
+            .filter_map(|id| Some((*id, self.world.standin_outfit_objects(*id)?)))
+            .collect();
+        let stored = self
+            .standin_piece_store()
+            .stored(objects.iter().flat_map(|(_, items)| items.iter().copied()));
+        objects
+            .into_iter()
+            .filter(|(_, items)| items.iter().all(|item| stored.contains(item)))
+            .map(|(id, _)| id)
+            .collect()
+    }
+
+    /// The run wears nothing more: what we wear is looked at by the switch
+    /// again.
+    pub(super) fn standin_keep_now_end(&mut self) {
+        self.standins.keeping.hold(false);
+        self.standin_piece_store().ask_end();
+    }
+
+    /// What we wore is on again.
+    pub(super) fn standin_keep_now_back(&mut self) {
+        if let Err(e) = self.standin_note_file().remove() {
+            log::warn!("the note of a \"Keep now\" run not removed: {e}");
+        }
+    }
+
     /// The kept pieces of this account on this grid.
     fn standin_piece_store(&mut self) -> pieces::PieceStore {
         let grid = crate::world::social_history::grid_key(&self.settings.grid, &self.settings.custom_login_uri);
@@ -2202,6 +2349,8 @@ impl App {
         if self.standin_keep_state().is_none() {
             return;
         }
+        // (a run would keep again what is to be forgotten)
+        self.outfit_keep_forgotten();
         let _ = self.standins.keeping.wait();
         let account = crate::settings::account_dir(&self.world.agent_id);
         let removed = pieces::forget(&account);

@@ -62,6 +62,12 @@ pub struct HdTotal<'a> {
 /// Why Start is not offered.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blocked {
+    /// "Keep now": no kept key, or nothing can be kept here.
+    NoKey,
+    /// "Keep now": an earlier run has not put its outfit back.
+    Unfinished,
+    /// "Keep now": a stand-in is adopted.
+    Adopted,
     /// The current outfit has unsaved changes, which putting it back
     /// would lose.
     Unsaved,
@@ -123,6 +129,8 @@ pub enum RowState<'a> {
     Framing,
     Shooting,
     Saving,
+    /// "Keep now": its pieces are being written.
+    Keeping,
     Done {
         missing: usize,
     },
@@ -142,7 +150,21 @@ pub struct Row<'a> {
     pub state: RowState<'a>,
 }
 
+/// Why a "Keep now" run ended by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stopped {
+    Lock,
+    Teleport,
+    Adopted,
+    NotWritten,
+    Forgotten,
+}
+
 pub struct View<'a> {
+    /// A "Keep now" run, not the portraits.
+    pub keep: bool,
+    /// Why such a run ended by itself.
+    pub stopped: Option<Stopped>,
     pub phase: Phase,
     pub rows: Vec<Row<'a>>,
     pub hd: HdTotal<'a>,
@@ -190,7 +212,11 @@ pub fn demo_settings(ctx: &egui::Context) {
 /// The window; `open` is cleared by its X (Stop while running).
 pub fn window(ctx: &egui::Context, p: &Palette, settings: &mut PortraitSettings, view: &View, open: &mut bool) -> Vec<Action> {
     let mut actions = Vec::new();
-    let title = aurora_i18n::tr!("ui-appearance-batch-title");
+    let title = if view.keep {
+        aurora_i18n::tr!("standin-keep-now-title")
+    } else {
+        aurora_i18n::tr!("ui-appearance-batch-title")
+    };
     widgets::Floater::new(WINDOW, title, egui::pos2(140.0, 90.0), egui::vec2(520.0, 560.0))
         .steady_size()
         .show(ctx, p, open, |ui| {
@@ -201,10 +227,37 @@ pub fn window(ctx: &egui::Context, p: &Palette, settings: &mut PortraitSettings,
     actions
 }
 
+fn stopped_words(stopped: Stopped) -> String {
+    match stopped {
+        Stopped::Lock => aurora_i18n::tr!("standin-keep-now-stopped-lock"),
+        Stopped::Teleport => aurora_i18n::tr!("standin-keep-now-stopped-teleport"),
+        Stopped::Adopted => aurora_i18n::tr!("standin-keep-now-stopped-adopted"),
+        Stopped::NotWritten => aurora_i18n::tr!("standin-keep-now-stopped-write"),
+        Stopped::Forgotten => aurora_i18n::tr!("standin-keep-now-stopped-forgotten"),
+    }
+    .to_string()
+}
+
 /// The headline, the progress, the choices before the start, the rows.
 fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &View, actions: &mut Vec<Action>) {
     ui.spacing_mut().item_spacing.y = 10.0;
     let headline = match view.phase {
+        Phase::Setup(_) if view.keep => {
+            let to_keep = view
+                .rows
+                .iter()
+                .filter(|r| {
+                    matches!(
+                        r.state,
+                        RowState::Choose {
+                            chosen: true,
+                            had_picture: false
+                        }
+                    )
+                })
+                .count();
+            aurora_i18n::tr!("standin-keep-now-count", count = to_keep).to_string()
+        }
         Phase::Setup(_) => match &view.folder {
             Some(folder) => aurora_i18n::tr!("ui-appearance-batch-choose-folder", folder = folder.as_str()).to_string(),
             None => aurora_i18n::tr!("ui-appearance-batch-choose").to_string(),
@@ -232,6 +285,9 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
             if !restored {
                 portrait::note(ui, p, "alert-triangle-filled", aurora_i18n::tr!("ui-appearance-batch-not-restored"));
             }
+            if let Some(stopped) = view.stopped {
+                portrait::note(ui, p, "alert-triangle-filled", &stopped_words(stopped));
+            }
         }
         _ => {}
     }
@@ -241,7 +297,12 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
         .id_salt("outfit_batch_rows")
         .auto_shrink([false, false])
         .show(ui, |ui| {
-            if let Phase::Setup(_) = view.phase {
+            if let Phase::Setup(_) = view.phase
+                && view.keep
+            {
+                ui.add(egui::Label::new(aurora_i18n::tr!("standin-keep-now-what")).wrap());
+                selection_bar(ui, p, view, actions);
+            } else if let Phase::Setup(_) = view.phase {
                 // Keep the demo's default through the initial sizing passes;
                 // the header's saved state still lets the user fold it.
                 let open = ui
@@ -293,7 +354,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
             }
             ui.spacing_mut().item_spacing.y = 4.0;
             for (i, row) in view.rows.iter().enumerate() {
-                row_ui(ui, p, i, row, actions);
+                row_ui(ui, p, i, row, view.keep, actions);
             }
         });
 }
@@ -319,6 +380,9 @@ fn selection_bar(ui: &mut egui::Ui, p: &Palette, view: &View, actions: &mut Vec<
             let count = aurora_i18n::tr!("ui-appearance-batch-chosen", chosen = chosen, total = total);
             ui.label(RichText::new(count).size(12.0).color(p.muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if view.keep {
+                    return;
+                }
                 let missing = aurora_i18n::tr!("ui-appearance-batch-select-missing");
                 let button = ui.add_enabled_ui(!view.at_default, |ui| widgets::flat_button(ui, p, missing)).inner;
                 if button.clicked() {
@@ -394,7 +458,7 @@ fn hd_result_ui(ui: &mut egui::Ui, p: &Palette, hd: &HdTotal) {
 
 /// One outfit: its tick before the start, its picture, its name and its
 /// state, a mark on the right.
-fn row_ui(ui: &mut egui::Ui, p: &Palette, index: usize, row: &Row, actions: &mut Vec<Action>) {
+fn row_ui(ui: &mut egui::Ui, p: &Palette, index: usize, row: &Row, keep: bool, actions: &mut Vec<Action>) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::hover());
     let radius = ui.visuals().window_corner_radius;
     if row.current {
@@ -427,7 +491,7 @@ fn row_ui(ui: &mut egui::Ui, p: &Palette, index: usize, row: &Row, actions: &mut
             widgets::PICTURE_TINT,
         );
     }
-    let (state, ink, mark) = state_text(p, row.state);
+    let (state, ink, mark) = state_text(p, row.state, keep);
     let mark_room = 30.0;
     let text_left = square.right() + 10.0;
     let width = (rect.right() - mark_room - text_left).max(10.0);
@@ -465,9 +529,19 @@ enum Mark {
 }
 
 /// A row's state line, its colour and its mark.
-fn state_text(p: &Palette, state: RowState) -> (String, egui::Color32, Mark) {
+fn state_text(p: &Palette, state: RowState, keep: bool) -> (String, egui::Color32, Mark) {
     let busy = |text: &str| (text.to_owned(), p.violet_light, Mark::Busy);
+    let done = |text: String| (text, p.success, Mark::Icon("circle-check-filled"));
     match state {
+        RowState::Choose { had_picture: false, .. } if keep => {
+            (aurora_i18n::tr!("standin-keep-now-not-yet").to_owned(), p.muted, Mark::None)
+        }
+        RowState::Choose { had_picture: true, .. } if keep => {
+            (aurora_i18n::tr!("standin-keep-now-already").to_owned(), p.muted, Mark::None)
+        }
+        RowState::Done { missing: 0 } if keep => done(aurora_i18n::tr!("standin-keep-now-kept").to_owned()),
+        RowState::Done { missing } if keep => done(aurora_i18n::tr!("standin-keep-now-kept-missing", missing = missing).to_string()),
+        RowState::Keeping => busy(aurora_i18n::tr!("standin-keep-now-keeping")),
         RowState::Choose { had_picture: false, .. } => (aurora_i18n::tr!("ui-appearance-batch-no-picture").to_owned(), p.muted, Mark::None),
         RowState::Choose { had_picture: true, .. } => (aurora_i18n::tr!("ui-appearance-batch-has-picture").to_owned(), p.muted, Mark::None),
         RowState::Locked => (
@@ -516,7 +590,7 @@ fn state_text(p: &Palette, state: RowState) -> (String, egui::Color32, Mark) {
 /// What is going to happen, then the buttons of the phase.
 fn footer_ui(ui: &mut egui::Ui, p: &Palette, view: &View, actions: &mut Vec<Action>) {
     ui.spacing_mut().item_spacing.y = 10.0;
-    if !matches!(view.phase, Phase::Finished { .. }) {
+    if !view.keep && !matches!(view.phase, Phase::Finished { .. }) {
         widgets::surface(ui, p, |ui| {
             ui.set_width(ui.available_width());
             let mut job = egui::text::LayoutJob::default();
@@ -557,6 +631,9 @@ fn footer_ui(ui: &mut egui::Ui, p: &Palette, view: &View, actions: &mut Vec<Acti
         let text = match blocked {
             Blocked::Unsaved => aurora_i18n::tr!("ui-appearance-batch-unsaved"),
             Blocked::NoStart => aurora_i18n::tr!("ui-appearance-batch-no-start"),
+            Blocked::NoKey => aurora_i18n::tr!("standin-keep-now-no-key"),
+            Blocked::Unfinished => aurora_i18n::tr!("standin-keep-now-unfinished"),
+            Blocked::Adopted => aurora_i18n::tr!("standin-keep-now-adopted"),
         };
         portrait::note(ui, p, "alert-triangle-filled", text);
     }
@@ -575,10 +652,20 @@ fn footer_ui(ui: &mut egui::Ui, p: &Palette, view: &View, actions: &mut Vec<Acti
                     .iter()
                     .filter(|r| matches!(r.state, RowState::Choose { chosen: true, .. }))
                     .count();
-                let start = aurora_i18n::tr!("ui-appearance-batch-start", count = count);
+                let (icon, start) = if view.keep {
+                    (
+                        "circle-check-filled",
+                        aurora_i18n::tr!("standin-keep-now-start", count = count).to_string(),
+                    )
+                } else {
+                    (
+                        "camera-filled",
+                        aurora_i18n::tr!("ui-appearance-batch-start", count = count).to_string(),
+                    )
+                };
                 let ready = blocked.is_none() && count > 0;
                 let size = Vec2::new(ui.available_width(), height);
-                if widgets::action_button_if(ui, p, "camera-filled", &start, widgets::ActionKind::Primary, size, ready).clicked() && ready {
+                if widgets::action_button_if(ui, p, icon, &start, widgets::ActionKind::Primary, size, ready).clicked() && ready {
                     actions.push(Action::Start);
                 }
             }
@@ -633,6 +720,8 @@ mod tests {
             let mut settings = PortraitSettings::default();
             let before = settings.keep;
             let view = View {
+                keep: false,
+                stopped: None,
                 phase: Phase::Setup(None),
                 rows: rows(RowState::Choose {
                     chosen: true,
@@ -795,6 +884,8 @@ mod tests {
                         }
                     }
                     let view = View {
+                        keep: false,
+                        stopped: None,
                         phase,
                         rows,
                         hd: hd(),
@@ -852,6 +943,8 @@ mod tests {
                 };
             }
             let view = View {
+                keep: false,
+                stopped: None,
                 phase: Phase::Setup(None),
                 rows,
                 hd: HdTotal::default(),
@@ -923,6 +1016,8 @@ mod tests {
             },
             |settings, ctx, p| {
                 let view = View {
+                    keep: false,
+                    stopped: None,
                     phase: Phase::Setup(None),
                     rows: rows(RowState::Choose {
                         chosen: true,

@@ -59,6 +59,11 @@ impl NoteFile {
         }
     }
 
+    /// Whether a note is there, whether or not it opens.
+    pub fn there(&self) -> bool {
+        self.file.try_exists().unwrap_or(true)
+    }
+
     pub fn read(&self, key: &Key, other: Option<&Key>) -> Note {
         let bytes = match std::fs::read(&self.file) {
             Ok(bytes) => bytes,

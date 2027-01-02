@@ -152,7 +152,7 @@ impl App {
             part,
             filming: self.director_filming(),
             film_frame,
-            batch: self.outfit_batch.is_some(),
+            batch: self.outfit_portraits_on(),
         };
         let begun = (self.snapshots.begun(), self.capture_360.begun());
         let asked = self.snapshots.part_asked() || self.capture_360.capturing();

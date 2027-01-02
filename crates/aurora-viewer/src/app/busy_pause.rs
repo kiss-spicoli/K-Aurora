@@ -282,7 +282,7 @@ impl App {
                 ..Default::default()
             });
         }
-        self.ray_tracing_aside.batch_said &= self.outfit_batch.is_some();
+        self.ray_tracing_aside.batch_said &= self.outfit_portraits_on();
         let (dedicated, shared, integrated) = self.options_ui.vram;
         let budget = self.settings.texture_budget(dedicated, shared, integrated);
         self.ray_tracing_aside.textures_lowered(budget)

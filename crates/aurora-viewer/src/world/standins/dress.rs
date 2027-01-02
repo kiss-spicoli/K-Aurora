@@ -672,6 +672,14 @@ impl World {
         })
     }
 
+    /// The attachments of one of our outfits, HUDs left out; none while the
+    /// outfit is not all read.
+    pub fn standin_outfit_objects(&self, outfit: Uuid) -> Option<Vec<Uuid>> {
+        let folder = self.inventory.folders.get(&outfit)?;
+        let contents = self.outfit_contents(folder, &self.outfit_attachment_points());
+        contents.read.then_some(contents.objects)
+    }
+
     fn outfit_contents(&self, folder: &Folder, points: &std::collections::HashMap<Uuid, u8>) -> Contents {
         let inv = &self.inventory;
         let mut contents = Contents {
