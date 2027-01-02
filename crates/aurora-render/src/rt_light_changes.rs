@@ -63,9 +63,28 @@ pub(crate) struct SkyLight {
     /// What the hits take of the sky's ambient (rt_shadows.rs
     /// `traced_ambient`, as the shader reads it).
     pub share: f32,
+    /// The reflection gain, which the hits take on what their faces mirror.
+    pub mirror: f32,
 }
 
 impl SkyLight {
+    /// From the frame's rows: `sky` is zenith, horizon and ground, the
+    /// horizon's w the reflection gain and the ground's the ambient gain,
+    /// which is taken into the three colours so that its jump is seen too.
+    pub fn of_frame(sun: Option<Vec3>, sun_color: [f32; 4], sky: [[f32; 4]; 3], share: f32) -> Self {
+        let rgb = |c: [f32; 4]| Vec3::new(c[0], c[1], c[2]);
+        let [zenith, horizon, ground] = sky;
+        SkyLight {
+            sun,
+            sun_color: rgb(sun_color),
+            zenith: rgb(zenith) * ground[3],
+            horizon: rgb(horizon) * ground[3],
+            ground: rgb(ground) * ground[3],
+            share,
+            mirror: horizon[3],
+        }
+    }
+
     fn sunlight(&self) -> f32 {
         match self.sun {
             Some(_) => self.sun_color.dot(LUMINANCE).max(0.0),
@@ -106,6 +125,8 @@ struct Lamp {
     at: Vec3,
     reach: f32,
     falloff: f32,
+    /// Below zero for a light that takes light away (`PointLight::takes_light`):
+    /// it changes the walls around it as much as its opposite.
     light: f32,
 }
 
@@ -127,9 +148,11 @@ pub(crate) struct LightChanges {
     matched: Vec<bool>,
 }
 
-/// Whether `now` is a quarter from `then`.
+/// Whether `now` is a quarter from `then`, of the larger of them whatever
+/// their signs.
 fn changed(then: f32, now: f32) -> bool {
-    then.max(now) >= FAINT && (now - then).abs() > CHANGE * then.max(now)
+    let larger = then.abs().max(now.abs());
+    larger >= FAINT && (now - then).abs() > CHANGE * larger
 }
 
 /// How far from a lamp of this `reach` and `falloff` a change of `light`
@@ -147,8 +170,9 @@ fn mattering(light: f32, reach: f32, falloff: f32, sky: f32) -> f32 {
 }
 
 /// Whether the sun's or the sky's light is a quarter from what the history
-/// holds, the sun elsewhere, or the hits' share of the ambient a quarter
-/// of it away (another sky's probe ambiance).
+/// holds, the sun elsewhere, the hits' share of the ambient a quarter of it
+/// away (another sky's probe ambiance), or the reflection gain a quarter
+/// from it.
 fn sky_changed(then: &SkyLight, now: &SkyLight) -> bool {
     let turned = match (then.sun, now.sun) {
         (Some(a), Some(b)) => a.angle_between(b) > SUN_TURN,
@@ -158,6 +182,7 @@ fn sky_changed(then: &SkyLight, now: &SkyLight) -> bool {
         || changed(then.sunlight(), now.sunlight())
         || changed(then.skylight(), now.skylight())
         || (now.share - then.share).abs() > CHANGE
+        || changed(then.mirror, now.mirror)
 }
 
 /// `then` a frame's share nearer `now`, as the history takes a frame.
@@ -172,6 +197,7 @@ fn followed(then: &SkyLight, now: &SkyLight, follow: f32) -> SkyLight {
         horizon: then.horizon.lerp(now.horizon, follow),
         ground: then.ground.lerp(now.ground, follow),
         share: then.share + (now.share - then.share) * follow,
+        mirror: then.mirror + (now.mirror - then.mirror) * follow,
     }
 }
 
@@ -205,10 +231,9 @@ impl LightChanges {
                 at: l.position,
                 reach: l.radius,
                 falloff: l.falloff,
-                // a negative light changes the traced shadows as much as its opposite
-                light: l.color.abs().dot(LUMINANCE),
+                light: l.color.dot(LUMINANCE),
             };
-            if !(now.at.is_finite() && now.reach.is_finite() && now.light.is_finite()) || now.light < FAINT || now.reach <= 0.0 {
+            if !(now.at.is_finite() && now.reach.is_finite() && now.light.is_finite()) || now.light.abs() < FAINT || now.reach <= 0.0 {
                 continue;
             }
             // the nearest lamp known there that no other lamp was taken for
@@ -221,7 +246,7 @@ impl LightChanges {
             }
             let Some((i, _)) = nearest else {
                 if history {
-                    self.hold(now.at, mattering(now.light, now.reach, now.falloff, ambient));
+                    self.hold(now.at, mattering(now.light.abs(), now.reach, now.falloff, ambient));
                 }
                 self.known.push(now);
                 continue;
@@ -232,7 +257,12 @@ impl LightChanges {
                 // all of its light fell elsewhere
                 self.hold(
                     now.at,
-                    mattering(then.light.max(now.light), then.reach.max(now.reach), now.falloff, ambient),
+                    mattering(
+                        then.light.abs().max(now.light.abs()),
+                        then.reach.max(now.reach),
+                        now.falloff,
+                        ambient,
+                    ),
                 );
                 self.known[i] = now;
             } else if changed(then.light, now.light) {
@@ -252,7 +282,7 @@ impl LightChanges {
         for i in 0..before {
             if !self.matched[i] {
                 let then = self.known[i];
-                self.hold(then.at, mattering(then.light, then.reach, then.falloff, ambient));
+                self.hold(then.at, mattering(then.light.abs(), then.reach, then.falloff, ambient));
             }
         }
         let mut i = 0;
@@ -341,7 +371,6 @@ mod tests {
             projector: None,
             source_radius: 0.0,
             source_id: 0,
-            no_shadows: false,
         }
     }
 
@@ -353,6 +382,7 @@ mod tests {
             horizon: Vec3::ZERO,
             ground: Vec3::ZERO,
             share: 1.0,
+            mirror: 1.0,
         }
     }
 
@@ -364,6 +394,7 @@ mod tests {
             horizon: Vec3::splat(0.4),
             ground: Vec3::splat(0.2),
             share: 1.0,
+            mirror: 1.0,
         }
     }
 
@@ -422,6 +453,27 @@ mod tests {
             assert_eq!(step(&mut c, &[], night()).count, 1);
         }
         assert_eq!(step(&mut c, &[], night()), Changed::default());
+    }
+
+    /// A light below zero takes as much from the walls as its opposite gives
+    /// them.
+    #[test]
+    fn a_light_below_zero_switched_is_held_as_its_opposite() {
+        let at = Vec3::new(0.0, -5.0, 2.0);
+        for light in [1.0, -1.0] {
+            let on = [lamp(at, light)];
+            let mut c = started(&on, night());
+            assert_eq!(step(&mut c, &on, night()), Changed::default(), "{light}");
+            let off = step(&mut c, &[], night());
+            assert_eq!((off.count, off.places[0]), (1, [at.x, at.y, at.z, 10.0]), "{light}");
+            // dimmed by less than a quarter it is followed, by half it changed
+            let mut c = started(&on, night());
+            assert_eq!(step(&mut c, &[lamp(at, light * 0.8)], night()).count, 0, "{light}");
+            assert_eq!(step(&mut c, &[lamp(at, light * 0.4)], night()).count, 1, "{light}");
+        }
+        // as strong, but it takes now what it gave
+        let mut c = started(&[lamp(at, 1.0)], night());
+        assert_eq!(step(&mut c, &[lamp(at, -1.0)], night()).count, 1);
     }
 
     #[test]
@@ -535,6 +587,25 @@ mod tests {
             };
             assert_eq!(step(&mut c, &[], sky), Changed::default());
         }
+    }
+
+    #[test]
+    fn the_frames_rows_hand_over_both_gains() {
+        let row = [0.5, 0.5, 0.5, 0.0];
+        // the reflection gain in the horizon's w, the ambient gain in the ground's
+        let sky = [row, [0.5, 0.5, 0.5, 3.0], [0.5, 0.5, 0.5, 2.0]];
+        let got = SkyLight::of_frame(None, row, sky, 1.0);
+        assert_eq!(got.mirror, 3.0);
+        assert_eq!(got.zenith, Vec3::ONE);
+        assert_eq!(got.horizon, Vec3::ONE);
+        assert_eq!(got.ground, Vec3::ONE);
+        assert_eq!(got.sun_color, Vec3::splat(0.5));
+    }
+
+    #[test]
+    fn a_jump_of_the_reflection_gain_is_a_change_everywhere() {
+        let mut c = started(&[], noon());
+        assert!(step(&mut c, &[], SkyLight { mirror: 3.0, ..noon() }).everywhere);
     }
 
     #[test]

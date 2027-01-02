@@ -154,6 +154,8 @@ impl App {
         self.autopilot_stop_pending = false;
         self.autopilot_flags = 0;
         self.release_native_movelock();
+        // a click to walk is walking too
+        self.leave_waiting_view();
         if run != was_running {
             self.sync_run();
         }

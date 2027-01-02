@@ -98,7 +98,6 @@ const ACCOUNT_FILES: &[&str] = &[
     crate::world::favorites::FILE,
     crate::world::hud_scale::FILE,
     crate::world::hud_lock::FILE,
-    crate::world::my_lights::FILE,
     crate::world::hover_height::FILE,
     crate::world::tphistory::TELEPORT_HISTORY_FILE,
     super::autoresponse_account::FILE,
@@ -218,8 +217,7 @@ impl Backup {
                     } else {
                         read_text(&path)
                     };
-                    let text = shareable(&name, text?)?;
-                    Some((name, text))
+                    Some((name, text?))
                 })
                 .collect();
             if !files.is_empty() {
@@ -341,16 +339,6 @@ impl Backup {
             written += 1;
         }
         Ok(written)
-    }
-}
-
-/// An account's file as a backup may hold it, which is carried around and
-/// shared: My Lights without the asset ids of their textures.
-fn shareable(name: &str, text: String) -> Option<String> {
-    if name == crate::world::my_lights::FILE {
-        crate::world::my_lights::for_backup(&text)
-    } else {
-        Some(text)
     }
 }
 

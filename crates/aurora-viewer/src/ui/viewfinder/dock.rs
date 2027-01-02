@@ -9,7 +9,7 @@
 //! Hiding a button never takes its action away: the menu's names press the
 //! hidden ones too, and the shortcuts are the keyboard's (app/viewfinder.rs).
 
-use super::{Isolate, Out, Viewfinder, bold, icon, keep_keys};
+use super::{Isolate, Out, Viewfinder, bold, icon, keep_keys, side_panel};
 use crate::snapshot::Settings;
 use crate::snapshot::viewfinder::Prefs;
 use crate::theme::Palette;
@@ -42,11 +42,11 @@ pub(super) enum DockButton {
     Pad,
     FreezeWorld,
     Light,
+    OpenShutter,
     Isolate,
     Looks,
     Presets,
     Poser,
-    MyLights,
     Inventory,
     Edit,
     Help,
@@ -55,7 +55,7 @@ pub(super) enum DockButton {
 /// Those above the shutter, the first of `DockButton::ALL`: the display and
 /// the panels of the shot. Under it, what the photo shows, the tools of the
 /// scene and the help.
-const ABOVE: usize = 6;
+const ABOVE: usize = 7;
 
 impl DockButton {
     /// In the dock's order.
@@ -66,11 +66,11 @@ impl DockButton {
         DockButton::Pad,
         DockButton::FreezeWorld,
         DockButton::Light,
+        DockButton::OpenShutter,
         DockButton::Isolate,
         DockButton::Looks,
         DockButton::Presets,
         DockButton::Poser,
-        DockButton::MyLights,
         DockButton::Inventory,
         DockButton::Edit,
         DockButton::Help,
@@ -85,11 +85,11 @@ impl DockButton {
             DockButton::Pad => "pad",
             DockButton::FreezeWorld => "freeze-world",
             DockButton::Light => "light",
+            DockButton::OpenShutter => "open-shutter",
             DockButton::Isolate => "isolate",
             DockButton::Looks => "filters",
             DockButton::Presets => "camera-presets",
             DockButton::Poser => "poser",
-            DockButton::MyLights => "my-lights",
             DockButton::Inventory => "inventory",
             DockButton::Edit => "edit",
             DockButton::Help => "help",
@@ -105,11 +105,11 @@ impl DockButton {
             DockButton::Pad => tr!("photo-vf-dock-pad"),
             DockButton::FreezeWorld => tr!("photo-freeze-world"),
             DockButton::Light => tr!("photo-section-light"),
+            DockButton::OpenShutter => tr!("photo-open-shutter"),
             DockButton::Isolate => tr!("photo-isolate"),
             DockButton::Looks => tr!("photo-looks"),
             DockButton::Presets => tr!("camera-presets"),
             DockButton::Poser => tr!("poser-title"),
-            DockButton::MyLights => tr!("my-lights-title"),
             DockButton::Inventory => tr!("photo-vf-dock-inventory"),
             DockButton::Edit => tr!("photo-vf-dock-edit"),
             DockButton::Help => tr!("common-help"),
@@ -125,11 +125,11 @@ impl DockButton {
             DockButton::Pad => "device-gamepad-filled",
             DockButton::FreezeWorld => "snowflake",
             DockButton::Light => "sun-filled",
+            DockButton::OpenShutter => "aperture",
             DockButton::Isolate => "user-scan",
             DockButton::Looks => "color-filter",
             DockButton::Presets => "bookmark-filled",
             DockButton::Poser => "wand",
-            DockButton::MyLights => "bulb-filled",
             DockButton::Inventory => "briefcase-filled",
             DockButton::Edit => "pointer-filled",
             DockButton::Help => "help-circle-filled",
@@ -150,8 +150,6 @@ impl DockButton {
 pub(super) struct Tools<'a> {
     /// The poser's window shows over the viewfinder.
     pub posing: bool,
-    /// The My Lights window is open.
-    pub my_lights: bool,
     /// The photo leaves something out (`snapshot::isolate`).
     pub isolating: bool,
     pub inventory: DockTool,
@@ -174,11 +172,11 @@ impl Tools<'_> {
             DockButton::Pad => tr!("photo-vf-pad-toggle-tip"),
             DockButton::FreezeWorld => tr!("photo-freeze-world-tip"),
             DockButton::Light => tr!("photo-vf-light-tip"),
+            DockButton::OpenShutter => tr!("photo-open-shutter-effects-tip"),
             DockButton::Isolate => tr!("photo-isolate-tip"),
             DockButton::Looks => tr!("photo-looks-tip"),
             DockButton::Presets => tr!("camera-presets-tip"),
             DockButton::Poser => tr!("photo-vf-poser-tip"),
-            DockButton::MyLights => tr!("photo-vf-my-lights-tip"),
             DockButton::Inventory if blocked => tr!("photo-vf-inventory-blocked-tip"),
             DockButton::Inventory => tr!("photo-vf-inventory-tip"),
             DockButton::Edit if blocked => tr!("photo-vf-edit-blocked-tip"),
@@ -193,6 +191,8 @@ fn tool(b: DockButton, inventory: DockTool, edit: DockTool) -> DockTool {
     match b {
         DockButton::Inventory => inventory,
         DockButton::Edit => edit,
+        // (nor is an outfit's square picture painted in)
+        DockButton::OpenShutter if edit == DockTool::Absent => DockTool::Absent,
         _ => DockTool::Closed,
     }
 }
@@ -319,11 +319,11 @@ impl Viewfinder {
             DockButton::Pad => s.viewfinder.pad,
             DockButton::FreezeWorld => panel.freeze_world,
             DockButton::Light => self.light,
+            DockButton::OpenShutter => self.open_shutter || panel.exposed().is_some(),
             DockButton::Isolate => self.isolate || tools.isolating,
             DockButton::Looks => self.looks || !s.looks.is_empty(),
             DockButton::Presets => self.presets,
             DockButton::Poser => tools.posing,
-            DockButton::MyLights => tools.my_lights,
             DockButton::Inventory | DockButton::Edit => tools.tool(b) == DockTool::Open,
             DockButton::Help => self.help,
         }
@@ -348,6 +348,12 @@ impl Viewfinder {
             DockButton::Light => {
                 self.light = !self.light;
                 if self.light {
+                    self.only_panel(b, out);
+                }
+            }
+            DockButton::OpenShutter => {
+                self.open_shutter = !self.open_shutter;
+                if self.open_shutter {
                     self.only_panel(b, out);
                 }
             }
@@ -378,8 +384,6 @@ impl Viewfinder {
             // the toolbar's Poser, the interface being hidden: pose the
             // avatar without leaving the shot
             DockButton::Poser => out.push(Out::Poser),
-            // the toolbar's My Lights: light the shot as it is framed
-            DockButton::MyLights => out.push(Out::MyLights),
             // the toolbar's Inventory: change clothes or add an item
             // without leaving the shot
             DockButton::Inventory => out.push(Out::Inventory),
@@ -396,6 +400,7 @@ impl Viewfinder {
     fn only_panel(&mut self, kept: DockButton, out: &mut Vec<Out>) {
         self.drawer &= kept == DockButton::Drawer;
         self.light &= kept == DockButton::Light;
+        self.open_shutter &= kept == DockButton::OpenShutter;
         self.looks &= kept == DockButton::Looks;
         self.presets &= kept == DockButton::Presets;
         if self.isolate && kept != DockButton::Isolate {
@@ -560,10 +565,6 @@ pub(super) fn dock_left(screen: Rect, columns: usize) -> f32 {
     screen.right() - 84.0 - second
 }
 
-/// The dock's column at the right side: its margin, the shutter (the widest
-/// of it) and a gap. A window opened over the viewfinder keeps out of it.
-pub(crate) const DOCK_ROOM: f32 = 100.0;
-
 /// The histogram: beside the dock, above where the panels start.
 pub(super) fn histogram_place(screen: Rect, columns: usize) -> Rect {
     let size = Vec2::new(150.0, 62.0);
@@ -587,6 +588,65 @@ pub(super) fn columns_on(screen: Rect, prefs: &Prefs, inventory: DockTool, edit:
 pub(crate) fn windows_room(screen: Rect, prefs: &Prefs, inventory: DockTool, edit: DockTool) -> Rect {
     let right = dock_left(screen, columns_on(screen, prefs, inventory, edit));
     Rect::from_min_max(screen.min, Pos2::new(right, screen.bottom()))
+}
+
+/// Between the scripted objects' windows and what they stand beside.
+const NOTICES_GAP: f32 = 8.0;
+/// Kept for the hints, the lens ring and the bottom bar under them.
+const NOTICES_UNDER: f32 = 220.0;
+
+/// The room of the scripted objects' windows over the picture
+/// (`notifications::ToastEnv::room`): left of the dock, or of the `panel`
+/// open beside it (its left edge), under the histogram, above the hints.
+pub(super) fn notices_room(screen: Rect, columns: usize, panel: Option<f32>) -> Rect {
+    let top = histogram_place(screen, columns).bottom() + NOTICES_GAP;
+    let right = panel.map_or(dock_left(screen, columns), |left| left - NOTICES_GAP);
+    let bottom = (screen.bottom() - NOTICES_UNDER).max(top + DOCK_SIDE);
+    Rect::from_min_max(Pos2::new(screen.left(), top), Pos2::new(right.max(screen.left()), bottom))
+}
+
+impl Viewfinder {
+    /// `notices_room` for what the viewfinder shows now.
+    pub(crate) fn notices_room(&self, ctx: &egui::Context) -> Rect {
+        let screen = ctx.content_rect();
+        let filters = ctx.memory(|m| m.area_rect(Id::unique("vf_looks"))).filter(|_| self.looks);
+        let beside = self.panel_left(screen, filters);
+        let mut room = notices_room(screen, self.columns, beside);
+        // (moved to the other side, the filters are where it starts: a center
+        // the user widened goes that far)
+        if beside.is_none()
+            && let Some(filters) = filters.filter(|r| r.right() + NOTICES_GAP < room.right())
+        {
+            room.min.x = filters.right() + NOTICES_GAP;
+        }
+        room
+    }
+
+    /// Where the filters panel moved to `pos` stands while the scripted
+    /// objects' windows are out: as far right as they need to fit at its
+    /// left, by the dock at most, where the other panels stand.
+    pub(super) fn clear_of_notices(&self, screen: Rect, pos: Pos2) -> Pos2 {
+        let by_dock = dock_left(screen, self.columns) - side_panel::OUTER;
+        if pos.x + side_panel::OUTER < by_dock {
+            // (moved to the other side: the windows unroll by the dock)
+            return pos;
+        }
+        let fits = screen.left() + crate::ui::notification_center::ROOM_NARROWEST + NOTICES_GAP;
+        Pos2::new(pos.x.max(fits.min(by_dock)), pos.y)
+    }
+
+    /// The left edge of the panel open where the scripted objects' windows
+    /// unroll: one of `side_panel`'s, or the filters (`filters`: where they
+    /// were moved) while they still stand there.
+    pub(super) fn panel_left(&self, screen: Rect, filters: Option<Rect>) -> Option<f32> {
+        let right = dock_left(screen, self.columns);
+        let left = right - side_panel::OUTER;
+        if self.drawer || self.light || self.open_shutter || self.isolate || self.presets {
+            return Some(left);
+        }
+        let place = Rect::from_min_max(Pos2::new(left, screen.top() + side_panel::TOP), Pos2::new(right, screen.bottom()));
+        filters.filter(|r| self.looks && r.intersects(place)).map(|r| r.left())
+    }
 }
 
 /// The face of the dock's buttons, shared by everything of photo mode that

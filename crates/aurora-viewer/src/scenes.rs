@@ -90,6 +90,42 @@ pub struct LocalOnlyContent {
     pub me_avatar: Option<AvatarLocation>,
 }
 
+/// Where a Scene is restored and a teleport to it lands.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Place<'a> {
+    pub sim: &'a str,
+    pub at: [f64; 3],
+}
+
+impl Scene {
+    /// Where the avatar stood; the camera's point when that was not saved.
+    pub fn place(&self) -> Place<'_> {
+        let camera = &self.camera_specification.camera_location;
+        match &self.local_only_content.me_avatar {
+            Some(me) => Place {
+                sim: &me.sim,
+                at: [me.x, me.y, me.z],
+            },
+            None => Place {
+                sim: &camera.sim,
+                at: [camera.x, camera.y, camera.z],
+            },
+        }
+    }
+
+    /// The corner of the camera's sim, metres from that of `place`'s; None
+    /// when they are two and the file does not tell, or not credibly.
+    pub fn camera_sim_offset(&self) -> Option<[f64; 2]> {
+        let camera = &self.camera_specification.camera_location;
+        match &self.local_only_content.me_avatar {
+            Some(me) if me.sim.to_lowercase() != camera.sim.to_lowercase() => me
+                .camera_sim_offset
+                .filter(|offset| offset.iter().all(|v| v.is_finite() && v.abs() <= SIM_OFFSET_LIMIT)),
+            _ => Some([0.0; 2]),
+        }
+    }
+}
+
 /// The avatar's place, on the camera's grid.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AvatarLocation {
@@ -97,6 +133,17 @@ pub struct AvatarLocation {
     pub x: f64,
     pub y: f64,
     pub z: f64,
+    /// From this sim's corner to that of the camera's, metres east and
+    /// north, when they are two: the camera's need not be in view later.
+    /// Older files lack it. Read through `Scene::camera_sim_offset`.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "offset_or_none")]
+    pub camera_sim_offset: Option<[f64; 2]>,
+}
+
+/// Whatever is no pair of numbers counts as not there.
+fn offset_or_none<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<[f64; 2]>, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(serde_json::from_value(value).ok())
 }
 
 /// Why a record is not a Scene this build takes.
@@ -155,11 +202,12 @@ impl Scene {
         Ok(())
     }
 
-    /// The same Scene for the list: one name per grid and region, case
-    /// ignored.
+    /// The same Scene for the list: one name per grid and region of
+    /// `place`, case ignored. (Older files may hold two: both stay.)
     pub fn same_place_and_name(&self, name: &str, grid: &str, sim: &str) -> bool {
-        let at = &self.camera_specification.camera_location;
-        at.grid == grid && at.sim.to_lowercase() == sim.to_lowercase() && self.name.to_lowercase() == name.to_lowercase()
+        self.camera_specification.camera_location.grid == grid
+            && self.place().sim.to_lowercase() == sim.to_lowercase()
+            && self.name.to_lowercase() == name.to_lowercase()
     }
 }
 
@@ -292,6 +340,16 @@ pub enum Refused {
     Io(String),
 }
 
+impl Refused {
+    /// What the log gets: a taken name is a Scene's, and may be a place's.
+    pub fn logged(&self) -> String {
+        match self {
+            Refused::NameTaken(_) => "the name is taken".to_owned(),
+            other => format!("{other:?}"),
+        }
+    }
+}
+
 impl From<io::Error> for Refused {
     fn from(e: io::Error) -> Self {
         Refused::Io(e.to_string())
@@ -317,7 +375,8 @@ pub fn load(dir: &Path) -> io::Result<Vec<Entry>> {
         };
         match read(&path) {
             Ok(scene) => entries.push(Entry { file, scene }),
-            Err(why) => log::warn!("scenes: {file} is not read: {why}"),
+            // (no file name: it is made from the Scene's, often a place)
+            Err(why) => log::warn!("scenes: a file is not read: {why}"),
         }
     }
     entries.sort_by_cached_key(|e| (e.scene.name.to_lowercase(), e.file.clone()));
@@ -350,9 +409,13 @@ pub fn save(dir: &Path, scene: &Scene, replace: bool) -> Result<(), Refused> {
     scene.check().map_err(Refused::Invalid)?;
     std::fs::create_dir_all(dir)?;
     let at = &scene.camera_specification.camera_location;
-    let existing = load(dir)?
+    let mut same: Vec<Entry> = load(dir)?
         .into_iter()
-        .find(|e| e.scene.same_place_and_name(&scene.name, &at.grid, &at.sim));
+        .filter(|e| e.scene.same_place_and_name(&scene.name, &at.grid, scene.place().sim))
+        .collect();
+    // of two in older files, the one whose camera was over the same region
+    let nearest = same.iter().position(|e| e.scene.camera_specification.camera_location.sim == at.sim);
+    let existing = (!same.is_empty()).then(|| same.swap_remove(nearest.unwrap_or(0)));
     let file = match existing {
         Some(entry) if replace => entry.file,
         Some(entry) => return Err(Refused::NameTaken(entry.scene.name)),
@@ -373,10 +436,10 @@ pub fn save(dir: &Path, scene: &Scene, replace: bool) -> Result<(), Refused> {
 pub fn rename(dir: &Path, file: &str, name: &str) -> Result<(), Refused> {
     let entries = load(dir)?;
     let mut scene = entries.iter().find(|e| e.file == file).ok_or(Refused::Gone)?.scene.clone();
-    let at = scene.camera_specification.camera_location.clone();
+    let grid = &scene.camera_specification.camera_location.grid;
     if let Some(other) = entries
         .iter()
-        .find(|e| e.file != file && e.scene.same_place_and_name(name.trim(), &at.grid, &at.sim))
+        .find(|e| e.file != file && e.scene.same_place_and_name(name.trim(), grid, scene.place().sim))
     {
         return Err(Refused::NameTaken(other.scene.name.clone()));
     }
@@ -394,6 +457,11 @@ pub fn delete(dir: &Path, file: &str) -> Result<(), Refused> {
 
 /// The farthest from a region's corner a camera or avatar may be recorded.
 const COORDINATE_LIMIT: f64 = 1.0e6;
+
+/// The farthest the corner of the camera's sim is taken to be from that of
+/// the avatar's: more than any camera flies ahead, large OpenSim regions
+/// included.
+pub const SIM_OFFSET_LIMIT: f64 = 1.0e4;
 
 /// The longest grid or region name a file from elsewhere may hold.
 const PLACE_LIMIT: usize = 255;
@@ -627,6 +695,71 @@ impl Store {
 pub(crate) mod tests {
     use super::*;
 
+    /// The avatar in "Avatar Region", the camera over "Example Region".
+    fn over_the_neighbour(name: &str, offset: Option<[f64; 2]>) -> Scene {
+        let mut scene = scene(name);
+        scene.local_only_content.me_avatar = Some(AvatarLocation {
+            sim: "Avatar Region".to_owned(),
+            x: 10.0,
+            y: 20.0,
+            z: 30.0,
+            camera_sim_offset: offset,
+        });
+        scene
+    }
+
+    #[test]
+    fn the_way_to_the_cameras_sim_is_read_as_untrusted() {
+        assert_eq!(scene("One").camera_sim_offset(), Some([0.0; 2]));
+        let mut one = over_the_neighbour("One", None);
+        assert_eq!(one.camera_sim_offset(), None, "an older file");
+        one.local_only_content.me_avatar.as_mut().unwrap().sim = "EXAMPLE region".to_owned();
+        assert_eq!(one.camera_sim_offset(), Some([0.0; 2]), "one sim for both");
+        let kept = over_the_neighbour("One", Some([256.0, -256.0]));
+        assert_eq!(kept.camera_sim_offset(), Some([256.0, -256.0]));
+        assert_eq!(parse(&to_file(&kept, true).unwrap()), Ok(kept.clone()));
+        assert!(!String::from_utf8_lossy(&to_file(&kept, false).unwrap()).contains("offset"));
+        for bad in [[f64::NAN, 0.0], [0.0, f64::INFINITY], [-1.0e5, 0.0]] {
+            assert_eq!(over_the_neighbour("One", Some(bad)).camera_sim_offset(), None, "{bad:?}");
+        }
+        for bad in ["\"far\"", "[1]", "[1, 2, 3]", "[1, \"2\"]", "null", "{}"] {
+            let mut value = serde_json::to_value(&kept).unwrap();
+            value["local_only_content"]["me_avatar"]["camera_sim_offset"] = serde_json::from_str(bad).unwrap();
+            let read = parse(&serde_json::to_vec(&value).unwrap());
+            assert_eq!(read, Ok(over_the_neighbour("One", None)), "{bad}");
+        }
+    }
+
+    #[test]
+    fn two_older_scenes_of_one_name_and_place_both_stay() {
+        let dir = Folder::new();
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let first = over_the_neighbour("Harbour", None);
+        let mut second = first.clone();
+        second.camera_specification.camera_location.sim = "Other Region".to_owned();
+        // as an older build wrote them: a name counted by the camera's region
+        for (file, scene) in [("Harbour.json", &first), ("Harbour 2.json", &second)] {
+            std::fs::write(dir.0.join(file), serde_json::to_vec_pretty(scene).unwrap()).unwrap();
+        }
+        let bytes = |file: &str| std::fs::read(dir.0.join(file)).unwrap();
+        let written = (bytes("Harbour.json"), bytes("Harbour 2.json"));
+        assert_eq!(load(&dir.0).unwrap().len(), 2, "both shown");
+        // a third of that name is asked about, and nothing is written
+        assert!(matches!(save(&dir.0, &second, false), Err(Refused::NameTaken(_))));
+        assert_eq!((bytes("Harbour.json"), bytes("Harbour 2.json")), written);
+        // "Replace" takes the one of the same camera region
+        let mut again = second.clone();
+        again.camera_specification.camera_field_of_view = 45.0;
+        save(&dir.0, &again, true).unwrap();
+        assert_eq!(bytes("Harbour.json"), written.0);
+        assert_eq!(parse(&bytes("Harbour 2.json")), Ok(again));
+        // each can be renamed and deleted for itself
+        rename(&dir.0, "Harbour.json", "Pier").unwrap();
+        delete(&dir.0, "Harbour 2.json").unwrap();
+        let left = load(&dir.0).unwrap();
+        assert_eq!((left.len(), left[0].scene.name.as_str()), (1, "Pier"));
+    }
+
     #[test]
     fn an_answer_about_an_account_left_is_not_told_to_the_next() {
         let (one, other) = (Folder::new(), Folder::new());
@@ -662,6 +795,7 @@ pub(crate) mod tests {
             x: 1.0,
             y: 2.0,
             z: 3.0,
+            camera_sim_offset: None,
         });
         let path = dir.0.join("handed-on.json");
         let without = to_file(&saved, false).unwrap();
@@ -766,6 +900,7 @@ pub(crate) mod tests {
             x: 1.0,
             y: 2.0,
             z: 3.0,
+            camera_sim_offset: None,
         });
         save(&dir.0, &saved, false).unwrap();
         let entries = load(&dir.0).unwrap();
@@ -826,6 +961,34 @@ pub(crate) mod tests {
         value["later"] = serde_json::json!(1);
         value["local_only_content"]["my_lights"] = serde_json::json!([]);
         assert_eq!(parse(&serde_json::to_vec(&value).unwrap()), Ok(scene("a")));
+    }
+
+    /// A Scene file that holds My Lights (made up) opens from its folder
+    /// without an error: they are left out, the rest stays.
+    #[test]
+    fn a_scene_saved_with_my_lights_opens_without_them() {
+        let dir = Folder::new();
+        let mut saved = scene("Harbour");
+        saved.local_only_content.me_avatar = Some(AvatarLocation {
+            sim: "Next Region".to_owned(),
+            x: 1.0,
+            y: 2.0,
+            z: 3.0,
+            camera_sim_offset: None,
+        });
+        let mut value = serde_json::to_value(&saved).unwrap();
+        value["local_only_content"]["my_lights"] = serde_json::json!([{"id": 1, "name": "made up"}]);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        std::fs::write(dir.0.join("Harbour.json"), serde_json::to_vec(&value).unwrap()).unwrap();
+        let entries = load(&dir.0).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].scene, saved);
+    }
+
+    #[test]
+    fn the_log_does_not_get_a_taken_name() {
+        assert!(!Refused::NameTaken("Harbour".to_owned()).logged().contains("Harbour"));
+        assert!(Refused::Gone.logged().contains("Gone"));
     }
 
     #[test]

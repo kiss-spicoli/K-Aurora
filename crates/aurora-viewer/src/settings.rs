@@ -76,6 +76,8 @@ mod hover_height;
 pub mod interface_account;
 pub mod registry;
 pub mod stream_list;
+#[cfg(test)]
+mod taken_out_tests;
 mod test_hold;
 
 /// Where a contact-set marker stands on an avatar (`ui/contact_markers.rs`).
@@ -174,7 +176,8 @@ impl ChatStyle {
 }
 
 /// Nearby chat belongs to the layout, unlike account-specific IM sessions.
-/// Hidden keeps its detached window available to the nearby-chat button.
+/// Hidden: detached, its window closed or put away; each way to the nearby
+/// chat shows that window again.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum NearbyChatWindow {
     #[default]
@@ -1817,6 +1820,9 @@ pub struct Settings {
     /// Its menus stand under the empty field, to browse them; off by
     /// default, it opens as the field alone. The toggle in the field.
     pub command_search_menus: bool,
+    /// What is used often in Command Search comes first there
+    /// (`ui/command_search/usage.rs`, kept in a file of its own).
+    pub command_search_usage: bool,
     /// The place island stretches to the islands on its right (on by
     /// default); off, it is as wide as its content.
     pub place_bar_stretch: bool,
@@ -2004,15 +2010,11 @@ pub struct Settings {
     /// written in their place.
     #[serde(skip)]
     pub photo_held: Option<crate::snapshot::quality::Held>,
-    /// Sunlight on surfaces, times this (looks; 1: the sky's own).
+    /// "Personal lighting" > "Light balance": the gains of sunlight, ambient
+    /// light and the reflections of the surroundings over the sky that is
+    /// shown, 1 as the sky is (`light_balance.rs`). A look holds them too.
     pub sun_gain: f32,
-    /// Ambient light on surfaces (sky and reflection probes), times this
-    /// (looks; 1: the sky's own).
     pub ambient_gain: f32,
-    /// The looks' reflection gain: the light of the surroundings reflected by
-    /// shiny and metallic surfaces (the sky, the probes, the mirrors). 1 is
-    /// the reference; the ambient gain leaves it alone, it only scales the
-    /// diffuse ambient.
     pub reflection_gain: f32,
     /// The Calibration Reference's sky and water are drawn instead of the
     /// environment's (looks.rs).
@@ -2198,10 +2200,9 @@ pub struct Settings {
     pub light_priority_by_aim: bool,
     /// Local lights drawn at most, the nearest in view first (Preferences ›
     /// Graphics, "Maximum nearby lights"; the Legacy Viewer's
-    /// RenderLocalLightCount). 0 to the 64 the renderer holds, where the
-    /// Legacy Viewer's slider goes to 8192 with 256 by default: every value
-    /// from 64 up draws the same lights here. 8 in Potato, as the Legacy
-    /// Viewer's Low.
+    /// RenderLocalLightCount). 0 to the 4096 the renderer holds, where the
+    /// Legacy Viewer's slider goes to 8192 with 256 by default. 8 in Potato,
+    /// as the Legacy Viewer's Low, and 64 in every other level.
     pub local_light_count: u32,
     /// Distance bands (`world::distance_bands`): the environment's light by
     /// distance from the camera. Off by default.
@@ -2269,6 +2270,11 @@ pub struct Settings {
     /// next start; `AURORA_DLSS_FG` overrides it for a run). Like `dlss`,
     /// this computer's.
     pub dlss_fg: bool,
+    /// How many frames it makes for each one drawn, 1 to 5 (2x to 6x): the
+    /// most, fewer where the card, its library or the rate shown does not
+    /// carry it (aurora-render fg_count.rs; `AURORA_DLSS_FG_FRAMES`
+    /// overrides it for a run). Like `dlss`, this computer's.
+    pub dlss_fg_frames: u8,
     /// With DLSS, NVIDIA Reflex: 0 Off, 1 On, 2 On + Boost
     /// (`aurora_render::DlssReflex`; off by default; frame generation runs
     /// it at least On; `AURORA_DLSS_REFLEX` overrides it for a run). Like
@@ -2741,7 +2747,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 61;
+const SETTINGS_VERSION: u32 = 63;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3124,6 +3130,7 @@ impl AudioSettings {
 
 impl Default for Settings {
     fn default() -> Self {
+        let saved = crate::graphics_presets::saved::Saved::default();
         Settings {
             update_mode: crate::updater::Mode::Ask,
             update_check_interval: crate::updater::Interval::default(),
@@ -3188,7 +3195,7 @@ impl Default for Settings {
             unencrypted_logins: Vec::new(),
             start_location: "last".into(),
             start_region: String::new(),
-            draw_distance: 96.0,
+            draw_distance: saved.quality.draw_distance,
             draw_distance_stepping: false,
             draw_distance_stepping_interval: 20,
             draw_stepping: None,
@@ -3200,7 +3207,7 @@ impl Default for Settings {
             allow_overlays: false,
             vsync: false,
             direct_present: false,
-            shadows: true,
+            shadows: saved.shadows,
             force_midday: false,
             time_of_day: 0,
             env_manual_transition: 0.0,
@@ -3215,32 +3222,32 @@ impl Default for Settings {
             night_sky_hour: Default::default(),
             night_sky_gain: crate::world::night_sky::DEFAULT_GAIN,
             night_sky_milky_way: crate::world::night_sky::DEFAULT_MILKY_WAY,
-            exposure: 1.0,
-            sharpen: 0.4,
-            glow: true,
-            bloom: false,
-            bloom_strength: BLOOM_STRENGTH,
+            exposure: saved.exposure,
+            sharpen: saved.quality.sharpen,
+            glow: saved.quality.glow,
+            bloom: saved.quality.effects.bloom,
+            bloom_strength: saved.quality.effects.bloom_strength,
             planet_curvature: false,
             planet_radius_km: PLANET_RADIUS_KM,
             far_terrain: false,
             far_terrain_km: FAR_TERRAIN_KM_DEFAULT,
             far_objects: false,
-            occlusion_culling: true,
-            lod_factor: 2.0,
+            occlusion_culling: saved.occlusion_culling,
+            lod_factor: saved.quality.lod_factor,
             lod_repair: false,
             lod_lighten: true,
             lod_worn_original: true,
             lod_worn_distance: crate::scene::WORN_NEAR,
             lod_test_bar: false,
             smooth_lod: true,
-            tree_lod_factor: 0.5,
+            tree_lod_factor: saved.quality.tree_lod_factor,
             object_fade: true,
             texture_budget_auto: true,
             texture_budget_mb: 1536,
-            max_texture_resolution: MAX_TEXTURE_RESOLUTION,
+            max_texture_resolution: saved.quality.max_texture_resolution,
             adaptive_texture_loading: 0,
             prioritize_world_textures: false,
-            pbr_enabled: true,
+            pbr_enabled: saved.quality.pbr_enabled,
             ui_scale: 1.0,
             bar_scale: 1.0,
             use_pie_menu: false,
@@ -3317,8 +3324,8 @@ impl Default for Settings {
             parcel_music_accounts: Default::default(),
             snapshot: Default::default(),
             world_look: Default::default(),
-            dof: Default::default(),
-            motion_blur: Default::default(),
+            dof: saved.dof,
+            motion_blur: saved.motion_blur,
             loading_backdrop: true,
             mouse_sensitivity: 1.0,
             window_width: 1600,
@@ -3490,6 +3497,7 @@ impl Default for Settings {
             classic_bars: false,
             command_search: true,
             command_search_menus: false,
+            command_search_usage: true,
             place_bar_stretch: true,
             place_bar_rights_text: false,
             favorites_access: FavoritesAccess::Menu,
@@ -3613,41 +3621,42 @@ impl Default for Settings {
             beams: Default::default(),
             former_look_at: None,
             former_look_at_range: None,
-            shadow_quality: 3,
-            projector_shadows: true,
+            shadow_quality: saved.quality.shadow_quality,
+            projector_shadows: saved.quality.projector_shadows,
             others_attached_lights: true,
             light_priority_by_aim: false,
-            local_light_count: crate::scene::lights::MAX_LIGHTS as u32,
             distance_bands: Default::default(),
-            projector_shadow_limit: 2,
-            contact_shadows: false,
-            soft_shadows: false,
-            shadow_softness: SHADOW_SOFTNESS,
+            local_light_count: saved.quality.local_light_count,
+            projector_shadow_limit: saved.quality.projector_shadow_limit,
+            contact_shadows: saved.quality.effects.contact_shadows,
+            soft_shadows: saved.quality.effects.soft_shadows,
+            shadow_softness: saved.quality.effects.shadow_softness,
             shadow_intensity: SHADOW_INTENSITY,
-            antialiasing: 6,
-            blend_order: crate::graphics_presets::BLEND_ORDER_FULL,
-            fsr_quality: 1,
-            fsr_sharpness: 80,
+            antialiasing: saved.quality.antialiasing,
+            blend_order: saved.quality.blend_order,
+            fsr_quality: saved.fsr_quality,
+            fsr_sharpness: saved.fsr_sharpness,
             dlss: false,
             metalfx: false,
             metalfx_reactive: false,
             dlss_model: 0,
             dlss_rr: false,
             dlss_fg: false,
+            dlss_fg_frames: 1,
             dlss_reflex: 0,
             dlss_rr_model: 0,
             fsr_fg: false,
             metalfx_fg: false,
             render_scale_percent: 100,
             render_scale_auto: cfg!(target_os = "macos"),
-            specular_aa: true,
-            colored_sky_ambient: false,
+            specular_aa: saved.specular_aa,
+            colored_sky_ambient: saved.colored_sky_ambient,
             volumetric_clouds: false,
             sun_rays: false,
             sun_rays_strength: SUN_RAYS_STRENGTH_DEFAULT,
-            tonemapper: 1,
-            tonemap_mix: TONEMAP_MIX,
-            hdr_emissive: true,
+            tonemapper: saved.tonemapper,
+            tonemap_mix: saved.tonemap_mix,
+            hdr_emissive: saved.quality.hdr_emissive,
             fps_cap: true,
             fps_limit: 60,
             graphics_saved: Default::default(),
@@ -3661,33 +3670,33 @@ impl Default for Settings {
             low_power_fps_limit: 30,
             heat_fps_cap: false,
             heat_fps_limit: 30,
-            max_particles: 4096,
+            max_particles: saved.quality.max_particles,
             attached_particles: true,
             tracker_beacon: true,
-            max_avatars: 16,
-            ssao: 1,
-            ao_method: 0,
-            gtao_quality: 2,
-            water_effects: WaterEffectsSettings::default(),
-            screen_indirect_light: false,
-            screen_indirect_intensity: SCREEN_INDIRECT_INTENSITY,
-            water_reflections: 1,
-            reflection_probes: 3,
+            max_avatars: saved.quality.max_avatars,
+            ssao: saved.quality.ssao,
+            ao_method: saved.quality.ao_method,
+            gtao_quality: saved.quality.gtao_quality,
+            water_effects: saved.water_effects,
+            screen_indirect_light: saved.quality.effects.screen_indirect_light,
+            screen_indirect_intensity: saved.quality.effects.screen_indirect_intensity,
+            water_reflections: saved.quality.water_reflections,
+            reflection_probes: saved.quality.reflection_probes,
             exposure_steady_dark: true,
             local_exposure: true,
             local_exposure_strength: 1.0,
-            probe_count: 256,
+            probe_count: saved.quality.probe_count,
             probe_range: 512.0,
             probe_refresh: PROBE_REFRESH_DEFAULT,
-            max_complexity: 350_000,
-            max_attachment_area: 1000.0,
+            max_complexity: saved.quality.max_complexity,
+            max_attachment_area: saved.max_attachment_area,
             complexity_notice_seconds: 0,
             loading_avatars: 0,
             avatar_loading_mode: 0,
             avatar_cache: true,
             complexity_mode: 0,
-            avatar_physics: true,
-            avatar_physics_detail: 1.0,
+            avatar_physics: saved.avatar_physics,
+            avatar_physics_detail: saved.quality.avatar_physics_detail,
             render_exceptions: Vec::new(),
             tag_complexity: true,
             tag_complexity_too_complex_only: true,
@@ -3701,10 +3710,10 @@ impl Default for Settings {
             legacy_username_format: true,
             trim_resident: true,
             display_name_notices: true,
-            mirrors: 1,
-            ssr: false,
+            mirrors: saved.quality.mirrors,
+            ssr: saved.quality.ssr,
             normal_precision: NORMAL_PRECISION_AUTO,
-            ray_tracing: RayTracingSettings::OFF,
+            ray_tracing: saved.quality.effects.ray_tracing,
             deluxe_rt_warned: false,
             rt_sun_softness: RT_SOFTNESS,
             rt_gi_probes: true,
@@ -3714,7 +3723,7 @@ impl Default for Settings {
             rt_quality: RT_QUALITY_HIGH,
             // an opt-in: the Legacy Viewer sorts its blended faces, and the
             // method's targets take video memory while it is on
-            anisotropy: 8,
+            anisotropy: saved.quality.anisotropy,
             cache_size_mb: 20480,
             cache_location: String::new(),
             chat_log_location: String::new(),
@@ -4236,13 +4245,15 @@ impl Settings {
         {
             self.graphics_saved_active = None;
         }
-        for gain in [&mut self.sun_gain, &mut self.ambient_gain, &mut self.reflection_gain] {
-            let range = crate::looks::GAIN_RANGE;
-            *gain = if gain.is_finite() {
-                gain.clamp(*range.start(), *range.end())
-            } else {
-                1.0
-            };
+        {
+            use crate::light_balance::{FILL_SCALE, SUN_SCALE};
+            for (gain, scale) in [
+                (&mut self.sun_gain, SUN_SCALE),
+                (&mut self.ambient_gain, FILL_SCALE),
+                (&mut self.reflection_gain, FILL_SCALE),
+            ] {
+                *gain = if gain.is_finite() { scale.clamp(*gain) } else { 1.0 };
+            }
         }
         for profile in self.world_context_menus.profiles.values_mut() {
             profile.locked = true;
@@ -4705,6 +4716,12 @@ impl Settings {
             // never had them, so it takes the new default
             self.conversation_options.plain_text = false;
         }
+        // version 62 (`command_search_usage`) migrates nothing, as version 60
+        if self.settings_version < 63 {
+            // Quick Find's key: Ctrl+Shift+Space instead of Ctrl+Shift+P,
+            // which every beta file wrote; the user's own key stays
+            self.keybinds.move_command_search_key();
+        }
         if !self.audio.mic_gain.is_finite() {
             self.audio.mic_gain = 1.0;
         }
@@ -4724,7 +4741,7 @@ impl Settings {
         self.max_particles = self.max_particles.min(8192);
         self.max_avatars = self.max_avatars.clamp(1, 100);
         self.autotune.sanitize();
-        self.local_light_count = self.local_light_count.min(crate::scene::lights::MAX_LIGHTS as u32);
+        self.local_light_count = self.local_light_count.min(crate::scene::lights::LIST as u32);
         self.complexity_mode = self.complexity_mode.min(2);
         self.avatar_physics_detail = if self.avatar_physics_detail.is_finite() {
             self.avatar_physics_detail.clamp(0.0, 1.0)
@@ -4999,6 +5016,8 @@ impl Settings {
         // button comes from here
         if let (Some(selection), Some(bars)) = (&mut self.toolbar_selection, &self.toolbar) {
             changed |= selection.migrate_command_search_button(bars);
+            // (a renewed icon is no edit of the interface)
+            changed |= selection.baseline.toolbar.migrate_build_icons();
         }
         if let Some(toolbar) = &mut self.toolbar {
             changed |= toolbar.migrate_vr_button();
@@ -5009,6 +5028,7 @@ impl Settings {
         // the bars kept for "Previous interface"
         if let Some(previous) = &mut self.toolbar_previous {
             changed |= previous.toolbar.migrate_command_search_button();
+            changed |= previous.toolbar.migrate_build_icons();
         }
         if !self.legacy_toolbars.is_empty() {
             self.legacy_toolbars.clear();
@@ -5579,6 +5599,7 @@ impl Settings {
             metalfx_reactive: self.metalfx_reactive,
             dlss_rr: self.dlss_rr,
             dlss_fg: self.dlss_fg,
+            dlss_fg_frames: u32::from(self.dlss_fg_frames).clamp(1, aurora_render::DLSS_FG_FRAMES_MOST),
             dlss_reflex: aurora_render::DlssReflex::from_index(self.dlss_reflex),
             dlss_model: match self.dlss_model {
                 1 => aurora_render::DlssModel::K,
@@ -5625,7 +5646,7 @@ impl Settings {
             specular_aa: self.specular_aa,
             water_reflection_scale: Self::reflection_scale(self.water_reflections),
             mirror_scale: Self::reflection_scale(self.mirrors),
-            probe_slots: self.probe_count.clamp(8, 256),
+            probe_slots: crate::scene::probes::request(self.reflection_probes, self.probe_count).1,
             ssr: self.ssr,
             normal_precision: self.normal_precision(),
             ray_tracing: self.ray_tracing.render(),
@@ -7830,6 +7851,61 @@ mod tests {
         }
     }
 
+    /// Quick Find's first default key, Ctrl+Shift+P, is in every beta file
+    /// before version 63: it moves once to Ctrl+Shift+Space, and only when the
+    /// user never chose otherwise. Set back to it since, it stays.
+    #[test]
+    fn the_quick_find_key_moves_once_and_only_from_its_former_default() {
+        use crate::keybinds::{Action, Input, letter};
+        use winit::keyboard::KeyCode;
+        let key = |code: KeyCode, shift: bool| {
+            Some(crate::keybinds::Binding {
+                input: Input::key(code),
+                ctrl: true,
+                shift,
+                alt: false,
+            })
+        };
+        let (former, new) = (key(letter(KeyCode::KeyP), true), key(KeyCode::Space, true));
+        let own = key(KeyCode::F8, false);
+        assert_eq!(Settings::default().keybinds.get(Action::CommandSearch), [new.clone(), None]);
+        let read = |version: u32, keys: [&Option<crate::keybinds::Binding>; 2], taken: bool| {
+            let mut file = Settings {
+                settings_version: version,
+                ..Settings::default()
+            };
+            for (slot, key) in keys.into_iter().enumerate() {
+                file.keybinds.set(Action::CommandSearch, slot, key.clone());
+            }
+            if taken {
+                file.keybinds.set(Action::Performance, 0, new.clone());
+            }
+            let file = serde_json::to_value(file.to_saved_holding(None)).expect("settings");
+            let read: Settings = serde_json::from_value(file).expect("readable settings");
+            read.sanitized().keybinds.get(Action::CommandSearch)
+        };
+        for version in [59, 60, 62] {
+            assert_eq!(read(version, [&former, &None], false), [new.clone(), None], "version {version}");
+            assert_eq!(
+                read(version, [&former, &own], false),
+                [new.clone(), own.clone()],
+                "the second key stays"
+            );
+            assert_eq!(read(version, [&own, &None], false), [own.clone(), None], "the user's own key");
+            assert_eq!(read(version, [&None, &None], false), [None, None], "cleared");
+            assert_eq!(
+                read(version, [&former, &None], true),
+                [former.clone(), None],
+                "the new key is another action's"
+            );
+        }
+        assert_eq!(
+            read(SETTINGS_VERSION, [&former, &None], false),
+            [former.clone(), None],
+            "set back since"
+        );
+    }
+
     /// Command Search came with version 59, after the second key of Show /
     /// hide HUDs (58): a file a version 58 build saved is an older one here,
     /// not a newer one to keep as it is, so it takes Command Search's
@@ -7862,6 +7938,8 @@ mod tests {
         // version 58 build would read this file as its own and drop the
         // palette's values on save
         const _: () = assert!(SETTINGS_VERSION > 58);
+        // 61 is the last without `command_search_usage`
+        const _: () = assert!(SETTINGS_VERSION > 61);
         use crate::keybinds::Action::ShowHuds;
         let mut saved = Settings {
             settings_version: 58,
@@ -8799,12 +8877,12 @@ mod tests {
         Preset::Potato.apply(&mut chosen);
         chosen.local_light_count = all;
         assert_eq!(chosen.sanitized().local_light_count, all);
-        // more than the renderer holds: its 64
+        // more than the renderer holds: its 4096
         let odd = Settings {
-            local_light_count: 500,
+            local_light_count: 5000,
             ..Settings::default()
         };
-        assert_eq!(odd.sanitized().local_light_count, all);
+        assert_eq!(odd.sanitized().local_light_count, 4096);
     }
 
     #[test]
@@ -9115,6 +9193,40 @@ mod tests {
         assert_eq!(Settings::default().group_snooze_minutes, 15);
         let huge = read(serde_json::json!({ "group_snooze_minutes": u32::MAX }));
         assert_eq!(huge.group_snooze_minutes, GROUP_SNOOZE_MAX_MINUTES);
+    }
+
+    /// Gains as the build before saved them (its sliders ran from 0 to 3) are
+    /// read, drawn, saved and read again as they were; 1.01 is next to the
+    /// slider's catch at 1 and stays 1.01. A saved look holds them too.
+    #[test]
+    fn saved_light_balance_gains_survive_a_load_a_drawing_and_a_save() {
+        let path = scratch_settings_file();
+        std::fs::write(
+            &path,
+            r#"{"sun_gain": 2.5, "ambient_gain": 0.37, "reflection_gain": 1.01,
+                "looks": {"Mine": {"values": {"sun_gain": 2.75, "ambient_gain": 0.02, "reflection_gain": 3.0}}}}"#,
+        )
+        .expect("a made-up settings file");
+        let gains = |s: &Settings| [s.sun_gain, s.ambient_gain, s.reflection_gain];
+        let mut loaded = Settings::load_from(&path);
+        assert_eq!(gains(&loaded), [2.5, 0.37, 1.01]);
+        [loaded.sun_gain, loaded.ambient_gain, loaded.reflection_gain] =
+            crate::ui::environment::gains_after_the_lighting_window(gains(&loaded));
+        loaded.save_to(&path);
+        let mut again = Settings::load_from(&path);
+        assert_eq!(gains(&again), [2.5, 0.37, 1.01]);
+        crate::looks::apply(&mut again, "Mine");
+        assert_eq!(gains(&again), [2.75, 0.02, 3.0]);
+        crate::looks::save(&mut again, "Copy", None);
+        again.save_to(&path);
+        let mut last = Settings::load_from(&path);
+        assert_eq!(gains(&last), [2.75, 0.02, 3.0]);
+        for name in ["Mine", "Copy"] {
+            last.sun_gain = 1.0;
+            crate::looks::apply(&mut last, name);
+            assert_eq!(gains(&last), [2.75, 0.02, 3.0], "{name}");
+        }
+        let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
     }
 
     fn scratch_settings_file() -> PathBuf {

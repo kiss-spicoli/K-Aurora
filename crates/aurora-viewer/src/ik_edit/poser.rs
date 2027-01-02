@@ -218,6 +218,8 @@ pub(super) struct State {
     anchored: HashMap<Uuid, (Mat4, Mat4)>,
     /// What the stand-ins are to hold, for the app (None: nothing any more).
     held_out: Vec<(Uuid, Option<crate::world::standins::held::HeldPose>)>,
+    /// The poses `poses_changed` told last, and which were on.
+    told: HashMap<Uuid, (bool, Arc<data::Pose>)>,
     subject_names: HashMap<Uuid, String>,
     subject_name_requested: HashMap<Uuid, Instant>,
     subject_skip_logged: HashMap<Uuid, Instant>,
@@ -486,6 +488,21 @@ impl Editor {
     }
     pub fn posing(&self) -> bool {
         self.poser.active
+    }
+    /// A pose changed since the last call, by whatever means: a handle, a key, a value
+    /// typed, a step back.
+    pub fn poses_changed(&mut self) -> bool {
+        let State { sessions, told, .. } = &mut self.poser;
+        // (what is held here is not changed in place: a pose edited is another one)
+        let same = |(id, session): (&Uuid, &data::Session)| {
+            let was = told.get(id);
+            was.is_some_and(|(enabled, pose)| *enabled == session.enabled && Arc::ptr_eq(pose, &session.pose))
+        };
+        if told.len() == sessions.len() && sessions.iter().all(same) {
+            return false;
+        }
+        *told = sessions.iter().map(|(id, s)| (*id, (s.enabled, s.pose.clone()))).collect();
+        true
     }
     /// The floater id of the poser's window in the mode it shows: each mode
     /// keeps its own place and size. The saved setting decides until the

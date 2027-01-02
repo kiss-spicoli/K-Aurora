@@ -1,10 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fspanelface.cpp, newview/fspanelface.h
+//   [Firestorm] newview/fspanelface.cpp, newview/fspanelface.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2024, Zi Ree@Second Life
 //     originally LGPL 2.1 only
-//   newview/llfloaterland.cpp, llinventory/llinventorytype.h,
+//   [Firestorm] newview/llfloaterland.cpp, llinventory/llinventorytype.h,
+//   newview/llmaterialeditor.cpp, newview/llpanelface.cpp,
 //   newview/llpanellandmedia.cpp, newview/llpanellandmedia.h,
 //   newview/lltexturectrl.cpp, newview/lltexturectrl.h, llui/lluictrl.cpp,
 //   llui/lluictrl.h
@@ -12,7 +13,7 @@
 //     originally LGPL 2.1 only
 //     with changes by PanteraPolnocy (FS:PP, Transparent texture button) and
 //     Chaser Zaks (patch provided, texture UUID field)
-//   llui/llfolderview.cpp, newview/llinventorypanel.cpp
+//   [Firestorm] llui/llfolderview.cpp, newview/llinventorypanel.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -55,6 +56,8 @@ const INV_SNAPSHOT: i32 = 15;
 const INV_MATERIAL: i32 = 26;
 /// IMG_WHITE: "Blank" of a texture.
 const BLANK_TEXTURE: Uuid = aurora_prim::te::BLANK_TEXTURE;
+/// BLANK_OBJECT_NORMAL: "Blank" of a normal map.
+const BLANK_NORMAL: Uuid = aurora_prim::te::BLANK_NORMAL;
 /// UIImgTransparentUUID.
 const TRANSPARENT_TEXTURE: Uuid = aurora_prim::te::TRANSPARENT_TEXTURE;
 /// BLANK_MATERIAL_ASSET_ID.
@@ -146,8 +149,6 @@ pub struct TexturePicker {
     drop_copy_transfer: bool,
     dropped_slot: Option<usize>,
     pub open: bool,
-    /// Over the full-frame photo view: above the overlay's controls.
-    pub over_viewfinder: bool,
     pipette_id: Option<egui::Id>,
     pipette_error: bool,
     /// The eyedropper's miss is a copyable item the list greys out.
@@ -187,6 +188,8 @@ pub struct TexturePicker {
     materials: bool,
     default: Option<Uuid>,
     allow_none: bool,
+    /// What "Blank" chooses for a texture (LLTextureCtrl's mBlankImageAssetID).
+    pub(crate) blank: Uuid,
     extra_buttons: bool,
     /// Only callers with a client-only application path expose local assets.
     pub(crate) allow_local: bool,
@@ -376,6 +379,7 @@ impl TexturePicker {
         self.local_open = [true; 2];
         self.materials = false;
         self.default = None;
+        self.blank = BLANK_TEXTURE;
         self.allow_none = false;
         self.extra_buttons = false;
         self.allow_local = false;
@@ -428,20 +432,25 @@ impl TexturePicker {
         self.extra_buttons = true;
     }
 
+    /// For a normal map, once open: "Blank" is the flat one, not white
+    /// (setBlankImageAssetID(BLANK_OBJECT_NORMAL) of LLPanelFace::postBuild,
+    /// FSPanelFace::postBuild and LLMaterialEditor::postBuild).
+    pub(crate) fn blank_is_flat_normal(&mut self) {
+        self.blank = BLANK_NORMAL;
+    }
+
     /// For the photo mode's light texture, which keeps what was chosen, not
     /// its asset: the gobos of the viewer, the inventory's textures with the
     /// rights `required`, the images of this PC, and "None". No other preset,
     /// no bake and no UUID field: nothing without a gobo, an item or a local
-    /// image behind it. My Lights' too (`over_photo` false), without the
-    /// gobos and this PC's images: its lights are saved, and the ids of both
-    /// are gone with the session.
-    pub(crate) fn open_items(&mut self, title: &str, current: Uuid, required: u32, over_photo: bool) {
+    /// image behind it.
+    pub(crate) fn open_items(&mut self, title: &str, current: Uuid, required: u32) {
         self.open(title, current);
         self.allow_none = true;
-        self.allow_local = over_photo;
-        self.allow_gobos = over_photo;
+        self.allow_local = true;
+        self.allow_gobos = true;
         self.required_permissions = required;
-        self.over_photo = over_photo;
+        self.over_photo = true;
     }
 
     /// PICK_MATERIAL: the inventory's materials, "Blank" = blank material.
@@ -770,7 +779,7 @@ impl TexturePicker {
         }
         let mut floater = Floater::new(window, self.title.clone(), corner, size);
         floater.min_size = Vec2::new(320.0, 480.0);
-        if self.over_viewfinder || self.over_photo {
+        if self.over_photo {
             floater.order = egui::Order::Foreground;
         }
         let preview_texture = self.preview_texture();
@@ -1480,7 +1489,7 @@ impl TexturePicker {
                     (aurora_i18n::tr!("common-default"), self.default),
                     (
                         aurora_i18n::tr!("common-blank"),
-                        Some(if self.materials { BLANK_MATERIAL } else { BLANK_TEXTURE }),
+                        Some(if self.materials { BLANK_MATERIAL } else { self.blank }),
                     ),
                     (
                         aurora_i18n::tr!("common-transparent"),
@@ -2177,6 +2186,31 @@ pub(crate) mod tests {
             assert!(!picker.open && !picker.cancelled(), "OK confirms Blank");
         }
         assert!(!chosen.is_empty() && chosen.iter().all(|asset| *asset == BLANK_TEXTURE));
+    }
+
+    #[test]
+    fn blank_is_the_flat_map_for_a_normal_map_only() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let mut ui = PickerUi::new();
+        let mut picker = TexturePicker::default();
+        // the picker is one for every slot: the next one opened is white again
+        for (normal, blank) in [(false, BLANK_TEXTURE), (true, BLANK_NORMAL), (false, BLANK_TEXTURE)] {
+            picker.open_with_defaults("Texture", Uuid::from_u128(77), None, true);
+            if normal {
+                picker.blank_is_flat_normal();
+            }
+            ui.settle(|ctx, p| {
+                picker.show_live(ctx, p, &mut world, &HashMap::new());
+            });
+            ui.click(aurora_i18n::tr!("common-blank"), |ctx, p| {
+                picker.show_live(ctx, p, &mut world, &HashMap::new());
+            });
+            ui.settle(|ctx, p| {
+                picker.show_live(ctx, p, &mut world, &HashMap::new());
+            });
+            assert_eq!(picker.selected, Some(blank), "normal map: {normal}");
+            assert_eq!(picker.uuid_text, blank.to_string(), "a built-in id is shown");
+        }
     }
 
     #[test]
