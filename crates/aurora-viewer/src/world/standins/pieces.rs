@@ -10,6 +10,7 @@
 use std::collections::HashSet;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 
 use aurora_assets::sealed::{Key, Names};
@@ -110,6 +111,15 @@ impl PieceStore {
     /// The switch of this store's account.
     fn switched_on(&self) -> bool {
         self.folder.parent().is_some_and(|all| all.join(SWITCH).is_file())
+    }
+
+    /// Whether the store takes a file at all, of more than a piece's size:
+    /// a piece that fails while it does is at fault itself.
+    fn takes_files(&self) -> bool {
+        let probe = self.folder.join("probe");
+        let taken = super::outfits::write_sealed(&probe, &[0; 64 * 1024], &self.key).is_ok();
+        let _ = std::fs::remove_file(&probe);
+        taken
     }
 
     /// A "Keep now" run begins: its pieces are written with the switch off
@@ -262,6 +272,10 @@ impl World {
 /// How a write ended, and the items whose pieces it could not remove.
 type Written = (io::Result<()>, Vec<Uuid>);
 
+/// How a run's write ended: the items that could not be written although
+/// others can.
+pub type Asked = io::Result<Vec<Uuid>>;
+
 /// The keeping of what we wear, while the switch is on: one write at a time,
 /// off the frame thread.
 #[derive(Default)]
@@ -286,7 +300,9 @@ pub struct Keeping {
     /// The write under way is the run's.
     asking: bool,
     /// How the run's write ended, until it is taken.
-    answer: Option<io::Result<()>>,
+    answer: Option<Asked>,
+    /// The run's items that cannot be written.
+    unwritable: Arc<Mutex<Vec<Uuid>>>,
 }
 
 impl Keeping {
@@ -306,7 +322,8 @@ impl Keeping {
             }
             let result = self.joined(writing);
             if std::mem::take(&mut self.asking) {
-                self.answer = Some(result);
+                let unwritable = std::mem::take(&mut *self.unwritable.lock().unwrap_or_else(PoisonError::into_inner));
+                self.answer = Some(result.map(|()| unwritable));
             } else if !std::mem::take(&mut self.stale) {
                 ended = Some(result);
             } else if let Err(e) = result {
@@ -358,7 +375,7 @@ impl Keeping {
         let dropped = gone.clone();
         let thread = std::thread::Builder::new().name("standin-pieces".into()).spawn(move || {
             let left = store.drop_pieces(&dropped);
-            let kept = pieces.map_or(Ok(()), |pieces| keep_all(&store, &pieces, just_come, false));
+            let kept = pieces.map_or(Ok(()), |pieces| keep_all(&store, &pieces, just_come, false).map(drop));
             (kept, left)
         });
         match thread {
@@ -405,16 +422,21 @@ impl Keeping {
             return Ok(false);
         };
         self.answer = None;
-        let thread = std::thread::Builder::new()
-            .name("standin-pieces".into())
-            .spawn(move || (keep_all(&store, &pieces, true, true), Vec::new()))?;
+        self.unwritable = Arc::default();
+        let unwritable = self.unwritable.clone();
+        let thread = std::thread::Builder::new().name("standin-pieces".into()).spawn(move || {
+            let kept = keep_all(&store, &pieces, true, true).map(|left| {
+                *unwritable.lock().unwrap_or_else(PoisonError::into_inner) = left;
+            });
+            (kept, Vec::new())
+        })?;
         (self.writing, self.stale, self.asking) = (Some(thread), false, true);
         Ok(true)
     }
 
     /// How the run's write ended, once. Pieces are counted in the store: a
     /// write that ended well says nothing of a piece that was not worn.
-    pub fn answer(&mut self) -> Option<io::Result<()>> {
+    pub fn answer(&mut self) -> Option<Asked> {
         self.answer.take()
     }
 
@@ -430,6 +452,7 @@ impl Keeping {
             held: self.held,
             asking: self.asking,
             answer: self.answer.take(),
+            unwritable: self.unwritable.clone(),
             ..Self::default()
         };
     }
@@ -494,10 +517,13 @@ impl Keeping {
 /// Store each of `pieces`; one that cannot be written stops none of the
 /// others. With `just_come` a stored copy of more parts stays: what has only
 /// now come may not be all there.
-/// `asked`: for a "Keep now" run, not under the switch.
-fn keep_all(store: &PieceStore, pieces: &[Piece], just_come: bool, asked: bool) -> io::Result<()> {
+/// `asked`: for a "Keep now" run, not under the switch. A run is told which
+/// items could not be written while the store takes other files, and goes
+/// on; an error is a store that takes none.
+fn keep_all(store: &PieceStore, pieces: &[Piece], just_come: bool, asked: bool) -> Asked {
     let wanted = || if asked { store.asked() } else { store.switched_on() };
     let mut first = Ok(());
+    let mut unwritable = Vec::new();
     for piece in pieces {
         // (switched off here or by another open viewer: nothing more)
         if !wanted() {
@@ -511,14 +537,20 @@ fn keep_all(store: &PieceStore, pieces: &[Piece], just_come: bool, asked: bool) 
             continue;
         }
         if let Err(e) = store.keep(piece)
-            && first.is_ok()
             // (forgotten meanwhile, which is no fault)
             && wanted()
         {
-            first = Err(e);
+            match piece.item() {
+                Some(item) if asked && store.takes_files() => {
+                    log::warn!("keep now: the piece of item {item} cannot be written: {e}");
+                    unwritable.push(item);
+                }
+                _ if first.is_ok() => first = Err(e),
+                _ => {}
+            }
         }
     }
-    first
+    first.map(|()| unwritable)
 }
 
 /// What an outfit's row in "Dress like..." says of it.
@@ -929,8 +961,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(account);
     }
 
+    #[test]
+    fn a_run_passes_over_a_piece_that_cannot_be_written_and_says_which() {
+        let (account, store) = store(true);
+        let (a, b) = (Uuid::from_u128(ITEM), Uuid::from_u128(3));
+        make_for(&account).ask_begin().expect("begun");
+        // a folder stands where the first one's file would
+        std::fs::create_dir_all(store.file(a).join("in the way")).expect("folder");
+        let told = keep_all(&store, &[piece(a), piece(b)], true, true).expect("the run goes on");
+        assert_eq!(told, vec![a]);
+        assert!(store.read(b).is_some());
+        assert!(!store.folder.join("probe").exists());
+        let _ = std::fs::remove_dir_all(account);
+    }
+
     /// Wait for the run's write and say how it ended.
-    fn asked_end(keeping: &mut Keeping, w: &mut World, account: &Path) -> io::Result<()> {
+    fn asked_end(keeping: &mut Keeping, w: &mut World, account: &Path) -> Asked {
         loop {
             keeping.tick(w, 1.0, account, || make_for(account));
             if let Some(answer) = keeping.answer() {

@@ -2299,7 +2299,7 @@ impl App {
         self.standins.keeping.keep_now(&self.world, store)
     }
 
-    pub(super) fn standin_keep_now_answer(&mut self) -> Option<std::io::Result<()>> {
+    pub(super) fn standin_keep_now_answer(&mut self) -> Option<pieces::Asked> {
         self.standins.keeping.answer()
     }
 
@@ -2309,6 +2309,21 @@ impl App {
         let objects = self.world.standin_outfit_objects(outfit)?;
         let stored = self.standin_piece_store().stored(objects.iter().copied());
         Some(objects.iter().filter(|item| !stored.contains(item)).count())
+    }
+
+    /// The names of the attachments of `outfit` that are not kept; none
+    /// while it is not all read.
+    pub(super) fn standin_keep_now_missing_names(&mut self, outfit: Uuid) -> Option<Vec<String>> {
+        let objects = self.world.standin_outfit_objects(outfit)?;
+        let stored = self.standin_piece_store().stored(objects.iter().copied());
+        let items = &self.world.inventory.items;
+        Some(
+            objects
+                .iter()
+                .filter(|item| !stored.contains(item))
+                .map(|item| items.get(item).map(|it| it.name.clone()).unwrap_or_default())
+                .collect(),
+        )
     }
 
     /// Those of `outfits` whose attachments are all kept, the store listed

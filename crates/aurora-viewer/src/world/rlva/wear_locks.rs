@@ -101,18 +101,27 @@ impl WearLocks {
         }
     }
 
-    /// Whether something is locked now that was not under `before`.
+    /// Whether a lock is set now that was not under `before`. A worn thing
+    /// that only cannot come off is not one: see [`Self::stuck_since`].
     pub fn tighter_than(&self, before: &Self) -> bool {
         fn more<T: Eq + std::hash::Hash>(now: &HashSet<T>, then: &HashSet<T>) -> bool {
             !now.is_subset(then)
         }
         self.active
             && (self.attach_closed && !before.attach_closed
-                || more(&self.fixed, &before.fixed)
                 || more(&self.closed_points, &before.closed_points)
                 || more(&self.closed_layers, &before.closed_layers)
                 || more(&self.folders.no_add, &before.folders.no_add)
                 || more(&self.folders.no_remove, &before.folders.no_remove))
+    }
+
+    /// The worn things that cannot come off now and could, or were not on,
+    /// under `before`.
+    pub fn stuck_since(&self, before: &Self) -> Vec<Uuid> {
+        if !self.active {
+            return Vec::new();
+        }
+        self.fixed.difference(&before.fixed).copied().collect()
     }
 
     /// Whether the worn item `item` (an original, not a link) can be taken off.
@@ -308,5 +317,27 @@ impl World {
             }
         }
         sets
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_new_rule_is_a_new_lock_and_a_thing_that_only_sticks_is_not() {
+        let free = WearLocks::keeping_on([]);
+        let stuck = WearLocks::keeping_on([Uuid::from_u128(1)]);
+        assert!(!stuck.tighter_than(&free));
+        for change in [
+            (|l: &mut WearLocks| l.attach_closed = true) as fn(&mut WearLocks),
+            |l| _ = l.closed_points.insert(2),
+            |l| _ = l.closed_layers.insert(4),
+        ] {
+            let mut locked = WearLocks::keeping_on([]);
+            change(&mut locked);
+            assert!(locked.tighter_than(&free));
+            assert!(!locked.tighter_than(&locked));
+        }
     }
 }

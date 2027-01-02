@@ -158,6 +158,8 @@ pub enum Stopped {
     Adopted,
     NotWritten,
     Forgotten,
+    /// Something worn cannot be taken off.
+    Stuck,
 }
 
 pub struct View<'a> {
@@ -165,6 +167,10 @@ pub struct View<'a> {
     pub keep: bool,
     /// Why such a run ended by itself.
     pub stopped: Option<Stopped>,
+    /// Outfits kept in part, each with the names of what is not kept.
+    pub missing: &'a [(String, Vec<String>)],
+    /// Names of what stays locked on.
+    pub left: &'a [String],
     pub phase: Phase,
     pub rows: Vec<Row<'a>>,
     pub hd: HdTotal<'a>,
@@ -234,6 +240,7 @@ fn stopped_words(stopped: Stopped) -> String {
         Stopped::Adopted => aurora_i18n::tr!("standin-keep-now-stopped-adopted"),
         Stopped::NotWritten => aurora_i18n::tr!("standin-keep-now-stopped-write"),
         Stopped::Forgotten => aurora_i18n::tr!("standin-keep-now-stopped-forgotten"),
+        Stopped::Stuck => aurora_i18n::tr!("standin-keep-now-stopped-stuck"),
     }
     .to_string()
 }
@@ -297,6 +304,14 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
             if let Some(stopped) = view.stopped {
                 portrait::note(ui, p, "alert-triangle-filled", &stopped_words(stopped));
             }
+            if !view.left.is_empty() {
+                let names = view.left.join(", ");
+                let left = aurora_i18n::tr!("standin-keep-now-left", names = names.as_str());
+                portrait::note(ui, p, "alert-triangle-filled", &left);
+            }
+            if !view.missing.is_empty() {
+                missing_list(ui, p, view.missing);
+            }
         }
         _ => {}
     }
@@ -310,6 +325,16 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
                 && view.keep
             {
                 ui.add(egui::Label::new(aurora_i18n::tr!("standin-keep-now-what")).wrap());
+                let count = view
+                    .rows
+                    .iter()
+                    .filter(|r| matches!(r.state, RowState::Choose { chosen: true, .. }))
+                    .count();
+                if count > 0 {
+                    // (5 seconds an outfit is the least it takes)
+                    let minutes = (count * 5).div_ceil(60);
+                    ui.add(egui::Label::new(aurora_i18n::tr!("standin-keep-now-time", minutes = minutes)).wrap());
+                }
                 selection_bar(ui, p, view, actions);
             } else if let Phase::Setup(_) = view.phase {
                 // Keep the demo's default through the initial sizing passes;
@@ -467,6 +492,20 @@ fn hd_result_ui(ui: &mut egui::Ui, p: &Palette, hd: &HdTotal) {
 
 /// One outfit: its tick before the start, its picture, its name and its
 /// state, a mark on the right.
+/// What a "Keep now" run could not keep, by outfit; scrolls where long.
+fn missing_list(ui: &mut egui::Ui, p: &Palette, missing: &[(String, Vec<String>)]) {
+    crate::ui::scroll_area::ScrollArea::vertical()
+        .id_salt("keep_now_missing")
+        .max_height(90.0)
+        .show(ui, |ui| {
+            for (outfit, names) in missing {
+                let names = names.join(", ");
+                let line = aurora_i18n::tr!("standin-keep-now-not-kept", outfit = outfit.as_str(), names = names.as_str());
+                ui.add(egui::Label::new(RichText::new(line.as_str()).color(p.muted)).wrap());
+            }
+        });
+}
+
 fn row_ui(ui: &mut egui::Ui, p: &Palette, index: usize, row: &Row, keep: bool, actions: &mut Vec<Action>) {
     let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW), Sense::hover());
     let radius = ui.visuals().window_corner_radius;
@@ -735,6 +774,8 @@ mod tests {
             let view = View {
                 keep: false,
                 stopped: None,
+                missing: &[],
+                left: &[],
                 phase: Phase::Setup(None),
                 rows: rows(RowState::Choose {
                     chosen: true,
@@ -899,6 +940,8 @@ mod tests {
                     let view = View {
                         keep: false,
                         stopped: None,
+                        missing: &[],
+                        left: &[],
                         phase,
                         rows,
                         hd: hd(),
@@ -958,6 +1001,8 @@ mod tests {
             let view = View {
                 keep: false,
                 stopped: None,
+                missing: &[],
+                left: &[],
                 phase: Phase::Setup(None),
                 rows,
                 hd: HdTotal::default(),
@@ -1031,6 +1076,8 @@ mod tests {
                 let view = View {
                     keep: false,
                     stopped: None,
+                    missing: &[],
+                    left: &[],
                     phase: Phase::Setup(None),
                     rows: rows(RowState::Choose {
                         chosen: true,

@@ -180,9 +180,10 @@ pub struct StandIns {
     /// Followers brought along and not reported yet.
     came: Vec<u32>,
     arrival: Option<Arrival>,
-    /// How many prims we wear, and for how long (s) that has not changed
+    /// What we wear (how many prims, and a sum over which they are and what
+    /// the Current Outfit lists), and for how long (s) that has not changed
     /// since we arrived.
-    own_worn: (usize, f32),
+    own_worn: ((usize, u128), f32),
 }
 
 /// What we wear counts as all here when it has not changed for this long (s).
@@ -552,19 +553,28 @@ impl World {
         })
     }
 
-    /// Note how long what we wear has stayed the same.
+    /// Note how long what we wear has stayed the same: the same prims, not
+    /// only as many, and the same things listed, so that each change of
+    /// outfit begins the wait anew.
     fn watch_own_worn(&mut self, dt: f32) {
         let worn = self.objects.index_of_uuid(&self.agent_id).filter(|_| self.arrived()).map(|own| {
-            self.objects
+            let parts = self
+                .objects
                 .subtree(own)
                 .into_iter()
-                .filter(|i| self.objects.get(*i).is_some_and(|o| !super::avatar_cache::is_copy(o.key)))
-                .count()
+                .filter_map(|i| self.objects.get(i))
+                .filter(|o| !super::avatar_cache::is_copy(o.key));
+            let (count, sum) = parts.fold((0, 0u128), |(n, sum), o| (n + 1, sum.wrapping_add(o.full_id.as_u128())));
+            let listed = super::outfit::current_outfit_objects(&self.inventory).unwrap_or_default();
+            let sum = listed
+                .iter()
+                .fold(sum, |sum, item| sum.wrapping_add(item.as_u128().rotate_left(64)));
+            (count, sum)
         });
-        let (count, still) = &mut self.standins.own_worn;
+        let (seen, still) = &mut self.standins.own_worn;
         match worn {
-            Some(worn) if worn == *count => *still += dt.min(WORN_STEP),
-            worn => (*count, *still) = (worn.unwrap_or(0), 0.0),
+            Some(worn) if worn == *seen => *still += dt.min(WORN_STEP),
+            worn => (*seen, *still) = (worn.unwrap_or_default(), 0.0),
         }
     }
 
@@ -1697,6 +1707,71 @@ mod tests {
         w.movement_complete = false;
         w.update_standins(1.0);
         assert!(!w.own_outfit_whole(), "starts again after a teleport");
+    }
+
+    #[test]
+    fn other_parts_in_the_same_number_are_waited_for_anew() {
+        let mut w = logged_in();
+        wait(&mut w, WORN_SETTLE_UNTOLD);
+        assert!(w.own_outfit_whole());
+        // the hat goes and another comes: as many as before
+        let hat = w.objects.index_of_uuid(&Uuid::from_u128(u128::from(HAT))).expect("hat");
+        let hat = w.objects.get(hat).expect("hat");
+        let avatar = w.objects.index_of_uuid(&w.agent_id).and_then(|i| w.objects.get(i)).expect("us");
+        let other = crate::world::mirror::copy_of(hat, Uuid::from_u128(9400), 9400, avatar.key.local_id);
+        let handle = w.main_region.expect("region");
+        w.apply(aurora_net::NetEvent::ObjectsKilled {
+            handle,
+            local_ids: vec![HAT],
+        });
+        w.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle,
+            objects: vec![other],
+        });
+        w.update_standins(WORN_STEP);
+        assert!(!w.own_outfit_whole(), "what has only now come may not be all there");
+        wait(&mut w, WORN_SETTLE_UNTOLD);
+        assert!(w.own_outfit_whole());
+    }
+
+    #[test]
+    fn another_outfit_listed_is_waited_for_anew() {
+        use crate::world::inventory::{FetchState, Folder};
+        let item = Uuid::from_u128(4242);
+        let mut w = world_wearing(item);
+        let ready = logged_in();
+        w.login = ready.login;
+        w.outfit = ready.outfit;
+        let folder = Uuid::from_u128(11);
+        let cof = Folder {
+            info: aurora_net::inventory::InvFolder {
+                id: folder,
+                type_default: crate::world::outfit::FT_CURRENT_OUTFIT,
+                ..Default::default()
+            },
+            children: Vec::new(),
+            items: Vec::new(),
+            state: FetchState::Fetched,
+            library: false,
+        };
+        w.inventory.folders.insert(folder, cof);
+        wait(&mut w, WORN_SETTLE_UNTOLD);
+        assert!(w.own_outfit_whole());
+        // the list now names what we wear: the same parts, another outfit
+        let link = Uuid::from_u128(12);
+        w.inventory.items.insert(
+            link,
+            aurora_net::inventory::InvItem {
+                id: link,
+                asset_id: item,
+                asset_type: 24,
+                inv_type: 6,
+                ..Default::default()
+            },
+        );
+        w.inventory.folders.get_mut(&folder).expect("cof").items.push(link);
+        w.update_standins(WORN_STEP);
+        assert!(!w.own_outfit_whole());
     }
 
     #[test]

@@ -742,7 +742,7 @@ impl App {
         let Some(b) = &self.outfit_batch else {
             return;
         };
-        if b.keep.is_some() && self.outfit_keep_stops() {
+        if b.keep.is_some() && self.outfit_keep_stops(keep::between(&b.entries)) {
             return;
         }
         let Some(b) = &self.outfit_batch else {
@@ -1142,7 +1142,8 @@ impl App {
         let start = b.start;
         let parts = b.start_parts.clone();
         b.phase = phase;
-        let back_from_keep = b.keep.is_some() && phase == Phase::Finished { restored: true };
+        let b_keep = b.keep.is_some();
+        let back_from_keep = b_keep && phase == Phase::Finished { restored: true };
         match phase {
             Phase::Restoring {
                 step: Restore::OutfitSent, ..
@@ -1166,6 +1167,9 @@ impl App {
             }
             Phase::Finished { restored } => log::info!("outfit batch: finished, starting outfit back: {restored}"),
             _ => {}
+        }
+        if b_keep && matches!(phase, Phase::Finished { .. }) {
+            self.outfit_keep_left_on();
         }
         if back_from_keep {
             self.standin_keep_now_back();
@@ -1334,6 +1338,8 @@ impl App {
         Some(window::View {
             keep: b.keep.is_some(),
             stopped: b.keep.as_ref().and_then(|run| run.stopped),
+            missing: b.keep.as_ref().map_or(&[][..], |run| &run.missing),
+            left: b.keep.as_ref().map_or(&[][..], |run| &run.left),
             phase,
             rows,
             hd,
